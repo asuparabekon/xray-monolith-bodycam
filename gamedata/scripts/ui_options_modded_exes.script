@@ -83,17 +83,30 @@ function on_xml_read()
 			end
 		end
 
-		-- DLSS / DLAA (r__upscaler, applied on vid_restart), right after the resolution
+		-- DLSS / DLAA (r__upscaler + r__upscaler_preset, applied on vid_restart), right after the resolution
 		if basic and basic.gr then
 			for i, row in ipairs(basic.gr) do
 				if row.id == "resolution" then
-					if not (basic.gr[i + 1] and basic.gr[i + 1].id == "upscaler") then
-						table.insert(basic.gr, i + 1, {
+					local insert_at = i + 1
+					if not (basic.gr[insert_at] and basic.gr[insert_at].id == "upscaler") then
+						table.insert(basic.gr, insert_at, {
 							id      = "upscaler",
 							type    = "list",
 							val     = 0,
 							cmd     = "r__upscaler",
 							content = {{"off", "Off"}, {"dlaa", "DLAA"}, {"quality", "DLSS Quality"}, {"balanced", "DLSS Balanced"}, {"performance", "DLSS Performance"}},
+							no_str  = true,
+							vid     = true,
+						})
+						need_init_opt_coder = true
+					end
+					if not (basic.gr[insert_at + 1] and basic.gr[insert_at + 1].id == "upscaler_preset") then
+						table.insert(basic.gr, insert_at + 1, {
+							id      = "upscaler_preset",
+							type    = "list",
+							val     = 0,
+							cmd     = "r__upscaler_preset",
+							content = {{"default", "Default"}, {"j", "Preset J"}, {"k", "Preset K"}, {"l", "Preset L"}, {"m", "Preset M"}},
 							no_str  = true,
 							vid     = true,
 						})

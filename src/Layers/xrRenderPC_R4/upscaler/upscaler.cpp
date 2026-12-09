@@ -112,7 +112,7 @@ void Configure(u32 width, u32 height)
 	MultiByteToWideChar(CP_ACP, 0, path, -1, cache_path, _MAX_PATH);
 	u32 w, h;
 	if (!dlss.Initialize(HW.pDevice, cache_path) || !dlss.OptimalSize(ps_r__upscaler, width, height, w, h) ||
-		!dlss.Create(ps_r__upscaler, w, h, width, height))
+		!dlss.Create(ps_r__upscaler, ps_r__upscaler_preset, w, h, width, height))
 		return;
 	render_width = w;
 	render_height = h;
@@ -125,7 +125,10 @@ void Configure(u32 width, u32 height)
 	t_scene_position.create("$user$upscaler_scene_position");
 	t_scene_albedo.create("$user$upscaler_scene_albedo");
 	t_scene_motion.create("$user$upscaler_scene_motion");
-	Msg("[UPSCALER] DLSS %ux%u -> %ux%u", w, h, width, height);
+	static const char* const preset_names[] = { "default", "J", "K", "L", "M" };
+	constexpr size_t preset_count = sizeof(preset_names) / sizeof(preset_names[0]);
+	const char* preset_name = ps_r__upscaler_preset < preset_count ? preset_names[ps_r__upscaler_preset] : "default";
+	Msg("[UPSCALER] DLSS %ux%u -> %ux%u (preset %s)", w, h, width, height, preset_name);
 }
 
 void ReleaseFeature()
