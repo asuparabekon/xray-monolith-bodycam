@@ -7,7 +7,7 @@ faster grass. DX11 only.
 
 ## What's new in v0.4
 
-- **Steam Audio.** `snd_steam_audio 1` plays sound through Valve's Steam Audio. Walls between you and a
+- **Steam Audio.** On by default (`snd_steam_audio`), sound plays through Valve's Steam Audio. Walls between you and a
   source muffle it, nearby geometry reflects it, and it reaches you around corners along paths baked for
   each level. Output is binaural. The baked level data ships as a separate MO2 mod, Xray Monolith Bodycam
   Steam Audio Cache; custom maps bake their own with `-steam_audio_bake <level>`.
@@ -154,7 +154,7 @@ ship in the Bodycam GAMMA Patch.
 
 ### Spatial audio
 
-`snd_steam_audio 1` plays the game's sounds through Valve's Steam Audio: sound is muffled and
+Steam Audio is on by default (`snd_steam_audio 0` turns it off). The game's sounds play through Valve's Steam Audio: sound is muffled and
 filtered by the walls between you and the source, reflects off nearby geometry, finds its way
 around corners along baked paths, and is rendered binaurally for headphones. Gunshots get
 recorded indoor and NPC tails. Settings are in the ImGui overlay under Mods → Spatial Audio
@@ -206,7 +206,7 @@ Open `src/engine-vs2026.sln`, pick an x64 DX11 configuration and build.
 | --- | --- |
 | `bodycam_motion_mode 0` / `1` | Classic or Reference motion |
 | `r__svpscope 0` / `2` | Stock scopes or true PiP |
-| `snd_steam_audio 0` / `1` | Stock OpenAL sound or Steam Audio |
+| `snd_steam_audio 0` / `1` | Stock OpenAL sound or Steam Audio (default) |
 | `r__upscaler off` / `dlaa` / `quality` / `balanced` / `performance` | Native rendering or DLSS, on `vid_restart` |
 | `r__svp_diag 1` | Log scope activation and passes |
 | `r__svp_cop_diag 1` / `2` | Log optic camera and HUD pose, `2` adds per-frame alignment |

@@ -19,7 +19,7 @@ namespace SteamAudio
 {
 struct Settings
 {
-	int enabled = 0; // snd_steam_audio
+	int enabled = 1; // snd_steam_audio
 	int scope = 2; // snd_steam_audio_scope: 0 the listed sources, 1 every world sound, 2 every sound
 	int full_voices = 32; // snd_steam_audio_full_voices: the loudest world sounds with their own reflections
 	float body_send = 0.5f; // snd_steam_audio_body_send: the player's own 2D sounds into the room reverb

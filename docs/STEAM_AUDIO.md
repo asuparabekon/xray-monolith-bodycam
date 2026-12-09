@@ -1,6 +1,6 @@
 # Steam Audio
 
-`snd_steam_audio 1` renders the game's sounds through Valve's Steam Audio
+`snd_steam_audio 1` (the default) renders the game's sounds through Valve's Steam Audio
 4.8.1 (`phonon.dll`, loaded at run time from the engine's `bin` folder):
 occlusion and transmission through the level geometry, real-time reflections
 for the loudest sources and the listener's room, sound paths around obstacles

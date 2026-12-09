@@ -64,13 +64,23 @@ jobs:
 
     - name: Build DX11-AVX
       working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: msbuild /m /p:Configuration=${{env.BUILD_CONF}} ${{env.SOLUTION_FILE_PATH}}
+      # The DX11 exe links only the R4 renderer; the R1-R3 projects are not part of it
+      run: msbuild /m "/t:xrEngine;xrGame;xrRender_R4" /p:Configuration=${{env.BUILD_CONF}} ${{env.SOLUTION_FILE_PATH}}
+
+    - name: Copy runtime DLLs
+      # Steam Audio (the patched build, snd_steam_audio) and NVIDIA DLSS (r__upscaler) load these next to the exe
+      run: |
+        copy-item -path "./sdk/binaries/phonon.dll" -destination "./_build/_game/bin_dbg/"
+        copy-item -path "./src/3rd party/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll" -destination "./_build/_game/bin_dbg/"
 
     - name: Upload Exe
       uses: actions/upload-artifact@v4.6.0
       with:
         name: ${{env.BUILD_CONF}}_mt_exe
-        path: ./_build/_game/bin_dbg/*.exe
+        path: |
+          ./_build/_game/bin_dbg/*.exe
+          ./_build/_game/bin_dbg/phonon.dll
+          ./_build/_game/bin_dbg/nvngx_dlss.dll
         if-no-files-found: "error"
         retention-days: 1
 
@@ -112,7 +122,7 @@ jobs:
         mkdir release_mt/db/mods
 
         mv ${{env.PACK_GAMEDATA_NAME}}/*.db0 release_mt/db/mods
-        mv ${{env.BUILD_CONF}}_mt_exe/*.exe release_mt/bin
+        mv ${{env.BUILD_CONF}}_mt_exe/* release_mt/bin
         unzip ${{env.BUILD_CONF}}_mt_pdb/*.zip -d release_mt/bin
 
         cd release_mt
