@@ -1,6 +1,6 @@
 #pragma once
-// Smoothing steps shared by the Classic simulation, the camera rig and the
-// viewmodel profile. Internal to those; not part of their interfaces.
+// Smoothing steps shared by the Classic simulation, the camera rig, the
+// viewmodel profile and NPC handling. Internal to those; not part of their interfaces.
 #include "bodycam_simulation.h"
 #include <algorithm>
 #include <cmath>
@@ -8,15 +8,14 @@
 namespace Bodycam
 {
 constexpr float kEpsilon = 1.0e-6f;
-// Smoothing integrates at most this much time per frame, so a long frame eases instead of snapping.
-constexpr float kMaxSmoothingStep = 0.033f;
 // A follow with zero damping would never move; this is the slowest it gets.
 constexpr float kMinFollowDamping = 0.01f;
 
-// Share of the remaining distance covered this frame at the given rate (1/s).
+// Share of the remaining distance covered this frame at the given rate (1/s). Exact for any frame time,
+// so frames of any length add up to the same result; the engine already limits a frame to 0.1 s.
 inline float BlendFactor(float rate, float dt)
 {
-	return 1.f - std::exp(-rate * std::min(dt, kMaxSmoothingStep));
+	return 1.f - std::exp(-rate * dt);
 }
 
 inline float SmoothFloat(float current, float target, float rate, float dt)

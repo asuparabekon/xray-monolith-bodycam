@@ -21,15 +21,27 @@ float r_ssaLOD_A, r_ssaLOD_B;
 float r_ssaGLOD_start, r_ssaGLOD_end;
 float r_ssaHZBvsTEX;
 
-ICF float CalcSSA(float& distSQ, Fvector& C, float R)
+ICF float CalcSSA(float& distSQ, Fvector& C, float R, const Fvector& eye = Device.vCameraPosition)
 {
-	distSQ = Device.vCameraPosition.distance_to_sqr(C) + EPS;
+	distSQ = eye.distance_to_sqr(C) + EPS;
     return (R * R / distSQ);
 }
 
 ICF float CalcSSA(float& distSQ, Fvector& C, dxRender_Visual* V)
 {
     return CalcSSA(distSQ, C, V->vis.sphere.R);
+}
+
+// F8: HUD items (not camera-attached ones) are in the HUD frame; measure them from the main eye in that frame
+// (HUD inserts only happen in the main viewport)
+ICF bool HudFrameInsert(IDSGraphManager& graph)
+{
+	return graph.get_HUD() && !graph.get_CamAttached();
+}
+
+ICF Fvector InsertEye(bool hud_frame)
+{
+	return hud_frame ? Device.vCameraPositionHud : Device.vCameraPosition;
 }
 
 ICF bool R4FullDetailRejectStatic(dxRender_Visual* pVisual, bool normalPhase)
@@ -63,15 +75,70 @@ ICF bool R4FullDetailRejectStatic(dxRender_Visual* pVisual, bool normalPhase)
 #endif
 }
 
+// HOM query for static nodes, tallied per stats graph; the answer is unchanged
+static BOOL static_hom_visible(int slot, vis_data& vis)
+{
+	const bool memo = Device.dwFrame < vis.hom_frame;
+	const BOOL visible = RImplementation.HOM.visible(vis);
+	if (ps_r__svp_stats && slot >= 0)
+	{
+		++svp_counters.st_hom_query[slot];
+		svp_counters.st_hom_skip[slot] += memo;
+		svp_counters.st_hom_reject[slot] += !visible;
+	}
+	return visible;
+}
+
 void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix* xform)
 {
+	Shader* const draw_shader = pVisual->DrawShader();
 	Fvector Center;
 	xform->transform_tiny(Center, pVisual->vis.sphere.P);
+    // Attachments can submit the same visual at several instance transforms in one pass.
+    if (!get_UI3D() && val_pObject && !val_pObject->dcast_CObject())
+    {
+        owned_transforms.push_back(*xform);
+        xform = &owned_transforms.back();
+    }
+    if (get_UI3D())
+    {
+        VERIFY(draw_shader);
+        const float distance_squared = Device.vCameraPosition.distance_to_sqr(Center);
+#if RENDER == R_R4
+        // Match main's DX11 icon classification and SSA test, outside world HOM culling.
+        const float icon_ssa = pVisual->vis.sphere.R / (distance_squared + EPS);
+        if (icon_ssa <= r_ssaDISCARD) return;
+        ShaderElement* shader = RImplementation.rimp_select_sh_dynamic(pVisual, distance_squared + EPS);
+        if (!shader) return;
+#endif
+        owned_transforms.push_back(*xform);
+        Fmatrix* icon_transform = &owned_transforms.back();
+#if RENDER == R_R4
+        if (shader->flags.bStrictB2F)
+            RGraph.mapUI3DSorted.emplace_back(distance_squared + EPS, icon_ssa, nullptr, pVisual, icon_transform, shader, false);
+        else
+        {
+            RGraph.mapUI3D.emplace_back(distance_squared + EPS, icon_ssa, nullptr, pVisual, icon_transform, shader, false);
+            if (shader->flags.bEmissive)
+                RGraph.mapUI3DEmissive.emplace_back(distance_squared + EPS, icon_ssa, nullptr, pVisual,
+                    icon_transform, draw_shader->E[4]._get(), false);
+        }
+#else
+        // DX8/9/10 use the dedicated icon shader for every mesh, far to near.
+        RGraph.mapUI3DSorted.emplace_back(distance_squared, 1.f, nullptr, pVisual, icon_transform, nullptr, false);
+#endif
+        return;
+    }
 
+
+	const bool hud_frame = HudFrameInsert(*this);
 	float distSQ;
-	float SSA = CalcSSA(distSQ, Center, pVisual);
+	float SSA = CalcSSA(distSQ, Center, pVisual->vis.sphere.R, InsertEye(hud_frame));
+#ifdef USE_DX11
+    texture_stream::hint(draw_shader, SSA, get_HUD());
+#endif
     Flags16& flags = pVisual->flags;
-    ShaderElement* sh_d = &*pVisual->shader->E[4];
+    ShaderElement* sh_d = draw_shader->E[4]._get();
     if (!(flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive)))
     {
 		// pip the ssa is main-view, the magnified scope replays this shared graph and resolves
@@ -84,7 +151,9 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 				&& g_pip_scope_magnification > 1.f)
 			{
 				const float m = g_pip_scope_ratio * g_pip_scope_magnification;
-				ssa_discard /= m * m;
+				// Only ever relax it: a wide authored field (m < 1) must not discard more than the main view.
+				if (m > 1.f)
+					ssa_discard /= m * m;
 			}
 		}
         if (SSA < ssa_discard)
@@ -95,8 +164,9 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
     }
     
 
-	// HOM occlusion culling for dynamic objects
-    if (ps_r__common_flags.test(RFLAG_HOM_DYNAMIC))
+	// HOM occlusion culling for dynamic objects; HUD meshes draw over the world, so nothing in it hides them
+	// (a weapon's laser dot is a quad tens of metres ahead, inside the wall it lights)
+    if (ps_r__common_flags.test(RFLAG_HOM_DYNAMIC) && !get_HUD())
     {
 #if RENDER!=R_R1
         if (main_occlusion())
@@ -104,15 +174,24 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
         {
             Fbox world_bb;
             world_bb.xform(pVisual->vis.box, *xform);
-            if (!RImplementation.HOM.visible(world_bb))
+            if (!RImplementation.HOM.visible(world_bb) && !(bus_layer_bits && ((val_busTag & bus_layer_bits) || ShaderBus::layer_root(val_pObject))
+                && !pVisual->dcast_ParticleCustom()))
                 return;
         }
     }
 
+	// an object the game does not draw goes to the object mask alone
+	if (bus_mask_only)
+	{
+		if (ShaderElement* sh = RImplementation.rimp_select_sh_dynamic(pVisual, distSQ))
+			bus_hidden.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, false, val_fCustomFOV, 0, val_busTag);
+		return;
+	}
+
 	// Distortive geometry should be marked and R2 special-cases it
 	// a) Allow to optimize RT order
 	// b) Should be rendered to special distort buffer in another pass
-	VERIFY(pVisual->shader._get());
+	VERIFY(draw_shader);
 
 	if (sh_d && sh_d->flags.bDistort && i_mask[sh_d->flags.iPriority/2])
 	{
@@ -126,11 +205,14 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 		}
 		if (!drop)
 		{
-			if (i_mask[CDSGraphManager::fl_hud])
-				RGraph.mapHUDSorted.Distort.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d,
-					i_mask[CDSGraphManager::fl_hud], val_hud_role);
+			if (val_fCustomFOV != 0.f)
+				RGraph.mapCustomFOVSorted.Distort.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, false, val_fCustomFOV);
+			else if (i_mask[CDSGraphManager::fl_hud])
+				RGraph.mapHUDSorted.Distort.emplace_back(
+					distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 			else
-				RGraph.mapDynamicSorted.Distort.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud]);
+				RGraph.mapDynamicSorted.Distort.emplace_back(
+					distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud]);
 		}
 	}
 
@@ -147,135 +229,29 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	// NOTE: Invisible elements exist only in R1
 
 #if RENDER == R_R4
-    if (Device.true_pip_on && i_mask[CDSGraphManager::fl_hud] && !sh->passes.empty()
-        && sh->passes[0]->constants._get()
-        && sh->passes[0]->constants->get("scope_reference_physical_glass"))
+    if (Device.true_pip_on && i_mask[CDSGraphManager::fl_hud] && sh->flags.bScopePhysicalGlass)
     {
         auto& glass = RGraph.mapPhysicalScopeGlass;
         bool present = false;
         for (const auto& item : glass)
             if (item.pVisual == pVisual && item.pMatrix == xform) present = true;
         if (!present) glass.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-            true, val_hud_role);
+            true, val_fCustomFOV, val_hud_role);
     }
 #endif
 #if defined(USE_DX11) //  Redotix99: for 3D Shader Based Scopes
 	// pip true-PiP scope capture, keep the eye-nearest eyepiece lens (==3) for the SVP composite, and
 	// once the SVP is active drop the back-glass (==1) / zwrite (==2) since the SVP draws the whole lens
-	if (Device.true_pip_on && sh->flags.iScopeLense > 0)
-	{
-		if (sh->flags.iScopeLense == 3)
-		{
-			auto lens_center = [](dxRender_Visual* visual, Fmatrix* root, Fvector& center)
-			{
-				Fmatrix world = *root;
-				if (CSkeletonX* skeleton = fast_dynamic_cast<CSkeletonX*>(visual))
-				{
-					if (!skeleton->SVP_LensBoneVisible())
-						return false;
-					Fmatrix bone;
-					if (skeleton->SVP_LensBoneXform(bone))
-						world.mulB_43(bone);
-				}
-				world.transform_tiny(center, visual->getVisData().sphere.P);
-				return true;
-			};
-			// HUD lens animation may cross the eye plane
-			Fvector lp;
-			if (!lens_center(pVisual, xform, lp))
-				return;
-			// lens roles order along the weapon forward axis, the camera plays no part
-			Fvector wfwd;
-			wfwd.set(xform->k);
-			wfwd.normalize_safe();
-			const float lens_axial = lp.dotproduct(wfwd);
-			if (!_valid(lens_axial))
-				return;
-
-			// The ocular is the rear lens along the weapon axis
-			auto& M = RGraph.mapScopeHUDSorted;
-			bool keep_oc = M.empty();
-			if (!keep_oc)
-			{
-				auto& f = M.front();
-				Fvector ep;
-				if (!lens_center(f.pVisual, f.pMatrix, ep))
-				{
-					M.clear();
-					keep_oc = true;
-				}
-				else
-				{
-					const float previous_axial = ep.dotproduct(wfwd);
-					keep_oc = !_valid(previous_axial) || lens_axial < previous_axial;
-				}
-			}
-			if (keep_oc)
-			{
-				M.clear();
-				M.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-					i_mask[CDSGraphManager::fl_hud], val_hud_role);
-			}
-
-			// The objective is the front lens along the weapon axis
-			auto& O = RGraph.mapScopeHUDObjective;
-			bool keep_obj = O.empty();
-			if (!keep_obj)
-			{
-				auto& f = O.front();
-				Fvector op;
-				if (!lens_center(f.pVisual, f.pMatrix, op))
-				{
-					O.clear();
-					keep_obj = true;
-				}
-				else
-				{
-					const float previous_axial = op.dotproduct(wfwd);
-					keep_obj = !_valid(previous_axial) || lens_axial > previous_axial;
-				}
-			}
-			if (keep_obj)
-			{
-				O.clear();
-				O.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-					i_mask[CDSGraphManager::fl_hud], val_hud_role);
-			}
-			return;
-		}
-		if (sh->flags.iScopeLense == 10)
-		{
-			// dedup per visual, the HUD capture inserts the same reflex mesh many times per frame and
-			// draw_reflex would otherwise draw it hundreds of times
-			for (const auto& n : RGraph.mapReflexHUDSorted)
-				if (n.pVisual == pVisual)
-					return;
-			RGraph.mapReflexHUDSorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
-			return;
-		}
-		if (sh->flags.iScopeLense == 11)
-		{
-			// non-lens late-pass mesh (3DSS transparent housing / cutout / thermal overlay), kept out
-			// of the eyepiece capture and drawn after the lens composite, once per visual
-			for (const auto& n : RGraph.mapScopeHUDOverlay)
-				if (n.pVisual == pVisual && n.pMatrix == xform)
-					return;
-			RGraph.mapScopeHUDOverlay.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
-			return;
-		}
-		if (Device.m_SecondViewport.IsSVPActive())
-			return; // the SVP composite draws the whole lens, skip the back-glass / zwrite
-		// a fake / not-yet-active optic, fall through to the legacy ==1/==2 handling below
-	}
+	if (Device.true_pip_on && sh->flags.iScopeLense > 0 && svp_capture_lens(pVisual, xform, sh, distSQ, SSA))
+		return;
 	switch (sh->flags.iScopeLense) {
 		case 0:
 			break;
 
 		case 1: {
-			RGraph.mapHUD.emplace_back(EPS, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
+			(get_CamAttached() ? RGraph.mapCamAttached : RGraph.mapHUD)
+				.emplace_back(EPS, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, val_hud_role,
+					val_busTag | (get_HUD() ? ShaderBus::hud_lens : 0));
 
 			// SSS: Deprecated
 			/*if (!sh->passes[0]->ps->hud_disabled)
@@ -291,15 +267,19 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 		}
 
 		case 2: {
-			RGraph.mapScopeHUD.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
+			(get_CamAttached() ? RGraph.mapScopeCamAttached : RGraph.mapScopeHUD).emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
+				get_HUD(), val_fCustomFOV, val_hud_role, val_busTag | (get_HUD() ? ShaderBus::hud_lens : 0));
 			return;
 		}
 
 		case 3:
 		case 11: { // pip ==11 is a 3DSS non-lens late-pass mesh, stock 3DSS sorts it with the lens
-			RGraph.mapScopeHUDSorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
+			if (get_CamAttached())
+				RGraph.mapScopeCamAttachedSorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
+					get_HUD(), val_fCustomFOV, val_hud_role);
+			else
+				RGraph.mapScopeHUDSorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
+					get_HUD(), val_fCustomFOV, val_hud_role);
 			return;
 		}
 
@@ -307,11 +287,24 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 			if (!scope_3D_fake_enabled || !i_mask[CDSGraphManager::fl_hud])
 				break;
 			RGraph.mapScopeReflexHUD.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
+				i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 			return;
 		}
 	}
 #endif
+    if (get_HUD() && val_fCustomFOV != 0.f)
+    {
+        if (sh->flags.bStrictB2F)
+            RGraph.mapCustomFOVSorted.Sorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, false, val_fCustomFOV);
+        else
+            RGraph.mapCustomFOV.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, false, val_fCustomFOV, 0, val_busTag);
+#if RENDER != R_R1
+        if (sh->flags.bEmissive)
+            RGraph.mapCustomFOVSorted.Emissive.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, false, val_fCustomFOV);
+#endif
+        return;
+    }
+
 	// HUD rendering
 	if (i_mask[CDSGraphManager::fl_hud])
 	{
@@ -324,23 +317,23 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 					RGraph.mapCamAttachedSorted.Emissive.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_cam]);
 				else
 					RGraph.mapHUDSorted.Emissive.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d,
-						i_mask[CDSGraphManager::fl_hud], val_hud_role);
+						i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 			}
 #endif // RENDER!=R_R1
 			if (i_mask[CDSGraphManager::fl_cam])
 				RGraph.mapCamAttachedSorted.Sorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_cam]);
 			else
 				RGraph.mapHUDSorted.Sorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-					i_mask[CDSGraphManager::fl_hud], val_hud_role);
+					i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 			return;
 		}
 		else
 		{
 			if (i_mask[CDSGraphManager::fl_cam])
-				RGraph.mapCamAttached.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_cam]);
+				RGraph.mapCamAttached.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_cam], 0.f, 0, val_busTag);
 			else
 				RGraph.mapHUD.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-					i_mask[CDSGraphManager::fl_hud], val_hud_role);
+					i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role, val_busTag);
 
 			/*
 #if RENDER==R_R4
@@ -362,7 +355,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 					RGraph.mapCamAttachedSorted.Emissive.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_cam]);
 				else
 					RGraph.mapHUDSorted.Emissive.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d,
-						i_mask[CDSGraphManager::fl_hud], val_hud_role);
+						i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 			}
 				
 #endif	//	RENDER!=R_R1
@@ -373,7 +366,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 
 	// Shadows registering
 #if RENDER==R_R1
-	DSGraphItem<u32, false> item = { 0, SSA, val_pObject, pVisual, xform, nullptr, i_mask[CDSGraphManager::fl_hud] };
+	DSGraphItem<u32, false> item = { 0, SSA, val_pObject, pVisual, xform, nullptr, get_HUD(), val_fCustomFOV };
 	R_dsgraph::mapDSGraphItemsMap<u32, false>::TNode N = { 0, item };
 	RImplementation.L_Shadows->add_element(N);
 #endif
@@ -383,7 +376,8 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	// strict-sorting selection
 	if (sh->flags.bStrictB2F && !pVisual->dcast_ParticleCustom())
 	{
-		RGraph.mapDynamicSorted.Sorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_hud]);
+		auto& graph = val_fCustomFOV != 0.f ? RGraph.mapCustomFOVSorted.Sorted : RGraph.mapDynamicSorted.Sorted;
+		graph.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, 0, val_busTag);
 		return;
 	}
 
@@ -394,15 +388,18 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	// c) Should not cast shadows
 	// d) Should be rendered to accumulation buffer in the second pass
 	if (sh->flags.bEmissive)
-		RGraph.mapDynamicSorted.Emissive.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud]);
+	{
+		auto& graph = val_fCustomFOV != 0.f ? RGraph.mapCustomFOVSorted.Emissive : RGraph.mapDynamicSorted.Emissive;
+		graph.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, get_HUD(), val_fCustomFOV);
+	}
 
 	if (sh->flags.bWmark && i_mask[CDSGraphManager::fl_wmarks])
 	{
 		if (i_mask[CDSGraphManager::fl_hud])
 			RGraph.mapHUDSorted.Wmark.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
-				i_mask[CDSGraphManager::fl_hud], val_hud_role);
+				i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 		else
-			RGraph.mapDynamicSorted.Wmark.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_hud]);
+			RGraph.mapDynamicSorted.Wmark.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV);
 		return;
 	}
 #endif
@@ -421,7 +418,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 #if RENDER==R_R1
 		AddToRenderQueue(RGraph.mapDynamicPasses[shader_priority][iPass], item, pass);
 #else
-		AddToRenderQueue(RGraph.mapDynamicPasses[shader_priority][iPass], { 0, SSA, val_pObject, pVisual, xform, nullptr, i_mask[CDSGraphManager::fl_hud] }, pass);
+		AddToRenderQueue(RGraph.mapDynamicPasses[shader_priority][iPass], { 0, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, 0, val_busTag }, pass);
 #endif
 	}
 }
@@ -430,6 +427,7 @@ extern float ps_r__ssaDISCARD_exp;
 extern float ps_r__ssaDISCARD_fade_k;
 void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 {
+	Shader* const draw_shader = pVisual->DrawShader();
 	if (m_static_seen.find(pVisual) != m_static_seen.end())
 	{
 		if (PortalTraverseDbg_Enabled())
@@ -458,8 +456,11 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 
 	float distSQ;
 	float SSA = CalcSSA(distSQ, pVisual->vis.sphere.P, pVisual);
+#ifdef USE_DX11
+    texture_stream::hint(draw_shader, SSA, false);
+#endif
     Flags16& flags = pVisual->flags;
-    ShaderElement* sh_d = &*pVisual->shader->E[4];
+    ShaderElement* sh_d = draw_shader->E[4]._get();
     if (!(flags.test(IRenderVisualFlags::eIgnoreOptimization) || (sh_d && sh_d->flags.bEmissive)))
     {
         if (SSA < r_ssaDISCARD)
@@ -494,7 +495,7 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 	// Distortive geometry should be marked and R2 special-cases it
 	// a) Allow to optimize RT order
 	// b) Should be rendered to special distort buffer in another pass
-	VERIFY(pVisual->shader._get());
+	VERIFY(draw_shader);
 	if (sh_d && sh_d->flags.bDistort && i_mask[sh_d->flags.iPriority/2])
 		RGraph.mapStaticSorted.Distort.emplace_back(distSQ, SSA, nullptr, pVisual, &Fidentity, sh_d, false);
 
@@ -539,6 +540,14 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 	}
 #endif
 
+	if (ps_r__svp_stats && stat_slot >= 0)
+	{
+		if (pVisual->Type == MT_TREE_ST || pVisual->Type == MT_TREE_PM)
+			++svp_counters.st_leaf_mu[stat_slot];
+		else
+			++svp_counters.st_leaf_plain[stat_slot];
+	}
+
 	for (u32 iPass = 0; iPass < sh->passes.size(); ++iPass)
 	{
 		// the most common node
@@ -578,6 +587,13 @@ void CDSGraphManager::AddToRenderQueue(R_dsgraph::RenderQueue& queue, const R_ds
 
 	queue.sorted = false; // the sole insertion path, an append drops the sort memo
 	queue.emplace_back(item, pass);
+#ifdef USE_DX11
+	if (ps_r__tree_inst && !item.pMatrix && item.pVisual->Type == MT_TREE_ST)
+	{
+		const FTreeVisual_ST* T = static_cast<FTreeVisual_ST*>(item.pVisual);
+		queue.back().meshKey = (u64(uintptr_t(T->rm_geom._get())) * 0x9E3779B97F4A7C15ull) ^ (u64(T->iBase) << 32 | T->vBase) ^ T->dwPrimitives;
+	}
+#endif
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -623,12 +639,12 @@ void CDSGraphManager::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 		// Add all children, doesn't perform any tests
 		CKinematics* pV = (CKinematics*)pVisual;
 		BOOL _use_lod = FALSE;
-		if (pV->m_lod)
+		if (pV->m_lod && !get_UI3D())
 		{
 			Fvector Tpos;
 			float D;
 			xform->transform_tiny(Tpos, pV->vis.sphere.P);
-			float ssa = CalcSSA(D, Tpos, pV->vis.sphere.R * 0.5f);	// assume dynamics never consume full sphere
+			float ssa = CalcSSA(D, Tpos, pV->vis.sphere.R * 0.5f, InsertEye(HudFrameInsert(*this)));	// assume dynamics never consume full sphere
 			if (ssa < r_ssaLOD_A)
 				_use_lod = TRUE;
 		}
@@ -636,8 +652,9 @@ void CDSGraphManager::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			add_Dynamic(pV->m_lod, xform);
 		else
 		{
-			//pV->CalculateBones(TRUE);
-			if (main_occlusion())
+			if (get_UI3D() || ((val_busTag & ~ShaderBus::hud_mask_bits) && bus_mask_runs()))
+				pV->CalculateBones(TRUE);
+			if (!get_UI3D() && main_occlusion() && !bus_mask_only)
 				pV->CalculateWallmarks();
 			add_leafs_Dynamic(pV->children, xform);
 		}
@@ -690,12 +707,12 @@ void CDSGraphManager::add_Dynamic(dxRender_Visual* pVisual, Fmatrix* xform)
 		// Add all children, doesn't perform any tests
 		CKinematics* pV = (CKinematics*)pVisual;
 		BOOL _use_lod = FALSE;
-		if (pV->m_lod)
+		if (pV->m_lod && !get_UI3D())
 		{
 			Fvector Tpos;
 			float D;
 			xform->transform_tiny(Tpos, pV->vis.sphere.P);
-			float ssa = CalcSSA(D, Tpos, pV->vis.sphere.R * 0.5f);	// assume dynamics never consume full sphere
+			float ssa = CalcSSA(D, Tpos, pV->vis.sphere.R * 0.5f, InsertEye(HudFrameInsert(*this)));	// assume dynamics never consume full sphere
 			if (ssa < r_ssaLOD_A)
 				_use_lod = TRUE;
 		}
@@ -703,8 +720,9 @@ void CDSGraphManager::add_Dynamic(dxRender_Visual* pVisual, Fmatrix* xform)
 			add_Dynamic(pV->m_lod, xform);
 		else
 		{
-			//pV->CalculateBones(TRUE);
-			if (main_occlusion())
+			if (get_UI3D() || ((val_busTag & ~ShaderBus::hud_mask_bits) && bus_mask_runs()))
+				pV->CalculateBones(TRUE);
+			if (!get_UI3D() && main_occlusion() && !bus_mask_only)
 				pV->CalculateWallmarks();
 			add_leafs_Dynamic(pV->children, xform);
 		}
@@ -749,6 +767,13 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 
 	// Check frustum visibility and calculate distance to visual's center
 	vis_data& vis = pVisual->vis;
+#ifdef USE_DX11
+    // Nearby leaf candidates get demand before frustum/HOM rejection, so a camera
+    // turn need not be the first request. Do not traverse additional scene sectors.
+    const float streamDistance=Device.vCameraPosition.distance_to_sqr(vis.sphere.P)+EPS;
+    if(streamDistance<1600.f && i_mask[CDSGraphManager::fl_normal])
+        texture_stream::hint(pVisual->shader._get(),vis.sphere.R*vis.sphere.R/streamDistance,false);
+#endif
 	EFC_Visible VIS = frustum.testSAABB(vis.sphere.P, vis.sphere.R, vis.box.data(), planes);
 
 	if (fcvNone == VIS)
@@ -760,7 +785,7 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 #if RENDER!=R_R1
 	if (main_occlusion())//phase normal
 #endif
-		if (!RImplementation.HOM.visible(vis))
+		if (!static_hom_visible(stat_slot, vis))
 			return;
 
 	// If we get here visual is visible or partially visible
@@ -829,6 +854,13 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 
 	// Check visibility against all active frustums and propagate per-frustum masks.
 	vis_data& vis = pVisual->vis;
+#ifdef USE_DX11
+    // Nearby leaf candidates get demand before frustum/HOM rejection, so a camera
+    // turn need not be the first request. Do not traverse additional scene sectors.
+    const float streamDistance=Device.vCameraPosition.distance_to_sqr(vis.sphere.P)+EPS;
+    if(streamDistance<1600.f && i_mask[CDSGraphManager::fl_normal])
+        texture_stream::hint(pVisual->shader._get(),vis.sphere.R*vis.sphere.R/streamDistance,false);
+#endif
 	bool anyVisible = false;
 	bool hasFullyVisibleFrustum = false;
 	xr_vector<u32> childMasks;
@@ -878,7 +910,7 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 #if RENDER!=R_R1
 	if (main_occlusion())//phase normal
 #endif
-		if (!RImplementation.HOM.visible(vis))
+		if (!static_hom_visible(stat_slot, vis))
 			return;
 
 	// If we get here visual is visible in at least one frustum
@@ -939,7 +971,7 @@ void CDSGraphManager::add_leaf_Static(dxRender_Visual* pVisual)
 #if RENDER!=R_R1
 	if (main_occlusion())//phase normal
 #endif
-		if (!RImplementation.HOM.visible(pVisual->vis))
+		if (!static_hom_visible(stat_slot, pVisual->vis))
 			return;
 
 	// Visual is 100% visible - simply add it

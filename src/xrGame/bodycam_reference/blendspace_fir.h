@@ -11,7 +11,8 @@ enum class FirType
 };
 struct FirSample
 {
-	float input = 0, time = 0;
+	float input = 0;
+	float time = 0;
 };
 class BlendSpaceFir
 {
@@ -25,7 +26,9 @@ public:
 
 private:
 	float Weight(float age) const;
-	float window_, lastOutput_ = 0, currentTime_ = 0;
+	float window_;
+	float lastOutput_ = 0;
+	float currentTime_ = 0;
 	FirType type_;
 	unsigned stackIndex_ = 0;
 	std::vector<FirSample> data_;

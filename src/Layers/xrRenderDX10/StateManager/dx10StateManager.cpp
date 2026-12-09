@@ -4,7 +4,7 @@
 #include "../dx10StateUtils.h"
 #include "dx10StateCache.h"
 
-dx10StateManager StateManager;
+dx10StateManager StateManagerImm;
 
 //	DX10: TODO: Implement alpha referense control
 
@@ -50,7 +50,13 @@ void dx10StateManager::Reset()
 
 	m_bOverrideScissoring = false;
 	m_bOverrideScissoringValue = FALSE;
+	m_uiStencilMark = 0;
 	m_uiSampleMask = 0xffffffff;
+#ifdef USE_DX11
+	m_premultipliedTargets = 0;
+	m_premultipliedAdditive = false;
+#endif
+	m_BlendFactor[0] = m_BlendFactor[1] = m_BlendFactor[2] = m_BlendFactor[3] = 0.f;
 }
 
 void dx10StateManager::UnmapConstants()
@@ -96,6 +102,18 @@ void dx10StateManager::SetBlendState(ID3DBlendState* pBlendState)
 		m_bBSNeedApply = true;
 	}
 }
+
+#ifdef USE_DX11
+void dx10StateManager::SetPremultipliedTargets(u32 mask, bool additive)
+{
+	if (mask != m_premultipliedTargets || additive != m_premultipliedAdditive)
+	{
+		m_premultipliedTargets = mask;
+		m_premultipliedAdditive = additive;
+		m_bBSNeedApply = true;
+	}
+}
+#endif
 
 void dx10StateManager::SetStencilRef(UINT uiStencilRef)
 {
@@ -172,7 +190,7 @@ void dx10StateManager::Apply()
 			m_bRSChanged = false;
 		}
 
-		HW.pContext->RSSetState(m_pRState);
+		RContext()->RSSetState(m_pRState);
 		m_bRSNeedApply = false;
 	}
 
@@ -185,7 +203,26 @@ void dx10StateManager::Apply()
 			m_bDSSChanged = false;
 		}
 
-		HW.pContext->OMSetDepthStencilState(m_pDepthStencilState, m_uiStencilRef);
+		ID3DDepthStencilState* state = m_pDepthStencilState;
+		UINT ref = m_uiStencilRef;
+		if (m_uiStencilMark && state)
+		{
+			D3D_DEPTH_STENCIL_DESC desc;
+			state->GetDesc(&desc);
+			if (!desc.StencilEnable)
+			{
+				desc.StencilEnable = TRUE;
+				desc.StencilReadMask = 0;
+				desc.StencilWriteMask = u8(m_uiStencilMark);
+				desc.FrontFace.StencilFunc = desc.BackFace.StencilFunc = D3D_COMPARISON_ALWAYS;
+				desc.FrontFace.StencilPassOp = desc.BackFace.StencilPassOp = D3D_STENCIL_OP_REPLACE;
+				desc.FrontFace.StencilFailOp = desc.BackFace.StencilFailOp = D3D_STENCIL_OP_KEEP;
+				desc.FrontFace.StencilDepthFailOp = desc.BackFace.StencilDepthFailOp = D3D_STENCIL_OP_KEEP;
+				state = DSSManager.GetState(desc);
+				ref = m_uiStencilMark;
+			}
+		}
+		RContext()->OMSetDepthStencilState(state, ref);
 		m_bDSSNeedApply = false;
 	}
 
@@ -198,9 +235,31 @@ void dx10StateManager::Apply()
 			m_bBSChanged = false;
 		}
 
-		static const FLOAT BlendFactor[4] = {0.000f, 0.000f, 0.000f, 0.000f};
-
-		HW.pContext->OMSetBlendState(m_pBlendState, BlendFactor, m_uiSampleMask);
+		ID3DBlendState* applied = m_pBlendState;
+#ifdef USE_DX11
+		if (m_premultipliedTargets)
+		{
+			// Derive a cached state without changing the material state. Disabling
+			// the override must restore it even when the material does not change.
+			D3D_BLEND_DESC desc;
+			if (applied) applied->GetDesc(&desc);
+			else dx10StateUtils::ResetDescription(desc);
+			if (!desc.IndependentBlendEnable)
+				for (u32 i = 1; i < 8; ++i) desc.RenderTarget[i] = desc.RenderTarget[0];
+			desc.IndependentBlendEnable = TRUE;
+			for (u32 i = 0; i < 8; ++i)
+				if (m_premultipliedTargets & (1u << i))
+				{
+					auto& target = desc.RenderTarget[i];
+					target.BlendEnable = m_premultipliedAdditive;
+					target.SrcBlend = target.SrcBlendAlpha = D3D11_BLEND_ONE;
+					target.DestBlend = target.DestBlendAlpha = m_premultipliedAdditive ? D3D11_BLEND_ONE : D3D11_BLEND_ZERO;
+					target.BlendOp = target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+				}
+			applied = BSManager.GetState(desc);
+		}
+#endif
+		RContext()->OMSetBlendState(applied, m_BlendFactor, m_uiSampleMask);
 		m_bBSNeedApply = false;
 	}
 }
@@ -322,6 +381,18 @@ void dx10StateManager::SetDepthEnable(u32 Enable)
 	}
 }
 
+void dx10StateManager::SetDepthWriteEnable(u32 Enable)
+{
+	ValidateDSDesc();
+
+	const bool write = m_DSDesc.DepthWriteMask != D3D_DEPTH_WRITE_MASK_ZERO;
+	if (write != !!Enable)
+	{
+		m_bDSSChanged = true;
+		m_DSDesc.DepthWriteMask = Enable ? D3D_DEPTH_WRITE_MASK_ALL : D3D_DEPTH_WRITE_MASK_ZERO;
+	}
+}
+
 void dx10StateManager::SetColorWriteEnable(u32 WriteMask)
 {
 	ValidateBDesc();
@@ -364,6 +435,15 @@ void dx10StateManager::SetSampleMask(u32 SampleMask)
 	if (m_uiSampleMask != SampleMask)
 	{
 		m_uiSampleMask = SampleMask;
+		m_bBSNeedApply = true;
+	}
+}
+
+void dx10StateManager::SetBlendFactor(float Factor)
+{
+	if (m_BlendFactor[0] != Factor)
+	{
+		m_BlendFactor[0] = m_BlendFactor[1] = m_BlendFactor[2] = m_BlendFactor[3] = Factor;
 		m_bBSNeedApply = true;
 	}
 }
@@ -414,6 +494,12 @@ void dx10StateManager::EnableScissoring(BOOL bEnable)
 		m_bRSChanged = true;
 		m_RDesc.ScissorEnable = bEnable;
 	}
+}
+
+void dx10StateManager::MarkStencil(u32 bit)
+{
+	m_uiStencilMark = bit;
+	m_bDSSNeedApply = true;
 }
 
 void dx10StateManager::OverrideScissoring(bool bOverride, BOOL bValue)

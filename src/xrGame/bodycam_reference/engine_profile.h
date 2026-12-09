@@ -61,7 +61,9 @@ public:
 	}
 	EngineBasis Basis(const std::string& section) const
 	{
-		const auto x = Numbers<3>(section, "basis_x"), y = Numbers<3>(section, "basis_y"), z = Numbers<3>(section, "basis_z");
+		const auto x = Numbers<3>(section, "basis_x");
+		const auto y = Numbers<3>(section, "basis_y");
+		const auto z = Numbers<3>(section, "basis_z");
 		return EngineBasis({ x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, 0, 0, 0, 1 });
 	}
 	Matrix ModelTransform(const std::string& section, const std::string& key) const

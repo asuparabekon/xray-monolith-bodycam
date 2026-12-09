@@ -328,7 +328,7 @@ void CBaseMonster::update_enemy_accessible_and_at_home_info()
 
 void CBaseMonster::UpdateCL()
 {
-	PROF_EVENT("CBaseMonster::UpdateCL");
+	PROF_EVENT("CBaseMonster::UpdateCL", PROF_CAT(AI));
 #ifdef DEBUG
 	if ( Level().CurrentEntity() == this )
 	{
@@ -363,7 +363,7 @@ void CBaseMonster::UpdateCL()
 
 void CBaseMonster::shedule_Update(u32 dt)
 {
-	PROF_EVENT("CBaseMonster::shedule_Update");
+	PROF_EVENT("CBaseMonster::shedule_Update", PROF_CAT(AI));
 #ifdef DEBUG
 	if ( is_paused () )
 	{
@@ -1068,6 +1068,13 @@ u32 CBaseMonster::script_combat_substate()
 	CEntityAlive* enemy = const_cast<CEntityAlive*>(EnemyMan.get_enemy());
 	if (!enemy) return u32(-1);
 
+	// one Lua call per monster per frame; the state manager head and the attack tree head share the result
+	if (m_script_substate_frame == Device.dwFrame)
+		return m_script_substate_cache;
+
+	m_script_substate_frame = Device.dwFrame;
+	m_script_substate_cache = u32(-1);
+
 	::luabind::functor<int> funct;
 	if (!ai().script_engine().functor("_G.CMonsterCombatAction", funct))
 		return u32(-1);
@@ -1077,7 +1084,8 @@ u32 CBaseMonster::script_combat_substate()
 	bool can_jump = ability_can_jump();
 
 	int proposed = funct(lua_game_object(), enemy->lua_game_object(), dist, enemy_strength, can_jump);
-	return (proposed < 0) ? u32(-1) : (u32)proposed;
+	m_script_substate_cache = (proposed < 0) ? u32(-1) : (u32)proposed;
+	return m_script_substate_cache;
 }
 
 void CBaseMonster::update_eyes_visibility()

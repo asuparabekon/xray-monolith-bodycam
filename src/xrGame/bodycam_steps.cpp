@@ -24,7 +24,8 @@ bool CStepManager::foot_phase(float& phase) const
 	using namespace BodycamReference;
 	const float cycle = stride_time();
 	const auto& params = m_step_info.params;
-	const float left = params.step[0].time, right = params.step[1].time;
+	const float left = params.step[0].time;
+	const float right = params.step[1].time;
 	if (cycle <= 0.f || left == right)
 		return false;
 	const float elapsed = float(s32(Device.dwTimeGlobal - m_time_anim_started)) / 1000.f;
@@ -38,7 +39,8 @@ bool CStepManager::synchronize_locomotion(float phase)
 	if (!has_stride() || !std::isfinite(phase))
 		return false;
 	const auto& params = m_step_info.params;
-	const float left = params.step[0].time, right = params.step[1].time;
+	const float left = params.step[0].time;
+	const float right = params.step[1].time;
 	if (left == right)
 		return false;
 	if (m_reference_phase_valid && m_reference_phase_frame == Device.dwFrame)

@@ -4,41 +4,16 @@
 #include "transform.h"
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <stdexcept>
 namespace BodycamReference
 {
 namespace
 {
+constexpr int kOverlayInput = -1, kUnknownInput = -2;
 // Narrows to float and clamps to [0, 1].
 float Saturate(double value)
 {
 	return std::max(0.f, std::min(float(value), 1.f));
-}
-Quaternion RotationOf(const PackedTransform& t)
-{
-	return { t[0], t[1], t[2], t[3] };
-}
-PackedPose MeshPose(PackedPose pose, const std::vector<int>& parents)
-{
-	for (unsigned i = 0; i < pose.size(); ++i)
-	{
-		const int p = parents[i];
-		const auto q = p < 0 ? StopMeshRoot(RotationOf(pose[i])) : StopMeshCompose(RotationOf(pose[i]), RotationOf(pose[p]));
-		std::copy(q.begin(), q.end(), pose[i].begin());
-	}
-	return pose;
-}
-PackedPose MeshToLocalPose(const PackedPose& mesh, const std::vector<int>& parents)
-{
-	auto pose = mesh;
-	for (unsigned i = 0; i < pose.size(); ++i)
-		if (parents[i] >= 0)
-		{
-			const auto q = StopMeshToLocal(RotationOf(mesh[i]), RotationOf(mesh[parents[i]]));
-			std::copy(q.begin(), q.end(), pose[i].begin());
-		}
-	return pose;
 }
 PackedPose Mix(const PackedPose& a, const PackedPose& b, const std::vector<float>& weights)
 {
@@ -52,18 +27,17 @@ PackedPose Mix(const PackedPose& a, const PackedPose& b, const std::vector<float
 	return NormalizePackedPose(std::move(out));
 }
 }
-RegionalPose::RegionalPose(RegionalManifest manifest, std::vector<int> parents, std::vector<unsigned> mapping)
-	: manifest_(std::move(manifest)), parents_(std::move(parents))
+RegionalPose::RegionalPose(RegionalManifest manifest, std::vector<int> parents)
+	: manifest_(std::move(manifest)),
+	  parents_(std::move(parents))
 {
 	const auto count = parents_.size();
-	if ((count != kPhysicalBoneCount && count != kSkeletonBoneCount) || mapping.size() != count || parents_[0] != -1 ||
-		manifest_.standingAsset != "ALS_N_Pose")
-		throw std::invalid_argument("Regional pose needs 68 or 89 bones, a mapping for each and the ALS_N_Pose standing asset");
+	if ((count != kPhysicalBoneCount && count != kSkeletonBoneCount) || parents_[0] != -1 || manifest_.standingAsset != "ALS_N_Pose")
+		throw std::invalid_argument("Regional pose needs 68 or 89 bones and the ALS_N_Pose standing asset");
 	for (unsigned i = 0; i < count; ++i)
-		if (parents_[i] < -1 || parents_[i] >= int(i) ||
-			mapping[i] != (i < kPhysicalBoneCount ? i : i + (kSourceBoneCount - kSkeletonBoneCount)))
-			throw std::invalid_argument("Regional bone precedes its parent or does not map to its source bone");
-	std::set<std::string> names;
+		if (parents_[i] < -1 || parents_[i] >= int(i))
+			throw std::invalid_argument("Regional bone precedes its parent");
+	std::map<std::string, int> regionIndices;
 	const auto validateValue = [&](const RegionalValue& v)
 	{
 		if (!v.property.empty() && !manifest_.propertyInputs.count(v.property) && v.property != "Arm_L_MS" && v.property != "Arm_R_MS")
@@ -71,16 +45,20 @@ RegionalPose::RegionalPose(RegionalManifest manifest, std::vector<int> parents, 
 	};
 	for (const auto& region : manifest_.regions)
 	{
-		if (!names.insert(region.name).second)
+		if (!regionIndices.emplace(region.name, int(regionIndices.size())).second)
 			throw std::invalid_argument("Duplicate region name");
 		validateValue(region.additiveAlpha);
 	}
-	if (!names.count(manifest_.assemblyBase))
+	const auto base = regionIndices.find(manifest_.assemblyBase);
+	if (base == regionIndices.end())
 		throw std::invalid_argument("Regional assembly base is not a region");
+	assemblyBase_ = unsigned(base->second);
 	for (const auto& layer : manifest_.assembly)
 	{
 		if (layer.meshScale || layer.weights.empty())
 			throw std::invalid_argument("Regional assembly layer blends scale in mesh space or has no weights");
+		const auto input = regionIndices.find(layer.input);
+		layerInputs_.push_back(layer.input == "Overlay" ? kOverlayInput : input == regionIndices.end() ? kUnknownInput : input->second);
 		for (const auto& weight : layer.weights)
 			validateValue(weight);
 		std::map<unsigned, RegionalMaskEntry> sparse;
@@ -91,9 +69,10 @@ RegionalPose::RegionalPose(RegionalManifest manifest, std::vector<int> parents, 
 			sparse[entry.skeletonIndex] = entry;
 		}
 		std::vector<RegionalMaskEntry> mask;
-		for (auto index : mapping)
+		for (unsigned i = 0; i < count; ++i)
 		{
-			const auto it = sparse.find(index);
+			// Mask entries use source skeleton indices, where the virtual bones sit after the source's non-virtual bones.
+			const auto it = sparse.find(i < kPhysicalBoneCount ? i : i + (kSourceBoneCount - kSkeletonBoneCount));
 			mask.push_back(it == sparse.end() ? RegionalMaskEntry{} : it->second);
 		}
 		masks_.push_back(std::move(mask));
@@ -103,25 +82,22 @@ RegionalOutput RegionalPose::Evaluate(const PackedPose& baseLayer, const PackedP
 	const NamedCurves& curves, const RegionalStage& stage) const
 {
 	const auto count = parents_.size();
-	const auto curve = [&](const std::string& name)
-	{
-		const auto it = std::find_if(curves.begin(), curves.end(), [&](const auto& e) { return e.name == name; });
-		return it == curves.end() ? 0.f : it->value;
-	};
 	RegionalOutput out;
 	for (const auto& entry : manifest_.propertyInputs)
-		out.properties[entry.first] = curve(entry.second);
-	for (const auto* side : { "L", "R" })
+		out.properties[entry.first] = NamedCurveValue(curves, entry.second);
+	for (const auto& arm : { std::array<const char*, 2>{ "Arm_L_LS", "Arm_L_MS" }, std::array<const char*, 2>{ "Arm_R_LS", "Arm_R_MS" } })
+		out.properties[arm[1]] = 1 - std::floor(out.properties[arm[0]]);
+	const auto resolve = [&](const RegionalValue& v)
 	{
-		const std::string prefix = std::string("Arm_") + side;
-		out.properties[prefix + "_MS"] = 1 - std::floor(out.properties[prefix + "_LS"]);
-	}
-	const auto resolve = [&](const RegionalValue& v) { return Saturate(v.property.empty() ? v.constant : out.properties.at(v.property)); };
+		return Saturate(v.property.empty() ? v.constant : out.properties.at(v.property));
+	};
 	std::array<std::optional<PackedPose>, 2> deltas, overlays;
-	std::map<std::string, PackedPose> regions;
+	std::vector<PackedPose> regions;
+	regions.reserve(manifest_.regions.size());
 	for (const auto& region : manifest_.regions)
 	{
-		const float weight = Saturate(curve(region.alphaCurve)), alpha = resolve(region.additiveAlpha);
+		const float weight = Saturate(NamedCurveValue(curves, region.alphaCurve));
+		const float alpha = resolve(region.additiveAlpha);
 		PackedPose result = baseLayer;
 		if (weight > kBlendEpsilon)
 		{
@@ -139,7 +115,7 @@ RegionalOutput RegionalPose::Evaluate(const PackedPose& baseLayer, const PackedP
 					{
 						const auto& t = a[i];
 						const auto& r = b[i];
-						const auto q = StopMeshCompose(Conjugate(RotationOf(r)), RotationOf(t));
+						const auto q = StopMeshCompose(Conjugate(PackedRotation(r)), PackedRotation(t));
 						for (unsigned k = 8; k < 11; ++k)
 							if (std::abs(r[k]) < 1e-8)
 								throw std::invalid_argument("Regional reference pose has a zero scale");
@@ -162,9 +138,9 @@ RegionalOutput RegionalPose::Evaluate(const PackedPose& baseLayer, const PackedP
 		}
 		if (stage)
 			stage("region:" + region.name, result);
-		regions.emplace(region.name, std::move(result));
+		regions.push_back(std::move(result));
 	}
-	out.pose = regions.at(manifest_.assemblyBase);
+	out.pose = regions[assemblyBase_];
 	for (unsigned i = 0; i < manifest_.assembly.size(); ++i)
 	{
 		const auto& layer = manifest_.assembly[i];
@@ -174,7 +150,10 @@ RegionalOutput RegionalPose::Evaluate(const PackedPose& baseLayer, const PackedP
 			weights.push_back(Saturate(float(entry.weight) * resolve(layer.weights[entry.sourceIndex])));
 		if (std::none_of(weights.begin(), weights.end(), [](float w) { return w > kBlendEpsilon; }))
 			continue;
-		const auto& child = layer.input == "Overlay" ? overlay : regions.at(layer.input);
+		// The shipped CurveRestore236 layer names no region; its zero mask skips it above.
+		if (layerInputs_[i] == kUnknownInput)
+			throw std::out_of_range("Regional assembly layer reads an unknown region");
+		const auto& child = layerInputs_[i] == kOverlayInput ? overlay : regions[unsigned(layerInputs_[i])];
 		if (layer.meshRotation)
 		{
 			if (std::all_of(weights.begin(), weights.end(), [](float w) { return w == 0 || w == 1; }))

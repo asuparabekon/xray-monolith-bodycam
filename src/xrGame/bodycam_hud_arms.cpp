@@ -19,11 +19,14 @@
 #include "bodycam_reference/classic_regrip.h"
 #include "bodycam_reference/classic_recoil.h"
 #include "bodycam_reference/recoil_asset.h"
+#include "bodycam_reference/arm_chain.h"
 #include "bodycam_reference/classic_reach.h"
 #include "bodycam_reference/classic_sway.h"
 #include "bodycam_reference/classic_arm_settle.h"
 #include "classic_handling.h"
 #include "../xrEngine/CameraBase.h"
+#include "../Include/xrRender/KinematicsAnimated.h"
+#include "bodycam_authored_key.h"
 #include "bodycam_diagnostics.h"
 
 #include <algorithm>
@@ -56,51 +59,17 @@ struct HudArmChain
 	bool Solvable() const { return upperarm != BI_NONE && forearm != BI_NONE && hand != BI_NONE; }
 };
 
-// The two samples of a transform that are furthest apart so far.
-struct MotionRange
-{
-	Fmatrix a, b;
-	float extent = 0.f; // Radians between rotations or metres between positions.
-
-	void Seed(const Fmatrix& sample) { a = b = sample; }
-};
-
-// How far a weapon's own walk animation moves the gun and the arm joints,
-// measured over one cycle of the animation.
+// How far a weapon's own walk animation moves the gun and the arm joints over
+// the whole clip, measured from the motion's keys when the clip first plays.
 struct AuthoredMotionProfile
 {
-	bool initialized = false;
-	bool complete = false;
-	float previous_phase = 0.f;
-	float phase_travel = 0.f;
-	u32 sample_count = 0;
-	MotionRange lead_rotation;
-	MotionRange lead_translation;
-	MotionRange wrist[kArmCount];
-	MotionRange forearm[kArmCount];
-	MotionRange upperarm[kArmCount];
+	bool valid = false; // False when the clip lacks a bone the measurement needs.
+	u32 sample_count = 0; // Keys measured.
+	AuthoredMotionMetrics metrics;
 	AuthoredMotionGains gains;
-
-	AuthoredMotionMetrics Metrics() const
-	{
-		AuthoredMotionMetrics metrics;
-		metrics.lead_rotation = lead_rotation.extent;
-		metrics.lead_translation = lead_translation.extent;
-		metrics.wrist_rotation = std::max(wrist[kRightArm].extent, wrist[kLeftArm].extent);
-		metrics.forearm_rotation = std::max(forearm[kRightArm].extent, forearm[kLeftArm].extent);
-		metrics.upperarm_rotation = std::max(upperarm[kRightArm].extent, upperarm[kLeftArm].extent);
-		return metrics;
-	}
 };
 
-// A profile is complete after this share of a cycle and this many samples.
-constexpr float kProfilePhaseTravel = 0.95f;
-constexpr u32 kProfileSampleCount = 20;
-// A larger phase step between two samples is a restart, not travel.
-constexpr float kProfileMaximumPhaseStep = 0.25f;
-// Blend amount below which the hand motion is still blending in and is not sampled.
-constexpr float kProfileMinimumBlend = 0.95f;
-// Walking response below which the profile is not sampled.
+// Walking response below which the walk motion is not followed.
 constexpr float kProfileMinimumMovement = 0.001f;
 
 // Fixed seeds: regrip and recoil variation is repeatable per session.
@@ -112,8 +81,6 @@ u32 NextRandom(u32& state)
 	return state;
 }
 
-// Seconds; a longer frame is treated as one of this length.
-constexpr float kMaximumStepTime = 0.05f;
 // The phase follower. Phases are cycles (0..1), rates are cycles per second.
 // An observed rate above the larger of these is an animation restart and is ignored.
 constexpr float kRestartRateFloor = 2.5f;
@@ -146,7 +113,6 @@ struct AuthoredPhaseFollower
 	float rate = 0.f;
 	bool valid = false;
 
-	// step_time is at most kMaximumStepTime.
 	void Update(float observed, float step_time)
 	{
 		observed = WrapCycle(observed);
@@ -192,6 +158,10 @@ constexpr float kProfileFadeOutSpeed = 6.f;
 constexpr float kProfileReadyFadeInSpeed = 2.5f;
 constexpr float kControllerEnterSpeed = 10.f;
 constexpr float kControllerExitSpeed = 14.f;
+// The shoulders turn no faster than this (radians per second).
+constexpr double kChainMaxTurnSpeed = 12.;
+// The shoulders answer the camera's turn partly at once instead of only easing in behind it.
+constexpr double kChainShoulderResponse = .5;
 // A weight below this is treated as zero.
 constexpr float kIdleWeight = 0.0001f;
 // Metres kept between the wrist and the fully stretched or fully folded arm.
@@ -390,25 +360,78 @@ void TransformHandHierarchy(IKinematics* K, u16 hand, const Fmatrix& delta, cons
 	}
 }
 
-// Moves the hand by hand_delta to target_hand, as far as the arm reaches, and
-// bends the arm behind it toward pole_elbow. The shoulder stays where it is.
-void SolveArmToHand(
-	IKinematics* K, const HudArmChain& arm, const Fvector& target_hand, const Fvector& pole_elbow, const Fmatrix& hand_delta)
+// What one arm solve needs of the arm chain.
+struct ArmChainSolve
 {
-	const Fvector shoulder = BonePosition(K, arm.upperarm);
+	Fmatrix body = Fidentity; // The shoulders following the displayed camera, a motion in the model's space.
+	float shrug_max = 0.f; // Radians.
+	float softness = 0.f; // Metres before full reach where the shrug starts.
+};
+
+// Moves the hand by hand_delta to target_hand, as far as the arm reaches, and
+// bends the elbow toward pole_elbow. With the arm chain the clavicle and the upper
+// arm first move with the body, the clavicle turns toward a hand the arm can
+// barely reach, and only a hand still out of reach slides the shoulder along the
+// reach line.
+void SolveArmToHand(IKinematics* K, const HudArmChain& arm, const Fvector& target_hand, const Fvector& pole_elbow,
+	const Fmatrix& hand_delta, ArmChainSolve* chain = nullptr)
+{
+	Fvector shoulder = BonePosition(K, arm.upperarm);
 	const Fvector elbow = BonePosition(K, arm.forearm);
 	const Fvector hand_pos = BonePosition(K, arm.hand);
 	const bool has_twist = arm.twist != BI_NONE;
 	const Fvector twist_pos = has_twist ? BonePosition(K, arm.twist) : elbow;
 	const float upper_length = shoulder.distance_to(elbow);
 	const float forearm_length = elbow.distance_to(hand_pos);
+	const float max_reach = std::max(upper_length + forearm_length - kReachMargin, kReachMargin);
+	const float min_reach = _abs(upper_length - forearm_length) + kReachMargin;
+
+	// The elbow as the upper arm's frame carries it, before the solve turns that frame.
+	Fvector carried_elbow = elbow;
+	if (chain)
+	{
+		Fmatrix motion = chain->body;
+		Fvector moved;
+		motion.transform_tiny(moved, shoulder);
+		if (arm.clavicle != BI_NONE)
+		{
+			Fvector pivot = BonePosition(K, arm.clavicle);
+			motion.transform_tiny(pivot);
+			Fvector lever, line, axis;
+			lever.sub(moved, pivot);
+			line.sub(target_hand, moved);
+			axis.crossproduct(lever, line);
+			const float lever_length = lever.magnitude();
+			const float wanted = line.magnitude();
+			const float gain = lever_length > EPS_S && wanted > EPS_S ? axis.magnitude() / (lever_length * wanted) : 0.f;
+			const double shortfall = wanted - BodycamReference::ArmSoftReach(wanted, max_reach, chain->softness);
+			const float angle = float(BodycamReference::ArmShrugAngle(shortfall, lever_length, gain, chain->shrug_max));
+			// Turning about lever x line carries the shoulder toward the hand.
+			if (angle > 0.f && axis.magnitude() > EPS_S)
+			{
+				axis.normalize();
+				Fmatrix turn;
+				turn.rotation(axis, angle);
+				motion.mulA_43(RotationAboutPivot(pivot, turn));
+				motion.transform_tiny(moved, shoulder);
+			}
+		}
+		Fvector line;
+		line.sub(target_hand, moved);
+		const float length = line.magnitude();
+		if (length > EPS_S)
+			motion.c.mad(line, 1.f - std::clamp(length, min_reach, max_reach) / length);
+		if (arm.clavicle != BI_NONE)
+			TransformBone(K, arm.clavicle, motion);
+		TransformBone(K, arm.upperarm, motion);
+		motion.transform_tiny(carried_elbow, elbow);
+		shoulder = BonePosition(K, arm.upperarm);
+	}
 
 	Fvector solved_hand = target_hand;
 	Fvector reach;
 	reach.sub(solved_hand, shoulder);
 	const float reach_length = reach.magnitude();
-	const float max_reach = std::max(upper_length + forearm_length - kReachMargin, kReachMargin);
-	const float min_reach = _abs(upper_length - forearm_length) + kReachMargin;
 	if (reach_length > EPS_S && (reach_length > max_reach || reach_length < min_reach))
 	{
 		reach.mul(1.f / reach_length);
@@ -417,7 +440,7 @@ void SolveArmToHand(
 	}
 
 	const Fvector solved_elbow = SolveArmJoint(shoulder, solved_hand, pole_elbow, upper_length, forearm_length);
-	RotateBoneTowardChild(K, arm.upperarm, elbow, shoulder, solved_elbow);
+	RotateBoneTowardChild(K, arm.upperarm, carried_elbow, shoulder, solved_elbow);
 	RotateBoneTowardChild(K, arm.forearm, hand_pos, solved_elbow, solved_hand);
 
 	if (has_twist)
@@ -451,7 +474,6 @@ Fvector FilterAuthoredArmPole(HudArmChain& arm, const Fvector& current, float we
 		return current;
 	}
 
-	dt = std::clamp(dt, 0.f, kMaximumStepTime);
 	const float alpha = 1.f - std::exp(-response * dt);
 	Fvector filtered;
 	filtered.lerp(arm.authored_pole, current, alpha);
@@ -459,17 +481,6 @@ Fvector FilterAuthoredArmPole(HudArmChain& arm, const Fvector& current, float we
 	Fvector result;
 	result.lerp(current, filtered, weight);
 	return result;
-}
-
-bool RelativeBoneTransform(IKinematics* K, u16 parent, u16 child, Fmatrix& result)
-{
-	if (parent == BI_NONE || child == BI_NONE)
-		return false;
-
-	Fmatrix parent_inverse;
-	parent_inverse.invert(K->LL_GetBoneInstance(parent).mTransform);
-	result.mul_43(parent_inverse, K->LL_GetBoneInstance(child).mTransform);
-	return true;
 }
 
 float RotationDistance(const Fmatrix& reference, const Fmatrix& current)
@@ -487,31 +498,96 @@ float TranslationDistance(const Fmatrix& reference, const Fmatrix& current)
 	return reference.c.distance_to(current.c);
 }
 
-// Replaces the nearer end of the range when the sample lies further from the
-// other end than the range spans.
+// The largest distance between any two samples: radians between rotations or metres between positions.
 template <typename Distance>
-void ExtendRange(MotionRange& range, const Fmatrix& sample, Distance distance)
+float SampleExtent(const xr_vector<Fmatrix>& samples, Distance distance)
 {
-	const float from_a = distance(range.a, sample);
-	const float from_b = distance(range.b, sample);
-	if (from_a >= from_b && from_a > range.extent)
-	{
-		range.b = sample;
-		range.extent = from_a;
-	}
-	else if (from_b > range.extent)
-	{
-		range.a = sample;
-		range.extent = from_b;
-	}
+	float extent = 0.f;
+	for (size_t a = 0; a < samples.size(); ++a)
+		for (size_t b = a + 1; b < samples.size(); ++b)
+			extent = std::max(extent, distance(samples[a], samples[b]));
+	return extent;
 }
 
-u64 AuthoredMotionKey(u32 motion, bool ads)
+// The child's transform relative to the parent at one moment of a motion.
+bool AuthoredRelativeTransform(IKinematicsAnimated* model, MotionID motion, const CBlend& moment, u16 parent, u16 child, Fmatrix& result)
 {
-	return (u64(motion) << 1) | u64(ads);
+	if (parent == BI_NONE || child == BI_NONE)
+		return false;
+	Fmatrix parent_inverse;
+	parent_inverse.invert(BodycamAuthoredBoneTransform(model, motion, moment, parent));
+	result.mul_43(parent_inverse, BodycamAuthoredBoneTransform(model, motion, moment, child));
+	return true;
 }
 
-bool ReadActiveHandMotion(IKinematicsAnimated* model, const attachable_hud_item* item, u32& motion_key, float& phase, float& blend_weight)
+// Measures the walk clip at each of its keys: the lead bone in model space on the right-arm model, and each
+// arm joint relative to its parent on its own model, as the clip plays on both.
+AuthoredMotionProfile MeasureAuthoredMotion(IKinematicsAnimated* const (&models)[kArmCount], const HudArmChain (&arms)[kArmCount],
+	u16 lead_bone, MotionID motion)
+{
+	AuthoredMotionProfile profile;
+	if (!models[kRightArm] || !models[kLeftArm])
+		return profile;
+	const CMotion* lead_motion = models[kRightArm]->LL_GetMotion(motion, lead_bone);
+	const u32 key_count = lead_motion ? lead_motion->get_count() : 0;
+	if (!key_count)
+		return profile;
+	// Cap pairwise O(N^2) comparison to <= 32 evenly distributed keys across the cycle to avoid first-equip hitches.
+	constexpr u32 kMaxSamples = 32;
+	const u32 sample_count = std::min(key_count, kMaxSamples);
+	xr_vector<Fmatrix> lead;
+	xr_vector<Fmatrix> wrist[kArmCount], forearm[kArmCount], upperarm[kArmCount];
+	lead.reserve(sample_count);
+	for (unsigned side = 0; side < kArmCount; ++side)
+	{
+		wrist[side].reserve(sample_count);
+		forearm[side].reserve(sample_count);
+		upperarm[side].reserve(sample_count);
+	}
+	for (u32 i = 0; i < sample_count; ++i)
+	{
+		const u32 key = sample_count > 1 ? (i * (key_count - 1)) / (sample_count - 1) : 0;
+		CBlend moment{};
+		moment.timeCurrent = float(key) / SAMPLE_FPS;
+		lead.push_back(BodycamAuthoredBoneTransform(models[kRightArm], motion, moment, lead_bone));
+		for (unsigned side = 0; side < kArmCount; ++side)
+		{
+			const HudArmChain& arm = arms[side];
+			Fmatrix sample[3];
+			if (!AuthoredRelativeTransform(models[side], motion, moment, arm.forearm, arm.hand, sample[0]) ||
+				!AuthoredRelativeTransform(models[side], motion, moment, arm.upperarm, arm.forearm, sample[1]) ||
+				!AuthoredRelativeTransform(models[side], motion, moment, arm.clavicle, arm.upperarm, sample[2]))
+				return profile;
+			wrist[side].push_back(sample[0]);
+			forearm[side].push_back(sample[1]);
+			upperarm[side].push_back(sample[2]);
+		}
+	}
+
+	const auto arm_extent = [](const xr_vector<Fmatrix> (&samples)[kArmCount])
+	{
+		return std::max(SampleExtent(samples[kRightArm], RotationDistance), SampleExtent(samples[kLeftArm], RotationDistance));
+	};
+	profile.metrics.lead_rotation = SampleExtent(lead, RotationDistance);
+	profile.metrics.lead_translation = SampleExtent(lead, TranslationDistance);
+	profile.metrics.wrist_rotation = arm_extent(wrist);
+	profile.metrics.forearm_rotation = arm_extent(forearm);
+	profile.metrics.upperarm_rotation = arm_extent(upperarm);
+	profile.gains = CalculateAuthoredMotionGains(profile.metrics);
+	profile.sample_count = u32(lead.size());
+	profile.valid = true;
+	return profile;
+}
+
+// The movement weight outlasts the walk: the idle clip that follows it is not a gait.
+bool PlaysGait(const attachable_hud_item& item)
+{
+	const shared_str& alias = item.m_active_hand_alias;
+	return alias.size() && (strstr(*alias, "moving") || strstr(*alias, "sprint"));
+}
+
+// The phase (0..1) of the item's hand motion when it plays; its key is item->m_active_hand_motion.
+bool ReadActiveHandMotion(IKinematicsAnimated* model, const attachable_hud_item* item, float& phase)
 {
 	if (!model || !item || !item->m_active_hand_blend || !item->m_active_hand_motion.valid())
 		return false;
@@ -527,9 +603,7 @@ bool ReadActiveHandMotion(IKinematicsAnimated* model, const attachable_hud_item*
 				continue;
 			if (!blend->playing || blend->motionID != item->m_active_hand_motion || blend->timeTotal <= EPS_S)
 				return false;
-			motion_key = blend->motionID.val;
 			phase = std::clamp(blend->timeCurrent / blend->timeTotal, 0.f, 1.f);
-			blend_weight = blend->blendAmount;
 			return true;
 		}
 	}
@@ -549,8 +623,10 @@ bool AllowsControllerLayer(CWeapon* weapon, u8 script_anim_part)
 	case CWeapon::eFire:
 	case CWeapon::eFire2:
 	case CWeapon::eAimStart:
-	case CWeapon::eAimEnd: return true;
-	default: return false;
+	case CWeapon::eAimEnd:
+		return true;
+	default:
+		return false;
 	}
 }
 
@@ -625,7 +701,9 @@ struct ControllerFrame
 	float movement_weight = 0.f;
 	float mouse_magnitude = 0.f; // Diagnostics only.
 	float dt = 0.f;
-	bool regrip = false, sway = false, recoil = false;
+	bool regrip = false;
+	bool sway = false;
+	bool recoil = false;
 };
 
 // The targets of one Classic solve, in primary-model space unless noted.
@@ -683,7 +761,7 @@ struct HudArms::State
 	explicit State(player_hud& owner) : m_hud(owner) {}
 	void Reset();
 	void OnWeaponChanged(const attachable_hud_item* item);
-	void UpdateAndApply(const ArmPose& pose, float dt);
+	void UpdateAndApply(const ArmPose& pose, float dt, const Fmatrix& camera);
 	bool ClassicRegripCamera(Fmatrix& local_delta) const;
 	bool ClassicRecoilFire(bool firing, bool aiming, const CWeapon* weapon);
 	void DumpAuthoredMotionProfile() const;
@@ -700,7 +778,12 @@ struct HudArms::State
 	bool FullLoweringInfluence() const;
 	Fmatrix ClassicParentFrame() const;
 	void SolveControllers(float dt);
-	void SolveStalker2Controller(const ControllerFrame& frame);
+	void UpdateArmChain(float dt);
+	void LogArms() const;
+	bool ArmsLoggable() const;
+	void ShouldersInCamera(const Fmatrix& camera, Fvector (&points)[kArmCount]) const;
+	ArmChainSolve* ChainFor(const Fmatrix& model_to_world, ArmChainSolve& storage) const;
+	void SolveArmIkController(const ControllerFrame& frame);
 	void SolveClassicController(const ControllerFrame& frame);
 	void BuildClassicTargets(const ControllerFrame& frame, ClassicTargets& targets);
 	void ApplyReferenceLayers(const ControllerFrame& frame, ClassicTargets& targets);
@@ -720,23 +803,42 @@ struct HudArms::State
 	Fvector m_fire_direction = { 0.f, 0.f, 1.f };
 	bool m_weapon_geometry_valid = false;
 
-	// STALKER 2 style controller, as read from the simulation.
-	struct Stalker2Controller
+	// Arm IK controller, as read from the simulation.
+	struct ArmIkController
 	{
 		Fvector rotation = { 0.f, 0.f, 0.f };
 		Fvector arm_follow = { 0.f, 0.f, 0.f };
 		float movement_weight = 0.f;
-		float movement_response = kDefaultStalker2MovementResponse;
+		float movement_response = kDefaultArmIkMovementResponse;
+		float tension = 1.f;
 		float weight = 0.f;
 		bool active = false;
-	} m_stalker2;
+	} m_arm_ik;
+
+	// The arm chain. Camera Decoupling turns the displayed camera away from the HUD
+	// camera the models hang on; the shoulders follow the displayed camera as a spring
+	// (the body) so the open ends of the arm meshes stay off screen, and the arms
+	// reach back to the gun. The elbows and the shrug follow the body and the hands
+	// without springs of their own, so walking reaches them unchanged.
+	struct ArmChainState
+	{
+		Fmatrix camera = Fidentity; // The HUD camera of this frame.
+		Fmatrix view = Fidentity; // The displayed camera of this frame, when view_valid.
+		bool view_valid = false;
+		bool active = false;
+		float turn = 0.f; // Diagnostics: the body's turn, radians.
+		BodycamReference::ArmSpring<3> turn_spring; // Rotation vector of the body, HUD-camera space.
+		BodycamReference::ArmSpring<3> shift_spring; // Offset of the body, HUD-camera space.
+		Fmatrix world = Fidentity; // The body as a world motion.
+		Fvector reference[kArmCount] = {}; // Diagnostics: the animated shoulders in HUD-camera space.
+	} m_chain;
 
 	// Walk motion measured from the weapon's own animation, per motion.
 	struct AuthoredMotion
 	{
-		xr_map<u64, AuthoredMotionProfile> profiles;
+		xr_map<u32, AuthoredMotionProfile> profiles; // By motion id, measured once per equip.
 		AuthoredPhaseFollower phase;
-		u64 phase_key = u64(-1); // The motion the follower tracks.
+		u32 phase_key = u32(-1); // The motion the follower tracks.
 		float profile_weight = 0.f;
 		AuthoredMotionGains gains;
 	} m_authored;
@@ -825,154 +927,114 @@ void HudArms::State::Reset()
 {
 	for (HudArmChain& arm : m_arms)
 		arm = HudArmChain();
-	m_stalker2 = {};
+	m_arm_ik = {};
+	m_chain = {};
 
-	IKinematics* right_model = m_hud.m_model->dcast_PKinematics();
-	HudArmChain& right = m_arms[kRightArm];
-	right.clavicle = ResolveArmBone(right_model, "r_clavicle", "bip01_r_clavicle");
-	right.upperarm = ResolveArmBone(right_model, "r_upperarm", "bip01_r_upperarm");
-	right.forearm = ResolveArmBone(right_model, "r_forearm", "bip01_r_forearm");
-	right.twist = ResolveArmBone(right_model, "r_forearm_twist", "bip01_r_forearm_twist");
-	right.hand = ResolveArmBone(right_model, "r_hand", "bip01_r_hand");
-	m_primary_anchor = ResolveArmBone(right_model, "lead_gun", "ancor_0");
+	IKinematics* right_model = m_hud.m_model ? m_hud.m_model->dcast_PKinematics() : nullptr;
+	if (right_model)
+	{
+		HudArmChain& right = m_arms[kRightArm];
+		right.clavicle = ResolveArmBone(right_model, "r_clavicle", "bip01_r_clavicle");
+		right.upperarm = ResolveArmBone(right_model, "r_upperarm", "bip01_r_upperarm");
+		right.forearm = ResolveArmBone(right_model, "r_forearm", "bip01_r_forearm");
+		right.twist = ResolveArmBone(right_model, "r_forearm_twist", "bip01_r_forearm_twist");
+		right.hand = ResolveArmBone(right_model, "r_hand", "bip01_r_hand");
+		m_primary_anchor = ResolveArmBone(right_model, "lead_gun", "ancor_0");
+	}
+	else
+	{
+		m_primary_anchor = BI_NONE;
+	}
 
-	IKinematics* left_model = m_hud.m_model_2->dcast_PKinematics();
-	HudArmChain& left = m_arms[kLeftArm];
-	left.clavicle = ResolveArmBone(left_model, "l_clavicle", "bip01_l_clavicle");
-	left.upperarm = ResolveArmBone(left_model, "l_upperarm", "bip01_l_upperarm");
-	left.forearm = ResolveArmBone(left_model, "l_forearm", "bip01_l_forearm");
-	left.twist = ResolveArmBone(left_model, "l_forearm_twist", "bip01_l_forearm_twist");
-	left.hand = ResolveArmBone(left_model, "l_hand", "bip01_l_hand");
+	IKinematics* left_model = m_hud.m_model_2 ? m_hud.m_model_2->dcast_PKinematics() : nullptr;
+	if (left_model)
+	{
+		HudArmChain& left = m_arms[kLeftArm];
+		left.clavicle = ResolveArmBone(left_model, "l_clavicle", "bip01_l_clavicle");
+		left.upperarm = ResolveArmBone(left_model, "l_upperarm", "bip01_l_upperarm");
+		left.forearm = ResolveArmBone(left_model, "l_forearm", "bip01_l_forearm");
+		left.twist = ResolveArmBone(left_model, "l_forearm_twist", "bip01_l_forearm_twist");
+		left.hand = ResolveArmBone(left_model, "l_hand", "bip01_l_hand");
+	}
 
 	OnWeaponChanged(m_hud.attached_item(0));
 }
 
 void HudArms::State::ReadSimulationPose(const ArmPose& pose)
 {
-	m_stalker2.active = pose.active;
-	m_stalker2.rotation.set(pose.wrist_rot);
-	m_stalker2.arm_follow.set(pose.arm_follow_rot);
-	m_stalker2.movement_weight = pose.movement_weight;
-	m_stalker2.movement_response = pose.movement_response;
+	m_arm_ik.active = pose.active;
+	m_arm_ik.rotation.set(pose.wrist_rot);
+	m_arm_ik.arm_follow.set(pose.arm_follow_rot);
+	m_arm_ik.movement_weight = pose.movement_weight;
+	m_arm_ik.movement_response = pose.movement_response;
+	m_arm_ik.tension = pose.tension;
 }
 
 void HudArms::State::UpdateAuthoredMotionProfile(float dt)
 {
-	dt = std::clamp(dt, 0.f, kMaximumStepTime);
-	const auto fade_profile = [&] { m_authored.profile_weight = std::max(0.f, m_authored.profile_weight - dt * kProfileFadeOutSpeed); };
-	// Sampling stopped: the phase follower starts in phase with the clip next time.
-	const auto stop_sampling = [&]
+	const auto fade_profile = [&]
+	{
+		m_authored.profile_weight = std::max(0.f, m_authored.profile_weight - dt * kProfileFadeOutSpeed);
+	};
+	// The walk stopped: it coasts on at its rate while it fades out, and the
+	// follower starts in phase with the clip next time only once the walk is gone,
+	// so resyncing never jumps a visible walk.
+	const auto stop_following = [&]
 	{
 		fade_profile();
-		m_authored.phase.valid = false;
+		m_authored.phase.phase = WrapCycle(m_authored.phase.phase + m_authored.phase.rate * dt);
+		if (m_authored.profile_weight <= 0.f)
+			m_authored.phase.valid = false;
 	};
 
-	IKinematics* const models[kArmCount] = { m_hud.m_model ? m_hud.m_model->dcast_PKinematics() : nullptr,
-		m_hud.m_model_2 ? m_hud.m_model_2->dcast_PKinematics() : nullptr };
+	IKinematicsAnimated* const models[kArmCount] = { m_hud.m_model, m_hud.m_model_2 };
 	attachable_hud_item* item = m_hud.attached_item(0);
 	CWeapon* weapon = item ? smart_cast<CWeapon*>(item->m_parent_hud_item) : nullptr;
-	const bool profile_allowed = weapon && weapon->GetState() == CWeapon::eIdle && m_hud.script_anim_part == u8(-1) && m_stalker2.active &&
-		m_stalker2.movement_weight > kProfileMinimumMovement;
-	if (!profile_allowed || !models[kRightArm] || !models[kLeftArm] || m_primary_anchor == BI_NONE)
-	{
-		stop_sampling();
-		return;
-	}
-
-	u32 motion_key = u32(-1);
+	const bool profile_allowed = weapon && weapon->GetState() == CWeapon::eIdle && m_hud.script_anim_part == u8(-1) && m_arm_ik.active &&
+		m_arm_ik.movement_weight > kProfileMinimumMovement && PlaysGait(*item);
 	float phase = 0.f;
-	float blend_weight = 0.f;
-	if (!ReadActiveHandMotion(m_hud.m_model, item, motion_key, phase, blend_weight) || blend_weight < kProfileMinimumBlend)
+	if (!profile_allowed || !models[kRightArm] || !models[kLeftArm] || m_primary_anchor == BI_NONE ||
+		!ReadActiveHandMotion(m_hud.m_model, item, phase))
 	{
-		stop_sampling();
+		stop_following();
+		return;
+	}
+	const u32 motion_key = item->m_active_hand_motion.val;
+
+	const auto found = m_authored.profiles.find(motion_key);
+	const AuthoredMotionProfile& profile = found != m_authored.profiles.end() ? found->second :
+		m_authored.profiles.emplace(motion_key, MeasureAuthoredMotion(models, m_arms, m_primary_anchor, item->m_active_hand_motion)).first->second;
+	if (!profile.valid)
+	{
+		stop_following();
 		return;
 	}
 
-	// Each joint relative to its parent, per arm.
-	Fmatrix wrist[kArmCount], forearm[kArmCount], upperarm[kArmCount];
-	for (unsigned side = 0; side < kArmCount; ++side)
-	{
-		const HudArmChain& arm = m_arms[side];
-		if (!RelativeBoneTransform(models[side], arm.forearm, arm.hand, wrist[side]) ||
-			!RelativeBoneTransform(models[side], arm.upperarm, arm.forearm, forearm[side]) ||
-			!RelativeBoneTransform(models[side], arm.clavicle, arm.upperarm, upperarm[side]))
-		{
-			stop_sampling();
-			return;
-		}
-	}
-
-	const u64 profile_key = AuthoredMotionKey(motion_key, weapon->IsZoomed());
-	if (profile_key != m_authored.phase_key)
+	// A visible walk pulls into the new clip's phase gradually instead.
+	if (motion_key != m_authored.phase_key && m_authored.profile_weight <= 0.f)
 		m_authored.phase.valid = false;
-	m_authored.phase_key = profile_key;
+	m_authored.phase_key = motion_key;
 	m_authored.phase.Update(phase, dt);
-	AuthoredMotionProfile& profile = m_authored.profiles[profile_key];
-	const Fmatrix& lead = models[kRightArm]->LL_GetBoneInstance(m_primary_anchor).mTransform;
-	if (!profile.initialized)
-	{
-		profile.initialized = true;
-		profile.previous_phase = phase;
-		profile.lead_rotation.Seed(lead);
-		profile.lead_translation.Seed(lead);
-		for (unsigned side = 0; side < kArmCount; ++side)
-		{
-			profile.wrist[side].Seed(wrist[side]);
-			profile.forearm[side].Seed(forearm[side]);
-			profile.upperarm[side].Seed(upperarm[side]);
-		}
-		fade_profile();
-		return;
-	}
 
-	if (!profile.complete)
-	{
-		const float phase_delta = SignedCycleDelta(phase - profile.previous_phase);
-		if (phase_delta >= 0.f && phase_delta <= kProfileMaximumPhaseStep)
-			profile.phase_travel += phase_delta;
-		profile.previous_phase = phase;
-		++profile.sample_count;
-
-		ExtendRange(profile.lead_rotation, lead, RotationDistance);
-		ExtendRange(profile.lead_translation, lead, TranslationDistance);
-		for (unsigned side = 0; side < kArmCount; ++side)
-		{
-			ExtendRange(profile.wrist[side], wrist[side], RotationDistance);
-			ExtendRange(profile.forearm[side], forearm[side], RotationDistance);
-			ExtendRange(profile.upperarm[side], upperarm[side], RotationDistance);
-		}
-
-		if (profile.phase_travel >= kProfilePhaseTravel && profile.sample_count >= kProfileSampleCount)
-		{
-			profile.gains = CalculateAuthoredMotionGains(profile.Metrics());
-			profile.complete = true;
-		}
-	}
-
-	if (!profile.complete)
-	{
-		fade_profile();
-		return;
-	}
-
-	m_authored.gains = profile.gains;
+	// Another clip's gains take over gradually while the walk is visible.
+	const float gain_blend = m_authored.profile_weight <= 0.f ? 1.f : 1.f - std::exp(-kProfileFadeOutSpeed * dt);
+	m_authored.gains.controller += (profile.gains.controller - m_authored.gains.controller) * gain_blend;
+	m_authored.gains.wrist += (profile.gains.wrist - m_authored.gains.wrist) * gain_blend;
+	m_authored.gains.arm += (profile.gains.arm - m_authored.gains.arm) * gain_blend;
 	m_authored.profile_weight += std::clamp(1.f - m_authored.profile_weight, -dt * kProfileFadeOutSpeed, dt * kProfileReadyFadeInSpeed);
 }
 
 void HudArms::State::DumpAuthoredMotionProfile() const
 {
 	attachable_hud_item* item = m_hud.attached_item(0);
-	u32 motion_key = u32(-1);
 	float phase = 0.f;
-	float blend_weight = 0.f;
-	const bool tracked = ReadActiveHandMotion(m_hud.m_model, item, motion_key, phase, blend_weight);
-	Msg("* bodycam authored motion tracked=%d item=%s key=%u generation=%u phase=%0.4f blend=%0.3f output=%0.3f", tracked,
-		item ? item->m_sect_name.c_str() : "<none>", motion_key, item ? item->m_active_hand_generation : 0, phase, blend_weight,
+	const bool tracked = ReadActiveHandMotion(m_hud.m_model, item, phase);
+	const u32 motion_key = tracked ? item->m_active_hand_motion.val : u32(-1);
+	Msg("* bodycam authored motion tracked=%d item=%s key=%u generation=%u phase=%0.4f output=%0.3f", tracked,
+		item ? item->m_sect_name.c_str() : "<none>", motion_key, item ? item->m_active_hand_generation : 0, phase,
 		m_authored.profile_weight);
 
-	CWeapon* weapon = item ? smart_cast<CWeapon*>(item->m_parent_hud_item) : nullptr;
-	const bool ads = weapon && weapon->IsZoomed();
-	const auto found = m_authored.profiles.find(AuthoredMotionKey(motion_key, ads));
+	const auto found = m_authored.profiles.find(motion_key);
 	if (found == m_authored.profiles.end())
 	{
 		Msg("* bodycam authored profile unavailable");
@@ -980,19 +1042,82 @@ void HudArms::State::DumpAuthoredMotionProfile() const
 	}
 
 	const AuthoredMotionProfile& profile = found->second;
-	const AuthoredMotionMetrics metrics = profile.Metrics();
-	Msg("* bodycam authored profile complete=%d samples=%u travel=%0.3f lead_deg=%0.3f lead_mm=%0.3f wrist_deg=%0.3f forearm_deg=%0.3f upperarm_deg=%0.3f",
-		profile.complete, profile.sample_count, profile.phase_travel, rad2deg(metrics.lead_rotation), metrics.lead_translation * 1000.f,
+	const AuthoredMotionMetrics& metrics = profile.metrics;
+	Msg("* bodycam authored profile valid=%d keys=%u lead_deg=%0.3f lead_mm=%0.3f wrist_deg=%0.3f forearm_deg=%0.3f upperarm_deg=%0.3f",
+		profile.valid, profile.sample_count, rad2deg(metrics.lead_rotation), metrics.lead_translation * 1000.f,
 		rad2deg(metrics.wrist_rotation), rad2deg(metrics.forearm_rotation), rad2deg(metrics.upperarm_rotation));
 	Msg("* bodycam authored gains controller=%0.3f wrist=%0.3f arm=%0.3f", profile.gains.controller, profile.gains.wrist,
 		profile.gains.arm);
 }
 
-void HudArms::State::UpdateAndApply(const ArmPose& pose, float dt)
+void HudArms::State::UpdateAndApply(const ArmPose& pose, float dt, const Fmatrix& camera)
 {
+	m_chain.camera = camera;
 	ReadSimulationPose(pose);
 	UpdateAuthoredMotionProfile(dt);
+	const bool log = DiagnosticsEnabled(2) && ArmsLoggable();
+	if (log)
+		ShouldersInCamera(m_chain.camera, m_chain.reference);
 	SolveControllers(dt);
+	if (log)
+		LogArms();
+}
+
+bool HudArms::State::ArmsLoggable() const
+{
+	return m_hud.m_model && m_hud.m_model_2 && m_arms[kRightArm].Solvable() && m_arms[kLeftArm].Solvable();
+}
+
+// Both shoulders (clavicle, else upper arm) in the space of camera.
+void HudArms::State::ShouldersInCamera(const Fmatrix& camera, Fvector (&points)[kArmCount]) const
+{
+	Fmatrix camera_inverse;
+	camera_inverse.invert(camera);
+	const auto shoulder = [&](IKinematics* K, const Fmatrix& model_to_world, const HudArmChain& arm)
+	{
+		Fvector point = BonePosition(K, arm.clavicle != BI_NONE ? arm.clavicle : arm.upperarm);
+		model_to_world.transform_tiny(point);
+		camera_inverse.transform_tiny(point);
+		return point;
+	};
+	points[kRightArm] = shoulder(m_hud.m_model->dcast_PKinematics(), m_hud.m_transform, m_arms[kRightArm]);
+	points[kLeftArm] = shoulder(m_hud.m_model_2->dcast_PKinematics(), m_hud.m_transform_2, m_arms[kLeftArm]);
+}
+
+// Diagnostics: every arm joint in displayed-camera space after the solve (HUD-camera space
+// without a displayed camera), the animated shoulders in HUD-camera space (where a lag-free
+// camera would show them), and the angle between the two cameras.
+void HudArms::State::LogArms() const
+{
+	const Fmatrix& view = m_chain.view_valid ? m_chain.view : m_chain.camera;
+	Fvector camera_dir = m_chain.camera.k, view_dir = view.k;
+	camera_dir.normalize_safe();
+	view_dir.normalize_safe();
+	const float angle = rad2deg(acosf(std::clamp(camera_dir.dotproduct(view_dir), -1.f, 1.f)));
+	Fmatrix view_inverse;
+	view_inverse.invert(view);
+	string512 joints = "";
+	const auto arm = [&](IKinematics* K, const Fmatrix& model_to_world, const HudArmChain& chain, char side)
+	{
+		const u16 bones[] = { chain.clavicle != BI_NONE ? chain.clavicle : chain.upperarm, chain.upperarm, chain.forearm, chain.hand };
+		const char names[] = { 'c', 's', 'e', 'h' };
+		for (int i = 0; i < 4; ++i)
+		{
+			Fvector point = BonePosition(K, bones[i]);
+			model_to_world.transform_tiny(point);
+			view_inverse.transform_tiny(point);
+			string64 field;
+			xr_sprintf(field, " %c%c=%.5f,%.5f,%.5f", side, names[i], point.x, point.y, point.z);
+			xr_strcat(joints, field);
+		}
+	};
+	arm(m_hud.m_model->dcast_PKinematics(), m_hud.m_transform, m_arms[kRightArm], 'r');
+	arm(m_hud.m_model_2->dcast_PKinematics(), m_hud.m_transform_2, m_arms[kLeftArm], 'l');
+	const Fvector& ra = m_chain.reference[kRightArm];
+	const Fvector& la = m_chain.reference[kLeftArm];
+	Msg("[BODYCAM-ARM] frame=%u time=%u dt=%.5f body=%.4f ik=%.4f lagDeg=%.4f%s ra=%.5f,%.5f,%.5f la=%.5f,%.5f,%.5f walk=%.4f phase=%.4f",
+		Device.dwFrame, Device.dwTimeGlobal, Device.fTimeDelta, rad2deg(m_chain.turn), m_arm_ik.weight, angle, joints, ra.x, ra.y, ra.z, la.x,
+		la.y, la.z, m_arm_ik.movement_weight * m_authored.profile_weight, m_authored.phase.phase);
 }
 
 void HudArms::State::OnWeaponChanged(const attachable_hud_item* item)
@@ -1141,7 +1266,10 @@ bool HudArms::State::FullLoweringInfluence() const
 // attachment out of it.
 Fmatrix HudArms::State::ClassicParentFrame() const
 {
-	Fmatrix eye = EyeFrame(*Actor()->cam_FirstEye());
+	CActor* actor = Actor();
+	if (!actor || !actor->cam_FirstEye())
+		return Fidentity;
+	Fmatrix eye = Device.world_to_hud_frame(EyeFrame(*actor->cam_FirstEye())); // F8: m_transform is HUD frame
 	eye.i.normalize_safe();
 	eye.j.crossproduct(eye.k, eye.i);
 	eye.j.normalize_safe();
@@ -1175,11 +1303,29 @@ void HudArms::State::UpdateClassicRegrip(float dt, CWeapon* weapon, bool allowed
 		return;
 
 	BodycamReference::ClassicRegripInput input;
-	input.frame = Device.dwFrame;
 	input.seconds = BodycamReference::ClampFrameDelta(dt);
 	input.enabled = enabled;
 	input.paused = Device.Paused();
 	input.authoredOwnsHands = !allowed;
+	input.actions = settings.actions;
+	// Use the selected alias and a live playback, not weapon state alone: scripted
+	// ammo checks/inspections may leave the weapon in eIdle.
+	BodycamReference::ActionKind action = BodycamReference::ActionKind::None;
+	HudHandPlayback playback;
+	const auto* held = m_hud.attached_item(0);
+	if (held && held->m_active_hand_alias.size() && m_hud.HandPlaybackSnapshot(playback) && playback.seconds < playback.duration)
+		action = BodycamReference::ClassifyActionAlias(
+			held->m_active_hand_alias.c_str(), BodycamReference::ReferenceTuning().extraReloadAliases);
+	if (weapon && weapon->GetState() == CWeapon::eReload)
+		action = BodycamReference::ActionKind::Reload;
+	using BodycamReference::RegripAction;
+	if (action == BodycamReference::ActionKind::Reload)
+		input.authoredAction = RegripAction::Reload;
+	else if (action == BodycamReference::ActionKind::AmmoCheck)
+		input.authoredAction = RegripAction::AmmoCheck;
+	else if (action == BodycamReference::ActionKind::Inspect)
+		input.authoredAction = RegripAction::Inspect;
+	input.authoredOwnsHands = input.authoredOwnsHands || action != BodycamReference::ActionKind::None;
 	input.aiming = weapon && weapon->IsZoomed();
 	input.magnified = weapon && weapon->GetZoomType() == 0;
 	input.firing = weapon && (weapon->GetState() == CWeapon::eFire || weapon->GetState() == CWeapon::eFire2);
@@ -1240,7 +1386,8 @@ void HudArms::State::UpdateClassicRecoil(float dt, CWeapon* weapon, bool allowed
 	if (DiagnosticsEnabled(2) && (m_recoil.active || m_recoil.player->Firing()))
 	{
 		const auto& pose = m_recoil.pose;
-		Msg("[BODYCAM-RECOIL] frame=%u time=%u firing=%u active=%u allowed=%u ads=%.4f pitch=%.5f yaw=%.5f roll=%.5f x=%.5f y=%.5f z=%.5f reach=%.5f",
+		Msg("[BODYCAM-RECOIL] frame=%u time=%u firing=%u active=%u allowed=%u ads=%.4f pitch=%.5f yaw=%.5f "
+			"roll=%.5f x=%.5f y=%.5f z=%.5f reach=%.5f",
 			Device.dwFrame, Device.dwTimeGlobal, unsigned(m_recoil.player->Firing()), unsigned(m_recoil.active), unsigned(allowed),
 			input.adsWeight, pose.rotation.pitch, pose.rotation.yaw, pose.rotation.roll, pose.location[0], pose.location[1],
 			pose.location[2], m_reach_alpha);
@@ -1268,7 +1415,9 @@ void HudArms::State::UpdateClassicHandling(float dt, CWeapon* weapon, bool allow
 	input.dt = dt;
 	input.enabled = settings.movement_linked_handling;
 	input.world_velocity = ToVec3(velocity);
-	Fvector x = m_hud.m_transform.i, y = m_hud.m_transform.j, z = m_hud.m_transform.k;
+	Fvector x = m_hud.m_transform.i;
+	Fvector y = m_hud.m_transform.j;
+	Fvector z = m_hud.m_transform.k;
 	x.normalize_safe();
 	y.normalize_safe();
 	z.normalize_safe();
@@ -1300,7 +1449,7 @@ void HudArms::State::UpdateClassicHandling(float dt, CWeapon* weapon, bool allow
 }
 
 // Updates every controller for the frame and solves the arms once: the
-// STALKER 2 controller alone, or combined with the Classic layers.
+// arm IK controller alone, or combined with the Classic layers.
 void HudArms::State::SolveControllers(float dt)
 {
 	IKinematics* primary = m_hud.m_model ? m_hud.m_model->dcast_PKinematics() : nullptr;
@@ -1309,9 +1458,11 @@ void HudArms::State::SolveControllers(float dt)
 	CWeapon* weapon = item ? smart_cast<CWeapon*>(item->m_parent_hud_item) : nullptr;
 	const bool layer_allowed = AllowsControllerLayer(weapon, m_hud.script_anim_part);
 	UpdateClassicLayers(dt, weapon, layer_allowed && FullLoweringInfluence());
-	const float target_weight = m_stalker2.active && layer_allowed ? 1.f : 0.f;
-	const float blend_speed = target_weight > m_stalker2.weight ? kControllerEnterSpeed : kControllerExitSpeed;
-	m_stalker2.weight += std::clamp(target_weight - m_stalker2.weight, -blend_speed * dt, blend_speed * dt);
+	const float target_weight = m_arm_ik.active && layer_allowed ? 1.f : 0.f;
+	const float blend_speed = target_weight > m_arm_ik.weight ? kControllerEnterSpeed : kControllerExitSpeed;
+	m_arm_ik.weight += std::clamp(target_weight - m_arm_ik.weight, -blend_speed * dt, blend_speed * dt);
+
+	UpdateArmChain(dt);
 
 	ControllerFrame frame;
 	frame.regrip = m_regrip.player && !m_regrip.player->Samples().empty();
@@ -1319,18 +1470,18 @@ void HudArms::State::SolveControllers(float dt)
 	frame.recoil = m_recoil.active;
 	const bool classic_layers = m_handling.delta_active || frame.regrip || frame.sway || frame.recoil;
 	// Arms that are not solved this frame put no reach limit on the regrip camera.
-	if (!primary || (m_stalker2.weight < kIdleWeight && !classic_layers))
+	if (!primary || (m_arm_ik.weight < kIdleWeight && !classic_layers && !m_chain.active))
 	{
 		m_reach_alpha = 1.f;
 		ClearAuthoredPoles(m_arms);
 		return;
 	}
 
-	Fvector mouse_wrist_rot = m_stalker2.rotation;
-	Fvector arm_follow_rot = m_stalker2.arm_follow;
+	Fvector mouse_wrist_rot = m_arm_ik.rotation;
+	Fvector arm_follow_rot = m_arm_ik.arm_follow;
 	Fvector authored_walk_rot = { 0.f, 0.f, 0.f };
 	Fvector authored_walk_pos = { 0.f, 0.f, 0.f };
-	const float authored_weight = m_stalker2.movement_weight * m_authored.profile_weight;
+	const float authored_weight = m_arm_ik.movement_weight * m_authored.profile_weight;
 	if (authored_weight > kIdleWeight)
 	{
 		const AuthoredWalkMotion authored = CalculateAuthoredWalkMotion(m_authored.phase.phase, authored_weight, m_authored.gains);
@@ -1343,10 +1494,10 @@ void HudArms::State::SolveControllers(float dt)
 		authored_arm_rot.mul(arm_follow);
 		arm_follow_rot.add(authored_arm_rot);
 	}
-	mouse_wrist_rot.mul(m_stalker2.weight);
-	authored_walk_rot.mul(m_stalker2.weight);
-	authored_walk_pos.mul(m_stalker2.weight);
-	arm_follow_rot.mul(m_stalker2.weight);
+	mouse_wrist_rot.mul(m_arm_ik.weight);
+	authored_walk_rot.mul(m_arm_ik.weight);
+	authored_walk_pos.mul(m_arm_ik.weight);
+	arm_follow_rot.mul(m_arm_ik.weight);
 
 	if (!m_arms[kRightArm].Solvable() || m_primary_anchor == BI_NONE || (!m_hud.m_adjust_mode && !m_weapon_geometry_valid))
 	{
@@ -1374,16 +1525,83 @@ void HudArms::State::SolveControllers(float dt)
 	frame.delta = RotationAboutPivot(controller_pivot, rotation);
 	frame.delta.c.add(authored_walk_pos);
 	frame.arm_follow = RotationAboutPivot(controller_pivot, arm_follow_rotation);
-	frame.movement_weight = m_stalker2.movement_weight * m_stalker2.weight;
+	frame.movement_weight = m_arm_ik.movement_weight * m_arm_ik.weight;
 	frame.mouse_magnitude = mouse_wrist_rot.magnitude();
 	frame.dt = dt;
 	if (classic_layers)
 		SolveClassicController(frame);
 	else
-		SolveStalker2Controller(frame);
+		SolveArmIkController(frame);
 }
 
-// One combined controller for the STALKER 2 motion and every Classic layer;
+// The body: the shoulders follow body_follow of the turn and offset from the HUD camera to
+// Camera Decoupling's displayed camera, as springs.
+void HudArms::State::UpdateArmChain(float dt)
+{
+	const auto& settings = GetConfig().sim.arm_ik;
+	m_chain.active = settings.enable && settings.chain;
+	m_chain.world.identity();
+	m_chain.turn = 0.f;
+	if (!m_chain.active)
+	{
+		m_chain.view_valid = false;
+		m_chain.turn_spring = {};
+		m_chain.shift_spring = {};
+		return;
+	}
+	CActor* actor = Actor();
+	m_chain.view_valid = actor && actor->cam_BodycamComposedView(m_chain.view);
+	if (m_chain.view_valid)
+		m_chain.view = Device.world_to_hud_frame(m_chain.view); // F8: pairs with the HUD-frame camera
+	Fmatrix inverse_camera, local = Fidentity;
+	inverse_camera.invert(m_chain.camera);
+	if (m_chain.view_valid)
+		local.mul_43(inverse_camera, m_chain.view);
+	Fquaternion rotation;
+	rotation.set(local);
+	Fvector axis;
+	float angle = 0.f;
+	rotation.get_axis_angle(axis, angle);
+	if (angle > PI)
+		angle -= PI_MUL_2;
+	angle *= settings.body_follow;
+	const float follow = settings.body_follow;
+	const BodycamReference::ArmSpring<3>::Value turn_target{ axis.x * angle, axis.y * angle, axis.z * angle };
+	const BodycamReference::ArmSpring<3>::Value shift_target{ local.c.x * follow, local.c.y * follow, local.c.z * follow };
+	const BodycamReference::ArmSpringTuning tuning =
+		BodycamReference::ArmSpringFromFeel(settings.shoulder_settle_time, settings.shoulder_bounce, m_arm_ik.tension, kChainShoulderResponse);
+	const auto& turn = m_chain.turn_spring.Update(turn_target, tuning, dt, kChainMaxTurnSpeed);
+	const auto& shift = m_chain.shift_spring.Update(shift_target, tuning, dt);
+
+	Fvector turned = { float(turn[0]), float(turn[1]), float(turn[2]) };
+	m_chain.turn = turned.magnitude();
+	Fquaternion body;
+	if (m_chain.turn > EPS_S)
+		body.rotation(turned.div(m_chain.turn), m_chain.turn);
+	else
+		body.identity();
+	Fmatrix body_local;
+	body_local.mk_xform(body, Fvector().set(float(shift[0]), float(shift[1]), float(shift[2])));
+	m_chain.world.mul_43(m_chain.camera, body_local);
+	m_chain.world.mulB_43(inverse_camera);
+}
+
+// The arm chain as one arm's solve needs it; null while the chain is off.
+ArmChainSolve* HudArms::State::ChainFor(const Fmatrix& model_to_world, ArmChainSolve& storage) const
+{
+	if (!m_chain.active)
+		return nullptr;
+	const auto& settings = GetConfig().sim.arm_ik;
+	Fmatrix world_to_model;
+	world_to_model.invert(model_to_world);
+	storage.body.mul_43(world_to_model, m_chain.world);
+	storage.body.mulB_43(model_to_world);
+	storage.shrug_max = deg2rad(settings.shrug_max);
+	storage.softness = settings.reach_softness * .01f;
+	return &storage;
+}
+
+// One combined controller for the arm IK motion and every Classic layer;
 // each arm is solved once.
 void HudArms::State::SolveClassicController(const ControllerFrame& frame)
 {
@@ -1412,7 +1630,7 @@ void HudArms::State::BuildClassicTargets(const ControllerFrame& frame, ClassicTa
 	targets.gun.mul_43(targets.combined, primary->LL_GetBoneInstance(m_primary_anchor).mTransform);
 	targets.right_goal.mul_43(targets.combined, targets.original_right);
 	targets.right_pole =
-		FilterAuthoredArmPole(right, BonePosition(primary, right.forearm), frame.movement_weight, m_stalker2.movement_response, frame.dt);
+		FilterAuthoredArmPole(right, BonePosition(primary, right.forearm), frame.movement_weight, m_arm_ik.movement_response, frame.dt);
 	frame.arm_follow.transform_tiny(targets.right_pole);
 	targets.right_base_pole = targets.right_pole;
 	if (m_handling.delta_active)
@@ -1432,7 +1650,7 @@ void HudArms::State::BuildClassicTargets(const ControllerFrame& frame, ClassicTa
 	targets.original_left_primary.mul_43(targets.left_to_primary, targets.original_left);
 	targets.left_goal.mul_43(targets.combined, targets.original_left_primary);
 	targets.left_pole = FilterAuthoredArmPole(
-		left, BonePosition(frame.support, left.forearm), frame.movement_weight, m_stalker2.movement_response, frame.dt);
+		left, BonePosition(frame.support, left.forearm), frame.movement_weight, m_arm_ik.movement_response, frame.dt);
 	targets.left_to_primary.transform_tiny(targets.left_pole);
 	frame.arm_follow.transform_tiny(targets.left_pole);
 	targets.left_base_pole = targets.left_pole;
@@ -1503,7 +1721,8 @@ BodycamReference::ClassicRigidLimit HudArms::State::LimitClassicReach(const Cont
 	if (frame.support)
 	{
 		const HudArmChain& left = m_arms[kLeftArm];
-		Fvector shoulder = BonePosition(frame.support, left.upperarm), elbow = BonePosition(frame.support, left.forearm);
+		Fvector shoulder = BonePosition(frame.support, left.upperarm);
+		Fvector elbow = BonePosition(frame.support, left.forearm);
 		targets.left_to_primary.transform_tiny(shoulder);
 		targets.left_to_primary.transform_tiny(elbow);
 		left_reach = { ToVector(shoulder), ToVector(elbow), ToVector(targets.original_left_primary.c) };
@@ -1530,10 +1749,9 @@ void HudArms::State::SolveClassicArms(
 			targets.left_pole.lerp(targets.left_base_pole, targets.left_pole, float(limit.alpha));
 	}
 
-	Fmatrix inverse_right, right_delta;
-	inverse_right.invert(targets.original_right);
-	right_delta.mul_43(targets.right_goal, inverse_right);
-	SolveArmToHand(primary, m_arms[kRightArm], targets.right_goal.c, targets.right_pole, right_delta);
+	ArmChainSolve right_chain, left_chain;
+	SolveArmToHand(primary, m_arms[kRightArm], targets.right_goal.c, targets.right_pole, controller,
+		ChainFor(m_hud.m_transform, right_chain));
 	// The right hand may have carried the anchor along; it ends on the gun target either way.
 	Fmatrix inverse_anchor, anchor_delta;
 	inverse_anchor.invert(primary->LL_GetBoneInstance(m_primary_anchor).mTransform);
@@ -1548,7 +1766,8 @@ void HudArms::State::SolveClassicArms(
 	targets.primary_to_left.transform_tiny(support_pole);
 	inverse_original.invert(targets.original_left);
 	support_delta.mul_43(support_goal, inverse_original);
-	SolveArmToHand(frame.support, m_arms[kLeftArm], support_goal.c, support_pole, support_delta);
+	SolveArmToHand(
+		frame.support, m_arms[kLeftArm], support_goal.c, support_pole, support_delta, ChainFor(m_hud.m_transform_2, left_chain));
 }
 
 void HudArms::State::LogRegrip(const ControllerFrame& frame, const BodycamReference::ClassicRigidLimit& limit)
@@ -1580,24 +1799,25 @@ void HudArms::State::LogContact(const ControllerFrame& frame, const ClassicTarge
 		++m_contact.regrips;
 	if (++m_contact.samples < kSolvesPerLine)
 		return;
-	Msg("[BODYCAM-CONTACT] frame=%u samples=%u regrips=%u rightErrorM=%.9f leftErrorM=%.9f alpha=%.6f s2Weight=%.6f mouse=%.6f walk=%.6f",
-		Device.dwFrame, m_contact.samples, m_contact.regrips, m_contact.right_error, m_contact.left_error, m_reach_alpha, m_stalker2.weight,
+	Msg("[BODYCAM-CONTACT] frame=%u samples=%u regrips=%u rightErrorM=%.9f leftErrorM=%.9f alpha=%.6f ikWeight=%.6f mouse=%.6f walk=%.6f",
+		Device.dwFrame, m_contact.samples, m_contact.regrips, m_contact.right_error, m_contact.left_error, m_reach_alpha, m_arm_ik.weight,
 		frame.mouse_magnitude, frame.movement_weight);
 	m_contact = {};
 }
 
 // The weapon and both authored grips form one rigid controller: each hand
 // moves to the target the controller gives it and the arm is solved behind it.
-void HudArms::State::SolveStalker2Controller(const ControllerFrame& frame)
+void HudArms::State::SolveArmIkController(const ControllerFrame& frame)
 {
 	HudArmChain& right = m_arms[kRightArm];
 	const bool anchor_follows_right_hand = IsHandDescendant(frame.primary, m_primary_anchor, right.hand);
 	Fvector right_target = BonePosition(frame.primary, right.hand);
 	frame.delta.transform_tiny(right_target);
 	Fvector right_pole = FilterAuthoredArmPole(
-		right, BonePosition(frame.primary, right.forearm), frame.movement_weight, m_stalker2.movement_response, frame.dt);
+		right, BonePosition(frame.primary, right.forearm), frame.movement_weight, m_arm_ik.movement_response, frame.dt);
 	frame.arm_follow.transform_tiny(right_pole);
-	SolveArmToHand(frame.primary, right, right_target, right_pole, frame.delta);
+	ArmChainSolve right_chain, left_chain;
+	SolveArmToHand(frame.primary, right, right_target, right_pole, frame.delta, ChainFor(m_hud.m_transform, right_chain));
 	if (!anchor_follows_right_hand)
 		TransformBone(frame.primary, m_primary_anchor, frame.delta);
 	if (!frame.support)
@@ -1609,9 +1829,9 @@ void HudArms::State::SolveStalker2Controller(const ControllerFrame& frame)
 	Fvector left_target = BonePosition(frame.support, left.hand);
 	support_delta.transform_tiny(left_target);
 	Fvector left_pole = FilterAuthoredArmPole(
-		left, BonePosition(frame.support, left.forearm), frame.movement_weight, m_stalker2.movement_response, frame.dt);
+		left, BonePosition(frame.support, left.forearm), frame.movement_weight, m_arm_ik.movement_response, frame.dt);
 	support_arm_follow.transform_tiny(left_pole);
-	SolveArmToHand(frame.support, left, left_target, left_pole, support_delta);
+	SolveArmToHand(frame.support, left, left_target, left_pole, support_delta, ChainFor(m_hud.m_transform_2, left_chain));
 }
 
 bool HudArms::State::ClassicRegripCamera(Fmatrix& local_delta) const
@@ -1637,9 +1857,9 @@ void HudArms::Reset()
 	m_state->Reset();
 }
 
-void HudArms::UpdateAndApply(const ArmPose& pose, float dt)
+void HudArms::UpdateAndApply(const ArmPose& pose, float dt, const Fmatrix& camera)
 {
-	m_state->UpdateAndApply(pose, dt);
+	m_state->UpdateAndApply(pose, dt, camera);
 }
 
 void HudArms::OnWeaponChanged(const attachable_hud_item* item)

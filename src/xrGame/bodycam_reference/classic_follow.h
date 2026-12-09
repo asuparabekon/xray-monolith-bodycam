@@ -26,16 +26,29 @@ inline std::array<double, 2> ClassicLookInput(const Rotation& control, const Rot
 }
 struct ClassicFollowInput
 {
-	double yaw = 0, pitch = 0, dt = 0; // The engine's heading and pitch in radians; seconds.
-	double strafe = 0, speedMetres = 0;
-	bool enabled = false, aiming = false, leaningPressed = false, reset = false;
+	// The engine's heading and pitch in radians; seconds.
+	double yaw = 0;
+	double pitch = 0;
+	double dt = 0;
+	double strafe = 0;
+	double speedMetres = 0;
+	bool enabled = false;
+	bool aiming = false;
+	bool leaningPressed = false;
+	bool reset = false;
 	CameraMotionTuning tuning;
 };
 struct ClassicFollowOutput
 {
-	double cameraYaw = 0, cameraPitch = 0;
-	double armsYawOffset = 0, armsPitchOffset = 0; // The arms endpoint of the previous frame minus the control, radians.
-	double lookX = 0, lookY = 0, yawRate = 0, pitchRate = 0;
+	double cameraYaw = 0;
+	double cameraPitch = 0;
+	// The arms endpoint of the previous frame minus the control, radians.
+	double armsYawOffset = 0;
+	double armsPitchOffset = 0;
+	double lookX = 0;
+	double lookY = 0;
+	double yawRate = 0;
+	double pitchRate = 0;
 	bool ownsFollow = false;
 };
 // Limit the requested position before smoothing outward movement. During
@@ -70,7 +83,9 @@ private:
 	static constexpr double kVerticalShare = .55;
 	struct Axis
 	{
-		double error = 0, target = 0, value = 0;
+		double error = 0;
+		double target = 0;
+		double value = 0;
 		double Update(double next, double limit, double alpha)
 		{
 			if (limit <= 1e-6)

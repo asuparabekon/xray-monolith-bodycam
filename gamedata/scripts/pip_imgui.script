@@ -4,12 +4,16 @@ local console
 local groups = {
     general = {
         { "r__svpscope", "Picture in Picture", "bool" },
+        { "g_svp_scope_effects", "Scope Effects", "bool" },
         { "g_zoom_smooth", "Zoom Smoothing", "float", 0.1 },
         { "g_zoom_analog", "Analog Zoom Steps", "float", 1.0 },
+        { "g_svp_ads_position_multiplier", "ADS Closeness", "slider", 0.01 },
         { "g_svp_sens", "Scoped Sensitivity", "float", 0.01 },
         { "g_svp_sens_curve", "Sensitivity Curve", "float", 0.01 },
     },
     optics = {
+        { "r__reticle_softness", "Reticle Edge Softness", "float", 0.05 },
+        { "r__reticle_offaxis", "Off-centre Reticle Fade", "float", 0.01 },
         { "r__svp_local_exposure", "Local Scope Exposure", "bool" },
         { "r__svp_light_capture", "Scope Light Capture", "bool" },
         { "r__svp_twilight", "Twilight Dimming", "float", 0.01 },
@@ -41,78 +45,115 @@ local groups = {
         { "r__svp_sss_sun", "SSS Sun Contact Shadows", "bool" },
     },
     lens = {
-        { "r__svp_lens_environment", "Reflection Brightness", "float", 0.01 },
-        { "r__svp_lens_blur", "Reflection Blur", "float", 0.01 },
-        { "r__svp_lens_hue", "Coating Hue", "float", 0.005 },
-        { "r__svp_lens_saturation", "Coating Saturation", "float", 0.01 },
-        { "r__svp_lens_dirt", "Dirt", "float", 0.01 },
-        { "r__svp_lens_direct", "Glint Strength", "float", 0.01 },
-        { "r__svp_lens_shooter", "Show Player Reflection", "bool" },
-        { "r__svp_lens_shooter_hip", "Player Reflection at Hip", "bool" },
-        { "r__svp_lens_shooter_ads", "Player Silhouette over Scope", "float", 0.01 },
-        { "r__svp_lens_shooter_x", "Player Reflection X (Right)", "float", 0.002 },
-        { "r__svp_lens_shooter_y", "Player Reflection Y (Up)", "float", 0.002 },
-        { "r__svp_lens_shooter_z", "Player Reflection Z (Forward)", "float", 0.002 },
-        { "r__scope_vslr_move_interval", "Reflection Update Interval (ms)", "integer", 1.0 },
+        { name = "Vignette", description = "Soft darkening inside the lens edge. Width follows this scope's minimum and maximum magnification; fixed-power scopes use the minimum width.",
+          settings = {
+            { "r__svp_vignette_strength", "Strength", "slider", 0.01 },
+            { "r__svp_vignette_low", "Width at Minimum Zoom", "slider", 0.01 },
+            { "r__svp_vignette_high", "Width at Maximum Zoom", "slider", 0.01 },
+          },
+        },
+        { name = "Scene", description = "Distortion of the magnified view. Zero Warp Amount gives a flat image.",
+          settings = {
+            { "r__scope_distortion", "Warp Amount", "slider", 0.01 },
+          },
+          advanced_label = "Additional distortion",
+          advanced = {
+            { "r__scope_fisheye", "Fisheye Adjustment", "float", 0.01 },
+            { "r__scope_edge_warp", "Edge Warp Adjustment", "float", 0.01 },
+            { "r__scope_edge_radius", "Edge Start Radius", "float", 0.01, requires = "r__scope_edge_warp" },
+            { "r__scope_edge_falloff", "Edge Falloff", "float", 0.1, requires = "r__scope_edge_warp" },
+          },
+        },
+        { name = "Reflections", description = "Environment reflected on the glass; separate from the magnified scene.",
+          settings = {
+            { "r__svp_lens_environment", "Brightness", "float", 0.01 },
+            { "r__svp_lens_environment_ads", "ADS Reflection", "float", 0.01 },
+            { "r__svp_lens_blur", "Blur", "float", 0.01 },
+            { "r__svp_lens_hue", "Coating Hue", "float", 0.005 },
+            { "r__svp_lens_saturation", "Coating Saturation", "float", 0.01 },
+            { "r__svp_lens_dirt", "Dirt", "float", 0.01 },
+            { "r__svp_lens_edge_width", "Edge Width", "float", 0.01 },
+            { "r__svp_lens_shooter", "Player Reflection", "bool" },
+            { "r__svp_lens_shooter_hip", "Player Reflection at Hip", "bool" },
+            { "r__svp_lens_shooter_ads", "Player Silhouette in ADS", "float", 0.01 },
+          },
+          advanced_label = "Reflection placement and update rate",
+          advanced = {
+            { "r__svp_lens_shooter_x", "Player Reflection X", "float", 0.002 },
+            { "r__svp_lens_shooter_y", "Player Reflection Y", "float", 0.002 },
+            { "r__svp_lens_shooter_z", "Player Reflection Z", "float", 0.002 },
+            { "r__scope_vslr_move_interval", "Update Interval (ms)", "integer", 1.0 },
+          },
+        },
+        { name = "Ghosts & Lights", description = "Image ghosts and environmental-light highlights have separate strengths.",
+          settings = {
+            { "r__svp_reference_ghosts", "Internal Image Ghosts", "float", 0.05 },
+            { "r__svp_lens_direct", "Light Highlights", "float", 0.01 },
+          },
+        },
+        { name = "Tube", description = "Lights the inside wall exposed when the eye is misaligned with the scope.",
+          settings = {
+            { "r__svp_tube_illumination", "Illumination", "float", 0.01 },
+          },
+        },
     },
 }
 
--- the lens look at its shipped values, restored by the Lens tab's reset button
-local lens_defaults = {
-    r__svp_lens_environment = 1.0,
-    r__svp_lens_blur = 0.09,
-    r__svp_lens_hue = 0.0,
-    r__svp_lens_saturation = 0.64,
-    r__svp_lens_dirt = 1.0,
-    r__svp_lens_direct = 1.0,
-    r__svp_lens_shooter = 1,
-    r__svp_lens_shooter_hip = 0,
-    r__svp_lens_shooter_ads = 0.0,
-    r__svp_lens_shooter_x = -0.042,
-    r__svp_lens_shooter_y = 0.004,
-    r__svp_lens_shooter_z = -0.012,
-    r__scope_vslr_move_interval = 100,
-}
-
 local descriptions = {
+    r__svp_vignette_strength = "Lens-edge darkness. Zero disables the vignette. Independent of twilight brightness loss and physical tube shadow.",
+    r__svp_vignette_low = "Fraction of the lens radius darkened at the active optic's minimum zoom. Fixed-power scopes use this width.",
+    r__svp_vignette_high = "Fraction of the lens radius darkened at the active optic's maximum zoom. Interpolates across that optic's own zoom range, independent of ADS closeness.",
+    g_svp_ads_position_multiplier = "Moves the aimed PiP weapon and hands closer; the reticle and scene keep their proportions within the lens. 1 is authored placement; 2 halves the lens-to-camera distance. Hip fire and non-PiP side aim return smoothly to normal.",
+    r__scope_distortion = "0 removes authored scene warping and additional fisheye/edge adjustments. 1 keeps the authored warp plus your adjustments. Intermediate values smoothly blend between them. Magnification, tube shadow, glass reflections and ghost strength remain independent.",
+    r__scope_edge_radius = "Where edge warp starts, as a fraction of the lens radius (0 to 0.95). 0.5 leaves the inner half untouched by edge warp. Fisheye remains independent. Default 0 preserves the original curve.",
+    r__scope_edge_falloff = "How edge warp builds outside its start radius (1 to 8). Lower values spread it more broadly; higher values concentrate it toward the rim. Default 3 preserves the original curve. The aperture rim stays fixed.",
+    r__svp_reference_ghosts = "Secondary copies of the magnified scene inside PiP optics. Zero removes them; one preserves the authored profile. Environmental-light highlights on the glass use Light Highlights instead. Reticle ghosting is independent.",
+    r__scope_fisheye = "Signed distortion of the magnified scene across the field, from -0.2 to 0.2. This is an adjustment on top of the authored warp, scaled by Warp Amount. Zero adds no extra fisheye. The optical centre and aperture rim stay fixed; FFP marks follow the scene and SFP marks remain fixed.",
+    r__scope_edge_warp = "Additional scene distortion concentrated near the outer field, from -0.2 to 0.2. Scaled by Warp Amount. Zero adds no extra edge distortion; use Warp Amount to flatten the authored effect.",
+    r__reticle_softness = "Global edge softness for SVG and bitmap reticles, including magnified scopes. 1 preserves the default filter. Higher values soften edges without changing authored scale; holographic authored softness still applies.",
+    r__reticle_offaxis = "Reticle translucency as your eye moves away from the lens centre in ADS. 0 disables fading; 1 fades fully at the rim. Applies to SVG and bitmap marks, including reflex sights.",
     r__svpscope = "Enable objective-camera true PiP. Zero keeps the stock path.",
+    g_svp_scope_effects = "Draws the lens, tunnel, exit pupil, reflections and light ghosts in scopes. GAMMA still sets zoom and reticles.",
     g_zoom_smooth = "Magnification transition speed. Zero changes zoom immediately.",
     g_zoom_analog = "Analog zoom granularity. Zero keeps authored zoom steps.",
     g_svp_sens = "Mouse sensitivity multiplier while the scope viewport is active.",
     g_svp_sens_curve = "Magnification response applied to scoped sensitivity.",
-    r__svp_local_exposure = "Adapt scope exposure separately from the main view.",
+    r__svp_local_exposure = "Adapt scope exposure separately from the main view. With Scope Effects on, electronic displays only.",
     r__svp_light_capture = "Capture lights visible through the objective outside the main frustum.",
-    r__svp_twilight = "Low-light brightness loss from a small exit pupil.",
+    r__svp_twilight = "Low-light brightness loss as the optic zooms in, following the zoom vignette. Night only: none by day, most at high zoom in full darkness (at most 40% darker).",
     r__svp_reflex_capture = "Render the reflex element correctly through hybrid magnifiers.",
-    r__svp_field_stop = "Apply the physical ocular field stop.",
+    r__svp_field_stop = "Apply the physical ocular field stop. With Scope Effects on, electronic displays only.",
     r__svp_cull = "Restrict world submission to the objective frustum.",
     r__svp_skip_hud_distort = "Keep HUD distortion out of the objective image.",
     r__svp_wpn_dof = "Supply weapon depth-of-field data to the scope pass.",
     r__svp_emissive = "Replay self-illuminated geometry in the scope image.",
     r__svp_light_cull = "Cull mirrored scope lights to the objective cone.",
     r__svp_roll_stabilize = "Keep the scope image level instead of following weapon cant.",
-    r__svp_near_blur = "Defocus geometry close to the objective.",
+    r__svp_near_blur = "Defocus geometry close to the objective. With Scope Effects on, electronic displays only.",
     r__svp_thermal_sim = "Apply the authored digital sensor response to thermal displays.",
-    r__svp_chroma = "Apply authored chromatic aberration on supported scope glass.",
-    r__svp_sharpen = "Contrast-adaptive sharpening inside the lens.",
-    r__svp_rain_optic = "Render rain droplets on the objective.",
+    r__svp_chroma = "Apply authored chromatic aberration on supported scope glass. With Scope Effects on, electronic displays only.",
+    r__svp_sharpen = "Contrast-adaptive sharpening inside the lens. With Scope Effects on, electronic displays only.",
+    r__svp_rain_optic = "Render rain droplets on the objective. With Scope Effects on, electronic displays only.",
     r__svp_supersample = "Render the scope above its target resolution before downsampling.",
     r__svp_adaptive_res = "Size the target from the visible lens footprint and safety margin.",
     r__svp_lod = "Reduce distant detail in the scope pass.",
     r__svp_cull_ssa = "Cull objects below a scope-space screen-area threshold.",
     r__svp_adaptive_grow = "Allow adaptive resolution to exceed the base target size.",
-    r__svp_bloom = "Enable bloom in the scope render.",
-    r__svp_skip_motionblur = "Omit motion blur from the scope pass.",
+    r__svp_bloom = "Enable bloom in the scope render. With Scope Effects on, electronic displays only.",
+    r__svp_skip_motionblur = "Omit motion blur from the scope pass. With Scope Effects on, electronic displays only.",
     r__svp_skip_ssr = "Select scope reflection cost. Zero is expensive and two is cheapest.",
     r__svp_skip_volumetric = "Omit volumetric lighting from the scope pass.",
     r__svp_skip_grass = "Omit grass and detail rendering from the scope pass.",
     r__svp_sss_sun = "Enable SSS sun contact shadows in the scope.",
+    r__svp_tube_illumination = "Light on the physical scope interior from the selected illumination layer. Zero disables it. Independent of fibre and reticle glow; only active with PiP.",
+    r__svp_lens_environment_ads = "Reflection on the glass while aiming. Zero removes it, one makes the glass as opaque as at the hip; the default is 0.25. Glass and direct-light highlights remain.",
+    r__svp_lens_edge_width = "Width of the blackened lens edge around the glass, drawn over the reticle. Zero (the default) removes it, one is the full inked width, up to four.",
     r__svp_lens_environment = "Brightness of the environment reflection on the scope glass. One is the shipped look.",
-    r__svp_lens_blur = "Blur of the reflection on the scope glass. Negative is sharper, positive rougher; the default is 0.09.",
+    r__svp_lens_blur = "Blur of the reflection on the scope glass. Negative is sharper, positive rougher; the default is 0.1.",
     r__svp_lens_hue = "Shifts the colour of the lens coating around the hue circle, in turns. Zero is the shipped look.",
     r__svp_lens_saturation = "Colour strength of the lens coating. Zero is grey, one is the full coating colour; the default is 0.64.",
-    r__svp_lens_dirt = "Amount of dirt and smudges on the scope glass. One is the shipped look.",
-    r__svp_lens_direct = "Strength of light glints on the scope glass from the sun and lamps. One is the shipped look.",
+    r__svp_lens_dirt = "Amount of dirt on the scope glass: the haze and specks on the scope image and the smudges in the glass reflection. Zero is clean glass, one is the shipped look.",
+    r__svp_lens_direct = "Strength of environmental-light highlights on the glass, from the sun and nearby lights. These lens-light glints are independent of reticle ghosting and Internal Image Ghosts. One is the shipped look.",
     r__svp_lens_shooter = "Show your own head and shoulders reflected in the scope glass.",
     r__svp_lens_shooter_hip = "Also show your reflection while not aiming down the sights.",
     r__svp_lens_shooter_ads = "How far your silhouette darkens the scope image while aiming. Zero is physical: the faint reflection only.",
@@ -121,39 +162,6 @@ local descriptions = {
     r__svp_lens_shooter_z = "Moves your reflected body forward from your eye, in metres: towards the glass, so it shows larger (negative: back).",
     r__scope_vslr_move_interval = "Least time between reflection updates while you move, in milliseconds. Lower updates more often and costs more; 0 updates as fast as the capture can.",
 }
-
-local profile_labels = {
-    reticle_type = "Reticle Type",
-    hybrid_reflex = "Hybrid Reflex",
-    objective_offset = "Objective Offset",
-    objective_mm = "Objective Diameter",
-    middle_grey = "Middle Grey",
-    adapt_speed = "Adaptation Speed",
-    convergence_limit_m = "Convergence Limit",
-    tunneling_parallax = "Tube Parallax",
-    tunneling_min = "Minimum Zoom Tunneling",
-    tunneling_max = "Maximum Zoom Tunneling",
-    tracking_speed = "Eye Tracking Speed",
-    tracking_accel_mm_s2 = "Eye Tracking Acceleration",
-    tracking_limit_mm = "Eye Tracking Travel",
-    eye_relief_low_mm = "Low Zoom Eye Relief",
-    eye_relief_high_mm = "High Zoom Eye Relief",
-    exit_pupil_low_mm = "Low Zoom Exit Pupil",
-    exit_pupil_high_mm = "High Zoom Exit Pupil",
-    pupil_parity = "Pupil Parity",
-    pupil_field_low = "Low Zoom Pupil Field",
-    pupil_field_high = "High Zoom Pupil Field",
-    transmission = "Light Transmission",
-    twilight_strength = "Twilight Strength",
-    physical_min = "Physical Minimum Magnification",
-    physical_max = "Physical Maximum Magnification",
-    eye_coupling = "Eye Coupling",
-    reticle_illum = "Reticle Illumination",
-    magnification_mode = "Magnification Mode",
-    magnifications = "Magnifications",
-    mod_lane = "Mod Lane",
-}
-local profile_descriptors
 
 local function get_console()
     console = console or _G.get_console()
@@ -168,10 +176,8 @@ local function get_bounds(name)
     if cached ~= nil then
         return cached or nil
     end
-    local ok, bounds = pcall(function()
-        return get_console():get_variable_bounds(name)
-    end)
-    if not ok or not bounds or bounds.min == nil or bounds.max == nil then
+    local bounds = get_console():get_variable_bounds(name)
+    if not bounds or bounds.min == nil or bounds.max == nil then
         bounds_cache[name] = false
         return
     end
@@ -179,19 +185,31 @@ local function get_bounds(name)
     return bounds
 end
 
+-- Lens rows plus these two restore their engine default on right-click
+local resettable = { g_svp_ads_position_multiplier = true, r__reticle_softness = true }
+for _, section in ipairs(groups.lens) do
+    for _, settings in ipairs({ section.settings, section.advanced or {} }) do
+        for _, setting in ipairs(settings) do
+            resettable[setting[1]] = true
+        end
+    end
+end
+
+local function default_of(name)
+    local bounds = resettable[name] and get_bounds(name)
+    return bounds and bounds.default
+end
+
 local function get_float(name)
-    local ok, value = pcall(function() return get_console():get_float(name) end)
-    return ok and value or 0
+    return get_console():get_float(name)
 end
 
 local function get_integer(name)
-    local ok, value = pcall(function() return get_console():get_integer(name) end)
-    return ok and value or 0
+    return get_console():get_integer(name)
 end
 
 local function get_bool(name)
-    local ok, value = pcall(function() return get_console():get_bool(name) end)
-    return ok and value or false
+    return get_console():get_bool(name)
 end
 
 local function set_number(name, value, integer)
@@ -202,7 +220,7 @@ local function set_number(name, value, integer)
     end
 end
 
-local function show_tooltip(name, bounds)
+local function show_tooltip(name, bounds, kind)
     if not ImGui.BeginItemTooltip() then
         return
     end
@@ -214,6 +232,11 @@ local function show_tooltip(name, bounds)
     if bounds then
         ImGui.Text(string.format("Minimum %g    Maximum %g", bounds.min, bounds.max))
     end
+    local default = default_of(name)
+    if default ~= nil then
+        ImGui.Text(kind == "bool" and ("Default: " .. (default ~= 0 and "On" or "Off")) or string.format("Default: %g", default))
+        ImGui.TextDisabled("Right-click the control to reset it.")
+    end
     ImGui.EndTooltip()
 end
 
@@ -223,82 +246,99 @@ local function draw_setting(setting)
     if not bounds then
         return
     end
+    ImGui.TableNextRow(0, 0)
+    ImGui.TableSetColumnIndex(0)
+    ImGui.TextWrapped(label)
+    show_tooltip(name, bounds, kind)
+    ImGui.TableSetColumnIndex(1)
+    ImGui.SetNextItemWidth(-1)
     if kind == "bool" then
-        local changed, value = ImGui.Checkbox(label .. "##" .. name, get_bool(name))
-        show_tooltip(name, bounds)
-        if changed then
-            set_number(name, value and 1 or 0, true)
+        local changed, value = ImGui.Checkbox("##" .. name, get_bool(name))
+        local default = default_of(name)
+        local reset = default ~= nil and ImGui.IsItemClicked(ImGuiMouseButton.Right)
+        show_tooltip(name, bounds, kind)
+        if changed or reset then
+            set_number(name, reset and default or (value and 1 or 0), true)
         end
         return
     end
     local integer = kind == "integer"
     local current = integer and get_integer(name) or get_float(name)
-    local changed, value = ImGui.DragFloat(label .. "##" .. name, current, speed or 0.01,
-        bounds.min, bounds.max, integer and "%.0f" or "%.3f", ImGuiSliderFlags.AlwaysClamp)
-    show_tooltip(name, bounds)
-    if changed then
-        set_number(name, value, integer)
+    local changed, value
+    if kind == "slider" then
+        changed, value = ImGui.SliderFloat("##" .. name, current,
+            bounds.min, bounds.max, "%.2f", ImGuiSliderFlags.AlwaysClamp)
+    else
+        changed, value = ImGui.DragFloat("##" .. name, current, speed or 0.01,
+            bounds.min, bounds.max, integer and "%.0f" or "%.3f", ImGuiSliderFlags.AlwaysClamp)
+    end
+    local default = default_of(name)
+    local reset = default ~= nil and ImGui.IsItemClicked(ImGuiMouseButton.Right)
+    show_tooltip(name, bounds, kind)
+    if changed or reset then
+        set_number(name, reset and default or value, integer)
     end
 end
 
 local function draw_group(settings)
-    for _, setting in ipairs(settings) do
-        draw_setting(setting)
+    if not ImGui.BeginTable("settings_" .. settings[1][1], 2, ImGuiTableFlags.None, vector2():set(0, 0), 0) then
+        return
     end
+    ImGui.TableSetupColumn("Setting", ImGuiTableColumnFlags.None, 0.62, 0)
+    ImGui.TableSetupColumn("Value", ImGuiTableColumnFlags.None, 0.38, 0)
+    for _, setting in ipairs(settings) do
+        if setting.requires then
+            ImGui.BeginDisabled(get_float(setting.requires) == 0)
+        end
+        draw_setting(setting)
+        if setting.requires then
+            ImGui.EndDisabled()
+        end
+    end
+    ImGui.EndTable()
 end
 
-local function draw_lens()
-    ImGui.TextDisabled("PiP scope glass look. Changes show immediately.")
-    draw_group(groups.lens)
-    if ImGui.Button("Reset Lens Look##svp_lens_reset", vector2():set(160, 0)) then
-        for _, setting in ipairs(groups.lens) do
-            local name, kind = setting[1], setting[3]
-            if lens_defaults[name] ~= nil then
-                set_number(name, lens_defaults[name], kind ~= "float")
+local function reset_lens_section(section)
+    for _, settings in ipairs({ section.settings, section.advanced or {} }) do
+        for _, setting in ipairs(settings) do
+            local default = default_of(setting[1])
+            if default ~= nil then
+                set_number(setting[1], default, setting[3] == "integer" or setting[3] == "bool")
             end
         end
     end
 end
 
-local function current_profile()
-    local getter = rawget(_G, "svp_current_optic_profile")
-    if type(getter) ~= "function" then
-        return
-    end
-    local ok, profile = pcall(getter)
-    if ok and type(profile) == "table" then
-        return profile
+local function draw_lens(section)
+    ImGui.TextWrapped(section.description)
+    draw_group(section.settings)
+    if section.advanced and ImGui.CollapsingHeader(section.advanced_label) then
+        local scene = section.name == "Scene"
+        if scene then
+            ImGui.BeginDisabled(get_float("r__scope_distortion") == 0)
+        end
+        draw_group(section.advanced)
+        if scene then
+            ImGui.EndDisabled()
+        end
     end
 end
 
-local function current_profile_descriptors()
-    if profile_descriptors then
-        return profile_descriptors
+local function draw_lens_footer(section)
+    if section.name == "Scene" then
+        if ImGui.Button("Flat##lens_flat", vector2():set(0, 0)) then
+            set_number("r__scope_distortion", 0, false)
+        end
+        ImGui.SameLine()
     end
-    local describe = rawget(_G, "svp_optic_api_describe")
-    if type(describe) ~= "function" then
-        return {}
+    if ImGui.Button("Section Defaults##lens_default", vector2():set(0, 0)) then
+        reset_lens_section(section)
     end
-    local ok, result = pcall(describe)
-    if not ok or type(result) ~= "table" or type(result.fields) ~= "table" then
-        return {}
-    end
-    local values = {}
-    for name, descriptor in pairs(result.fields) do
-        if type(name) == "string" and type(descriptor) == "table"
-            and descriptor.source_required == true then
-            values[#values + 1] = {
-                name = name,
-                descriptor = descriptor,
-                index = tonumber(descriptor.index) or math.huge,
-            }
+    if ImGui.Button("All Lens Defaults##svp_lens_reset", vector2():set(0, 0)) then
+        for _, entry in ipairs(groups.lens) do
+            reset_lens_section(entry)
         end
     end
-    table.sort(values, function(left, right)
-        return left.index < right.index
-    end)
-    profile_descriptors = values
-    return values
 end
 
 local function profile_value_text(value, descriptor)
@@ -335,7 +375,8 @@ local function profile_text(label, value)
 end
 
 local function draw_profile()
-    local profile = current_profile()
+    local workbench = pip_optic_workbench
+    local profile = workbench.current_profile()
     if not profile or not profile.valid then
         ImGui.TextDisabled("No active scope profile")
         return
@@ -351,9 +392,9 @@ local function draw_profile()
     profile_text("Binding", profile.binding)
     profile_text("Binding Section", profile.binding_section)
     ImGui.Separator()
-    for _, field in ipairs(current_profile_descriptors()) do
+    for _, field in ipairs(workbench.descriptors()) do
         local name = field.name
-        ImGui.Text(profile_labels[name] or name)
+        ImGui.Text(workbench.labels[name] or name)
         ImGui.SameLine(250)
         ImGui.TextWrapped(profile_value_text(profile[name], field.descriptor))
         ImGui.TextDisabled("Source  " .. tostring(
@@ -370,37 +411,64 @@ local function draw_workbench()
     ImGui.TextDisabled("Optics workbench not loaded, start or load a game")
 end
 
+local selected_page = 1
+local pages = {
+    { name = "General", settings = groups.general },
+    { name = "Optics", settings = groups.optics },
+    { name = "Quality", settings = groups.quality },
+}
+for _, section in ipairs(groups.lens) do
+    pages[#pages + 1] = { name = "Lens: " .. section.name, navigation = section.name, lens = section }
+end
+pages[#pages + 1] = { name = "Current Scope Profile", navigation = "Scope Profile", draw = draw_profile }
+pages[#pages + 1] = { name = "Optics Workbench", navigation = "Workbench", draw = draw_workbench }
+
 local function render_window()
-    ImGui.SetNextWindowSize(vector2():set(900, 760), ImGuiCond.FirstUseEver)
-    local expanded, visible = ImGui.Begin(
-        "Picture in Picture Settings", show_window, 0)
+    local display = ImGui.GetDisplaySize()
+    local width, height = math.max(320, display.x - 24), math.max(240, display.y - 24)
+    ImGui.SetNextWindowSizeConstraints(vector2():set(math.min(620, width), math.min(360, height)), vector2():set(width, height))
+    ImGui.SetNextWindowSize(vector2():set(math.min(1020, width), math.min(720, height)), ImGuiCond.FirstUseEver)
+    local expanded, visible = ImGui.Begin("Picture in Picture Settings", show_window, 0)
     show_window = not not visible
-    if expanded and ImGui.BeginTabBar("pip_settings_tabs", 0) then
-        if ImGui.BeginTabItem("General", true, 0) then
-            draw_group(groups.general)
-            ImGui.EndTabItem()
+    if expanded then
+        -- Recover saved windows that were positioned on a larger display.
+        local pos, size = ImGui.GetWindowPos(), ImGui.GetWindowSize()
+        ImGui.SetWindowPos(vector2():set(math.max(0, math.min(pos.x, display.x - size.x)),
+            math.max(0, math.min(pos.y, display.y - size.y))), ImGuiCond.Always)
+        local available = ImGui.GetContentRegionAvail()
+        if ImGui.BeginChild("pip_navigation", vector2():set(math.min(220, available.x * .3), 0), true) then
+            for index, page in ipairs(pages) do
+                if index == 4 then
+                    ImGui.Separator()
+                    ImGui.TextDisabled("LENS")
+                end
+                if index == #groups.lens + 4 then
+                    ImGui.Separator()
+                end
+                if ImGui.Selectable(page.navigation or page.name, selected_page == index, ImGuiSelectableFlags.None, vector2():set(0, 32)) then
+                    selected_page = index
+                end
+            end
         end
-        if ImGui.BeginTabItem("Optics", true, 0) then
-            draw_group(groups.optics)
-            ImGui.EndTabItem()
+        ImGui.EndChild()
+        ImGui.SameLine()
+        if ImGui.BeginChild("pip_options", vector2():set(0, 0), false) then
+            local page = pages[selected_page]
+            ImGui.Text(page.name)
+            ImGui.Separator()
+            -- A separate scrolling region keeps the footer reachable at every window height.
+            if ImGui.BeginChild("pip_content_" .. selected_page, vector2():set(0, page.lens and -3 * ImGui.GetFrameHeightWithSpacing() or 0), false) then
+                if page.settings then draw_group(page.settings)
+                elseif page.lens then draw_lens(page.lens)
+                else page.draw() end
+            end
+            ImGui.EndChild()
+            if page.lens then
+                ImGui.Separator()
+                draw_lens_footer(page.lens)
+            end
         end
-        if ImGui.BeginTabItem("Quality", true, 0) then
-            draw_group(groups.quality)
-            ImGui.EndTabItem()
-        end
-        if ImGui.BeginTabItem("Lens", true, 0) then
-            draw_lens()
-            ImGui.EndTabItem()
-        end
-        if ImGui.BeginTabItem("Current Scope Profile", true, 0) then
-            draw_profile()
-            ImGui.EndTabItem()
-        end
-        if ImGui.BeginTabItem("Optics Workbench", true, 0) then
-            draw_workbench()
-            ImGui.EndTabItem()
-        end
-        ImGui.EndTabBar()
+        ImGui.EndChild()
     end
     ImGui.End()
 end

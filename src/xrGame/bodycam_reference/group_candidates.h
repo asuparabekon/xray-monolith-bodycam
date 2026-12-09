@@ -13,19 +13,33 @@ struct LocomotionSyncGroup
 	PreparedGroupSnapshot preparation;
 	bool markerEnabled = false;
 	int leaderIndex = -1;
-	float previousRatio = 0, currentRatio = 0;
+	float previousRatio = 0;
+	float currentRatio = 0;
 	GroupMarkerContext markerContext;
 };
 struct CandidateContext
 {
-	bool follower = false, resync = false;
+	bool follower = false;
+	bool resync = false;
 	std::vector<std::string> validNames;
-	float deltaTime = 0, movement = 0, previousRatio = 0, currentRatio = 0;
+	float deltaTime = 0;
+	float movement = 0;
+	float previousRatio = 0;
+	float currentRatio = 0;
 	GroupMarkerContext markers;
 };
+enum class CandidateEventKind
+{
+	Leader,
+	Follower,
+	SequenceStartReset,
+	CandidatePublication,
+	FollowerPairReset
+};
+const char* CandidateEventName(CandidateEventKind);
 struct CandidateEvent
 {
-	std::string kind;
+	CandidateEventKind kind;
 	unsigned index;
 	std::string nodeMarkerIdentity;
 	std::optional<float> previousRatio, currentRatio;

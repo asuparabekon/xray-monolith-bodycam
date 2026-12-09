@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrCore/perf_slow_event.h"
 #pragma hdrstop
 
 #include "IGame_Persistent.h"
@@ -182,18 +183,21 @@ void IGame_Persistent::Prefetch()
 	float p_time = 1000.f * Device.GetTimerGlobal()->GetElapsed_sec();
 	size_t mem_0 = Memory.mem_usage();
 
-	PROF_EVENT("Prefetch");
+	PROF_EVENT("Prefetch", PROF_CAT(Streaming));
 	static DWORD this_thread_id = 0;
 	this_thread_id = GetCurrentThreadId();
 	prefetch_task.run([this]()
 	{
 		{
-			PROF_EVENT("Prefetch Loading models");
+			PROF_EVENT("Prefetch Loading models", PROF_CAT(Streaming));
 			Log("Loading models...");
-			Render->models_Prefetch();
+			{
+				PERF_SCOPE("level_component", "prefetch models");
+				Render->models_Prefetch();
+			}
 		}
 		{
-			PROF_EVENT("Loading textures");
+			PROF_EVENT("Loading textures", PROF_CAT(Streaming));
 			Log("Loading textures...");
 
 			const auto loadFileFolder = [&](LPCSTR _folder)
@@ -249,14 +253,20 @@ void IGame_Persistent::Prefetch()
 					Device.m_pRender->ResourcesPrefetchCreateTexture(I->first.c_str());
 			}
 
-			Device.m_pRender->ResourcesDeferredUpload();
+			{
+				PERF_SCOPE("level_component", "prefetch deferred upload");
+				Device.m_pRender->ResourcesDeferredUpload();
+			}
 		}
 	});
 	{
 		// prefetch game objects & models
-		PROF_EVENT("Loading objects");
+		PROF_EVENT("Loading objects", PROF_CAT(Streaming));
 		Log("Loading objects...");
-		ObjectPool.prefetch();
+		{
+			PERF_SCOPE("level_component", "prefetch objects");
+			ObjectPool.prefetch();
+		}
 	}
 
 	Msg("* [x-ray]: Prefetched Data");

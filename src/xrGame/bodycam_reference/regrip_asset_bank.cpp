@@ -11,9 +11,8 @@ RegripAssetBank RegripAssetBank::Load(const std::vector<std::uint8_t>& bytes, co
 {
 	if (physical.size() != kPhysicalBoneCount)
 		throw std::invalid_argument("Regrip needs the names of the 68 physical bones");
-	// The virtual bones RegripPoseLayer appends after the physical ones, in its order.
 	auto names = physical;
-	for (const auto* name : { "VB ik_hand_gun", "VB hand_r", "VB hand_l", "VB lowerarm_r", "VB lowerarm_l" })
+	for (const auto* name : kRegripVirtualBoneNames)
 		names.emplace_back(name);
 	for (auto& name : names)
 		name = LowerAscii(std::move(name));

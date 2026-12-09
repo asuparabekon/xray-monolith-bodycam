@@ -4,6 +4,16 @@
 
 namespace BodycamReference
 {
+// Rounds to single precision and widens back, as the source's float arithmetic does.
+inline double F(double v)
+{
+	return static_cast<float>(v);
+}
+// atan2 that returns 0 for the origin.
+inline double Atan2(double y, double x)
+{
+	return y == 0 && x == 0 ? 0 : std::atan2(y, x);
+}
 // Clamps a world frame delta in seconds to [.0005, .4] in single precision.
 inline float ClampFrameDelta(double seconds)
 {

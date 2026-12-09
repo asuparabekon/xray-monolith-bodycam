@@ -120,14 +120,14 @@ void CEffect_Rain::Born(Item& dest, float radius, float speed)
 	Prepare(Rain_Offset, Rain_Axis, Wind_Velocity, Wind_Direction);
 
 	// Camera Position
-	Fvector& view = Device.vCameraPosition;
+	const Fvector& view = Device.frame_camera.position; // drops are born beside the HUD pass, which has its own eye
 
 	// Random Position
 	float r = radius * 0.5f;
 	Fvector2 RandomP = { ::Random.randF(-r, r), ::Random.randF(-r, r) };
 
 	// Aim ahead of where the player is facing
-	Fvector FinalView = Fvector().mad(view, Device.vCameraDirection, 5.0f);
+	Fvector FinalView = Fvector().mad(view, Device.frame_camera.direction, 5.0f);
 
 	// Random direction. Higher angle at lower velocity
 	dest.D.random_dir(Rain_Axis, ::Random.randF(-drop_angle, drop_angle) * (1.5f - Wind_Velocity));
@@ -179,7 +179,7 @@ void CEffect_Rain::RenewItem(Item& dest, float height, BOOL bHit)
 
 void CEffect_Rain::OnFrame()
 {
-	PROF_EVENT("CEffect_Rain::OnFrame");
+	PROF_EVENT("CEffect_Rain::OnFrame", PROF_CAT(VFX));
 #ifndef _EDITOR
 	if (!g_pGameLevel) return;
 #endif
@@ -262,7 +262,7 @@ extern float r_rain_exp;
 extern float r_rain_k;
 void CEffect_Rain::UpdateItems()
 {
-	PROF_EVENT("CEffect_Rain::UpdateItems");
+	PROF_EVENT("CEffect_Rain::UpdateItems", PROF_CAT(VFX));
 	xrCriticalSectionGuard guard(&rainCS);
 
 	float factor = g_pGamePersistent->Environment().CurrentEnv->rain_density;
@@ -304,14 +304,14 @@ void CEffect_Rain::UpdateItems()
 	current_items.store(desired_items, std::memory_order_relaxed);
 
 	// build source plane
+	const Fvector& vEye = Device.frame_camera.position;
 	Fplane src_plane;
 	Fvector norm = { 0.f, -1.f, 0.f };
 	Fvector upper;
-	upper.set(Device.vCameraPosition.x, Device.vCameraPosition.y + source_offset, Device.vCameraPosition.z);
+	upper.set(vEye.x, vEye.y + source_offset, vEye.z);
 	src_plane.build(upper, norm);
 
 	// perform update
-	const Fvector& vEye = Device.vCameraPosition;
 	for (CEffect_Rain::Item& one : items)
 	{
 		if (one.dwTime_Hit < Device.dwTimeGlobal)
@@ -382,7 +382,7 @@ void CEffect_Rain::UpdateItems()
 
 void CEffect_Rain::Render()
 {
-	PROF_EVENT("CEffect_Rain::Render");
+	PROF_EVENT("CEffect_Rain::Render", PROF_CAT(VFX));
 #ifndef _EDITOR
 	if (!g_pGameLevel) return;
 #endif

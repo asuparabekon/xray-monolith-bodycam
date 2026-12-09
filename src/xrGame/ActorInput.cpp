@@ -405,6 +405,10 @@ void CActor::IR_OnKeyboardHold(int cmd)
 		break;
 	case kBACK: mstate_wishful |= mcBack;
 		break;
+	case kWPN_ZOOM:
+		if (CWeapon* weapon = smart_cast<CWeapon*>(inventory().ActiveItem()))
+			weapon->BodycamResumeReferenceAim();
+		break;
 	case kCROUCH:
 		{
 			if (!psActorFlags.test(AF_CROUCH_TOGGLE))
@@ -443,6 +447,9 @@ void CActor::IR_OnKeyboardHold(int cmd)
 
 void CActor::IR_OnMouseMove(int dx, int dy)
 {
+	const bool smooth = MouseSmoothingEligible();
+	if (!smooth)
+		m_mouse_smoothing.Reset(Device.dwFrame - 1);
 	if (hud_adj_mode)
 	{
 		g_player_hud->tune(Ivector().set(dx, dy, 0));
@@ -482,21 +489,12 @@ void CActor::IR_OnMouseMove(int dx, int dy)
 		ratio = powf(currentFOV(true) / g_fov, g_svp_sens_curve) * g_svp_sens;
 	}
 	float scale = ratio * (psMouseSens * sens_multiple) * psMouseSensScale / 50.f / LookFactor;
-	float bodycam_yaw_delta = 0.f;
-	float bodycam_pitch_delta = 0.f;
-	if (dx)
-	{
-		float d = float(dx) * scale;
-		cam_Active()->Move((d < 0) ? kLEFT : kRIGHT, _abs(d));
-		bodycam_yaw_delta = d;
-	}
-	if (dy)
-	{
-		float d = ((psMouseInvert.test(1)) ? -1 : 1) * float(dy) * scale * psMouseSensVerticalK * 3.f / 4.f;
-		cam_Active()->Move((d > 0) ? kUP : kDOWN, _abs(d));
-		bodycam_pitch_delta = d;
-	}
-	m_bodycam.AddMouseLookDelta(bodycam_yaw_delta, bodycam_pitch_delta);
+	const float yaw = float(dx) * scale;
+	const float pitch = (psMouseInvert.test(1) ? -1.f : 1.f) * float(dy) * scale * psMouseSensVerticalK * 3.f / 4.f;
+	if (smooth)
+		m_mouse_smoothing.Add(yaw, pitch, Device.dwFrame);
+	else
+		ApplyMouseLook(yaw, pitch);
 }
 
 #include "HudItem.h"

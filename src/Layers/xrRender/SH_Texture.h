@@ -3,10 +3,12 @@
 #pragma once
 
 #include "../../xrCore/xr_resource.h"
+#include "reticle_glow_settings.h"
 
 class ENGINE_API CAviPlayerCustom;
 class CTheoraSurface;
 class CGIFAnimationPlayer;
+struct TextureStreamSequence;
 
 class ECORE_API CTexture : public xr_resource_named
 {
@@ -35,12 +37,46 @@ public:
 
 #if defined(USE_DX10) || defined(USE_DX11)
     std::atomic<bool> loadQueued{false};
+    u64 transitionSourceKey = 0;
+    u64 ReuseSourceKey() const;
+#ifdef USE_DX11
+    // Texture streaming (dx11TextureStreaming.inl). Published with the initial load;
+    // subsequent changes are render-thread only. Mips index the full source chain.
+    u64 streamSourceKey = 0; // 0: not streamed
+    u32 streamAccountedBytes = 0;
+    u32 streamMip = 0; // most detailed resident mip
+    u32 streamMinimumMip = 0;
+    u32 streamBaseMip = 0;
+    u32 streamDemand = 0;
+    u32 streamStableDemand = 0;
+    u32 streamDemandSince = 0;
+    u32 streamWidth = 0;
+    u32 streamHeight = 0;
+    u32 streamHintFrame = 0;
+    u32 streamLastVisible = 0;
+    u32 streamFadeStart = 0;
+    float streamPriority = 0.f;
+    float streamFade = 0.f; // MinLOD fade: >0 from this LOD down to 0, <0 from 0 up to -streamFade
+    bool streamTracked = false;
+    bool streamRequested = false;
+    bool streamDdsOnly = false;
+    TextureStreamSequence* streamSequence = nullptr;
+    ID3DBaseTexture* TryLoadStreamBase(u32& bytes);
+    void AdoptStreamTexture(ID3DBaseTexture* surface, ID3DShaderResourceView* view,
+        u32 mip, u32 bytes, ID3DBaseTexture*& oldSurface, ID3DShaderResourceView*& oldView);
+    void SetStreamMinLOD(float lod);
+    void CancelStreaming();
+    void stream_request(); // texture_stream::request, deferred to the main thread from a recording worker
+    bool LoadStreamSequence(LPCSTR path);
+    void ApplyStreamSequence(u32 stage);
+    void ReleaseStreamSequence();
+#endif
 #endif
     bool IsLoading() const {
 #if defined(USE_DX10) || defined(USE_DX11)
         if(loadQueued.load(std::memory_order_acquire)) return true;
 #endif
-        return flags.bLoading != 0;
+        return bLoading.load(std::memory_order_acquire);
     }
 	void Preload();
 	void Load();
@@ -55,12 +91,18 @@ public:
 	IC u32 get_Width()
 	{
 		desc_enshure();
+#ifdef USE_DX11
+        if (streamAccountedBytes || streamSequence) return streamWidth;
+#endif
 		return desc.Width;
 	}
 
 	IC u32 get_Height()
 	{
 		desc_enshure();
+#ifdef USE_DX11
+        if (streamAccountedBytes || streamSequence) return streamHeight;
+#endif
 		return desc.Height;
 	}
 
@@ -75,10 +117,18 @@ public:
 
 #if defined(USE_DX10) || defined(USE_DX11)
 	ID3DShaderResourceView*				get_SRView() {return m_pSRView;}
+	void								view_set(ID3DBaseTexture* surf, ID3DShaderResourceView* view);
 #endif	//	USE_DX10
 
 private:
-	IC void wait_for_loading() const { while (IsLoading()){SwitchToThread();} }
+	// a draw or size query on a texture still queued or loading blocks until it lands;
+	// the out-of-line wait times it as a texture_wait slow event
+	IC void wait_for_loading() const
+	{
+		if (IsLoading())
+			wait_for_loading_slow();
+	}
+	void wait_for_loading_slow() const;
 	IC BOOL desc_valid() { wait_for_loading(); return pSurface==desc_cache; }
 	IC void desc_enshure() { wait_for_loading(); if (!desc_valid()) desc_update(); }
 	void desc_update();
@@ -93,7 +143,6 @@ public: //	Public class members (must be encapsulated furthur)
 	struct
 	{
 		u32 bLoaded : 1;
-		u32 bLoading : 1;
 		u32 bUser : 1;
 		u32 seqCycles : 1;
 		u32 MemoryUsage : 27;
@@ -101,8 +150,13 @@ public: //	Public class members (must be encapsulated furthur)
 		u32					bLoadedAsStaging: 1;
 #endif	//	USE_DX10
 	} flags;
+	std::atomic<bool> bLoading{ false };
 
     u32 dwLastUsedFrame = 0; // frame index of last Apply() call — used for eviction
+    bool surface_is(const ID3DBaseTexture* surf) const { return pSurface == surf; }
+	void surface_swap(CTexture& other); // UPSCALER: CRT::swap
+    // Set by owners that copy the surface instead of applying it, eviction skips these
+    bool bNoEvict = false;
 
 	xr_delegate<void(u32)> bind;
 
@@ -116,8 +170,8 @@ public: //	Public class members (must be encapsulated furthur)
 	bool m_is_glowing = false;	//--DSR-- SilencerOverheat
 
 #if RENDER == R_R4
-	// Reticle atlas metadata follows this resource's lifetime; -1 means unread, 0 means no atlas.
-	float reticle_glow_size = -1.f;
+	// Reticle atlas metadata follows this resource's lifetime.
+	ReticleGlowMetadata reticle_glow;
 #endif
 
 	union
@@ -148,11 +202,35 @@ struct resptrcode_texture : public resptr_base<CTexture>
 {
 	void create(LPCSTR _name);
 	void destroy() { _set(NULL); }
-	shared_str bump_get() { while (_get() && _get()->IsLoading()) { SwitchToThread(); }return _get()->m_bumpmap; }
-	bool bump_exist() { while (_get() && _get()->IsLoading()) { SwitchToThread(); }return 0!=bump_get().size(); }
+	shared_str bump_get()
+	{
+		while (_get() && _get()->IsLoading())
+		{
+			SwitchToThread();
+		}
+		return _get()->m_bumpmap;
+	}
+	bool bump_exist()
+	{
+		while (_get() && _get()->IsLoading())
+		{
+			SwitchToThread();
+		}
+		return 0 != bump_get().size();
+	}
 };
 
 typedef resptr_core<CTexture, resptrcode_texture>
 ref_texture;
+
+#ifdef USE_DX11
+struct Shader;
+namespace texture_stream {
+    void hint(Shader* shader, float ssa, bool hud = false); // hud: full detail; HUD and scope-pass hints go first
+    void request(const ref_texture& texture);
+    void tick();
+    void drain(); // join/cancel only at load/unload boundaries, never in Apply
+}
+#endif
 
 #endif

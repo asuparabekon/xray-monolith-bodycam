@@ -8,7 +8,9 @@ namespace
 {
 constexpr double kPoleCopyAlpha = .3;
 // Lower sway amplitude in centimetres per unit of the look curve, and its follow speed.
-constexpr double kAimLowerSwayCm = 25, kHipLowerSwayCm = 8, kLowerSwaySpeed = 5;
+constexpr double kAimLowerSwayCm = 25;
+constexpr double kHipLowerSwayCm = 8;
+constexpr double kLowerSwaySpeed = 5;
 }
 Matrix CopySwayPole(const Matrix& current, const Matrix& source, const Matrix& handParent)
 {

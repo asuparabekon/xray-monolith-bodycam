@@ -60,7 +60,9 @@ CHitMemoryManager::~CHitMemoryManager()
 
 const CHitObject* CHitMemoryManager::hit(const CEntityAlive* object) const
 {
-	VERIFY(m_hits);
+	if (!m_hits)
+		return nullptr;
+
 	HITS::const_iterator I = std::find_if(m_hits->begin(), m_hits->end(), CHitObjectPredicate(object));
 	if (m_hits->end() != I)
 		return (&*I);
@@ -94,7 +96,7 @@ void CHitMemoryManager::reload(LPCSTR section)
 
 void CHitMemoryManager::add(float amount, const Fvector& vLocalDir, const CObject* who, s16 element)
 {
-	PROF_EVENT("HitMemory::add");
+	PROF_EVENT("HitMemory::add", PROF_CAT(AI));
 #ifndef MASTER_GOLD
 	if (who && smart_cast<CActor const*>(who) && psAI_Flags.test(aiIgnoreActor))
 		return;
@@ -209,19 +211,22 @@ struct CRemoveOfflinePredicate
 
 void CHitMemoryManager::update()
 {
-	START_PROFILE("Memory Manager/hits::update")
+	START_PROFILE("Memory Manager/hits::update", PROF_CAT(AI))
 		clear_delayed_objects();
 
-		VERIFY(m_hits);
-		m_hits->erase(
-			std::remove_if(
-				m_hits->begin(),
-				m_hits->end(),
-				CRemoveOfflinePredicate()
-			),
-			m_hits->end()
-		);
+    if (m_hits)
+    {
+        m_hits->erase(
+            std::remove_if(
+                m_hits->begin(),
+                m_hits->end(),
+                CRemoveOfflinePredicate()
+            ),
+            m_hits->end()
+        );
 
+    }
+		
 #ifdef USE_SELECTED_HIT
 	xr_delete					(m_selected_hit);
 	u32							level_time = 0;

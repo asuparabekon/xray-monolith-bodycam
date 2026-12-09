@@ -21,7 +21,9 @@ inline std::vector<float> BlendContributions(const std::vector<float>& raw, floa
 		return result;
 	}
 	const auto fraction = [epsilon](float weight, float total)
-	{ return std::abs(total) < epsilon ? 0.f : std::clamp(weight / total, 0.f, 1.f); };
+	{
+		return std::abs(total) < epsilon ? 0.f : std::clamp(weight / total, 0.f, 1.f);
+	};
 	if (raw.size() == 2)
 	{
 		const float second = fraction(raw[1], raw[0] + raw[1]);

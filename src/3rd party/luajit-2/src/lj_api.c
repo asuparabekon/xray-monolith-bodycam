@@ -968,8 +968,10 @@ LUA_API int lua_setmetatable(lua_State *L, int idx)
       lj_gc_objbarriert(L, tabV(o), mt);
   } else if (tvisudata(o)) {
     setgcref(udataV(o)->metatable, obj2gco(mt));
-    if (mt)
+    if (mt) {
       lj_gc_objbarrier(L, udataV(o), mt);
+      lj_gc_udbarrier(g, udataV(o), obj2gco(mt));
+    }
   } else {
     /* Flush cache, since traces specialize to basemt. But not during __gc. */
     if (lj_trace_flushall(L))
@@ -999,6 +1001,7 @@ LUA_API int lua_setfenv(lua_State *L, int idx)
     setgcref(funcV(o)->c.env, obj2gco(t));
   } else if (tvisudata(o)) {
     setgcref(udataV(o)->env, obj2gco(t));
+    lj_gc_udbarrier(G(L), udataV(o), obj2gco(t));
   } else if (tvisthread(o)) {
     setgcref(threadV(o)->env, obj2gco(t));
   } else {

@@ -14,7 +14,8 @@ SkeletonBridge::Side SkeletonBridge::Describe(const SkeletonPose& pose)
 	return side;
 }
 SkeletonBridge::SkeletonBridge(const SkeletonPose& reference, const SkeletonPose& target, const std::vector<BoneCorrespondence>& pairs)
-	: reference_(Describe(reference)), target_(Describe(target))
+	: reference_(Describe(reference)),
+	  target_(Describe(target))
 {
 	if (pairs.empty())
 		throw std::invalid_argument("Bone correspondences required");
@@ -47,7 +48,8 @@ std::vector<LocalPose> SkeletonBridge::Transfer(const Side& input, const Side& o
 	std::vector<Matrix> components(base.Size());
 	for (unsigned i : output.order)
 	{
-		const int parent = output.parents[i], other = output.other[i];
+		const int parent = output.parents[i];
+		const int other = output.other[i];
 		locals[i] = base.Local(i);
 		if (other >= 0)
 		{
@@ -63,25 +65,20 @@ std::vector<LocalPose> SkeletonBridge::Import(const SkeletonPose& authored, cons
 {
 	return Transfer(target_, reference_, authored, base);
 }
-std::vector<LocalPose> SkeletonBridge::Export(const SkeletonPose& solved, const SkeletonPose& authored) const
-{
-	return Transfer(reference_, target_, solved, authored);
-}
-std::vector<Matrix> SkeletonBridge::ExportComponents(const SkeletonPose& solved, const SkeletonPose& authored) const
+Matrix SkeletonBridge::ExportComponent(const SkeletonPose& solved, const SkeletonPose& authored, unsigned bone) const
 {
 	Validate(reference_, target_, solved, authored);
-	std::vector<Matrix> components(authored.Size());
-	for (unsigned i : target_.order)
-	{
-		const int other = target_.other[i], parent = target_.parents[i];
-		if (other >= 0)
-			components[i] = Multiply(solved.Component(unsigned(other)), target_.offsets[i]);
-		else
-		{
-			const auto local = Compose(authored.Local(i));
-			components[i] = parent < 0 ? local : Multiply(components[parent], local);
-		}
-	}
-	return components;
+	if (bone >= authored.Size())
+		throw std::out_of_range("Export bone outside target skeleton");
+	return TargetComponent(solved, authored, bone);
+}
+Matrix SkeletonBridge::TargetComponent(const SkeletonPose& solved, const SkeletonPose& authored, unsigned bone) const
+{
+	const int other = target_.other[bone];
+	const int parent = target_.parents[bone];
+	if (other >= 0)
+		return Multiply(solved.Component(unsigned(other)), target_.offsets[bone]);
+	const auto local = Compose(authored.Local(bone));
+	return parent < 0 ? local : Multiply(TargetComponent(solved, authored, unsigned(parent)), local);
 }
 }

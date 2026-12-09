@@ -21,17 +21,19 @@ void layout_shadow_atlases(xr_vector<Light*>& source, xr_vector<Light*>& placed,
 
 		pool.initialize(atlas_size);
 		std::sort(source.begin(), source.end(), [](Light* _1, Light* _2) { return _1->X.S.size > _2->X.S.size; });
-		source.erase(std::remove_if(source.begin(), source.end(), [&](Light* L)
-		{
-			SMAP_Rect R;
-			if (!pool.push(R, L->X.S.size))
-				return false;
-			L->X.S.posX = R.min.x;
-			L->X.S.posY = R.min.y;
-			L->vis.smap_ID = smap_ID;
-			placed.push_back(L);
-			return true;
-		}), source.end());
+		source.erase(std::remove_if(source.begin(), source.end(),
+						 [&](Light* L)
+						 {
+							 SMAP_Rect R;
+							 if (!pool.push(R, L->X.S.size))
+								 return false;
+							 L->X.S.posX = R.min.x;
+							 L->X.S.posY = R.min.y;
+							 L->vis.smap_ID = smap_ID;
+							 placed.push_back(L);
+							 return true;
+						 }),
+			source.end());
 
 		R_ASSERT2(placed.size() != placed_before, "A light's shadow map does not fit an empty shadow atlas");
 	}

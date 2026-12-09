@@ -24,142 +24,7 @@
 shared_str s_bones_array_const;
 shared_str s_bones_array_prev_const;
 
-#if RENDER == R_R4
-struct SSvpHudBoneSnapshot
-{
-	CKinematics* parent = nullptr;
-	xr_vector<CBoneInstance> bones;
-	u64 visible = 0;
-};
-
-static xr_vector<SSvpHudBoneSnapshot> s_svp_hud_bones;
-static u32 s_svp_hud_bone_frame = u32(-1);
-bool g_svp_hud_frozen_pass = false;
-bool g_svp_hud_history_write = false;
-
-static SSvpHudBoneSnapshot* svp_hud_bones_of(CKinematics* parent)
-{
-	for (auto& snapshot : s_svp_hud_bones)
-		if (snapshot.parent == parent)
-			return &snapshot;
-	return nullptr;
-}
-#endif
-
-void svp_hud_bone_snapshot_begin()
-{
-#if RENDER == R_R4
-	s_svp_hud_bones.clear();
-	s_svp_hud_bone_frame = Device.dwFrame;
-#endif
-}
-
-bool CSkeletonX::SVP_CaptureBoneSnapshot()
-{
-#if RENDER == R_R4
-	if (!Parent)
-		return false;
-	xrCriticalSectionGuard guard(&Parent->UCalc_Mutex);
-	if (s_svp_hud_bone_frame != Device.dwFrame)
-		svp_hud_bone_snapshot_begin();
-	SSvpHudBoneSnapshot* snapshot = svp_hud_bones_of(Parent);
-	if (!snapshot)
-	{
-		s_svp_hud_bones.emplace_back();
-		snapshot = &s_svp_hud_bones.back();
-		snapshot->parent = Parent;
-		snapshot->bones.assign(Parent->bone_instances,
-			Parent->bone_instances + Parent->LL_BoneCount());
-		snapshot->visible = Parent->LL_GetBonesVisible();
-	}
-	return snapshot->bones.size() == Parent->LL_BoneCount();
-#else
-	return false;
-#endif
-}
-
-bool CSkeletonX::SVP_BoneSnapshotReady() const
-{
-#if RENDER == R_R4
-	SSvpHudBoneSnapshot* snapshot = svp_hud_bones_of(Parent);
-	return Parent && s_svp_hud_bone_frame == Device.dwFrame && snapshot
-		&& snapshot->bones.size() == Parent->LL_BoneCount();
-#else
-	return false;
-#endif
-}
-
-bool CSkeletonX::SVP_RigidBoneSnapshotXform(Fmatrix& out)
-{
-#if RENDER == R_R4
-	if (RenderMode != RM_SINGLE)
-		return false;
-	return SVP_BoneSnapshotXform((u16)RMS_boneid, out);
-#else
-	return false;
-#endif
-}
-
-bool CSkeletonX::SVP_BoneSnapshotXform(Fmatrix& out)
-{
-#if RENDER == R_R4
-	u16 bone;
-	if (RenderMode == RM_SINGLE)
-		bone = (u16)RMS_boneid;
-	else if (BonesUsed.size())
-		bone = BonesUsed[0];
-	else
-		return false;
-	return SVP_BoneSnapshotXform(bone, out);
-#else
-	return false;
-#endif
-}
-
-bool CSkeletonX::SVP_BoneSnapshotXform(u16 bone, Fmatrix& out)
-{
-#if RENDER == R_R4
-	SSvpHudBoneSnapshot* snapshot = svp_hud_bones_of(Parent);
-	if (!Parent || s_svp_hud_bone_frame != Device.dwFrame || !snapshot
-		|| bone >= snapshot->bones.size())
-		return false;
-	out = snapshot->bones[bone].mRenderTransform;
-	return true;
-#else
-	return false;
-#endif
-}
-
-bool CSkeletonX::SVP_BoneSnapshotXform(const IKinematics* owner, u16 bone, Fmatrix& out)
-{
-#if RENDER == R_R4
-	if (static_cast<const IKinematics*>(Parent) != owner)
-		return false;
-	return SVP_BoneSnapshotXform(bone, out);
-#else
-	return false;
-#endif
-}
-
-bool CSkeletonX::SVP_BoneSnapshotVisible(BOOL& visible)
-{
-#if RENDER == R_R4
-	SSvpHudBoneSnapshot* snapshot = svp_hud_bones_of(Parent);
-	if (!Parent || s_svp_hud_bone_frame != Device.dwFrame || !snapshot)
-		return false;
-	u16 bone;
-	if (RenderMode == RM_SINGLE)
-		bone = (u16)RMS_boneid;
-	else if (BonesUsed.size())
-		bone = BonesUsed[0];
-	else
-		return false;
-	visible = (snapshot->visible & (u64(1) << bone)) != 0;
-	return true;
-#else
-	return false;
-#endif
-}
+#include "SkeletonX_svp.inl"
 
 //////////////////////////////////////////////////////////////////////
 // Body Part
@@ -203,19 +68,14 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
     if (Parent && Parent->PhysicalScopeGlassMask
         && (ScopeGlassBoneMask() & Parent->PhysicalScopeGlassMask) && !IsPhysicalScopeGlass()) return;
 	xrCriticalSectionGuard guard(&Parent->UCalc_Mutex);
-	PROF_EVENT("CSkeletonX::_Render");
 	Fmatrix p_WV, p_WVP;
 	CBoneInstance* render_bones = Parent->bone_instances;
 
 #if RENDER == R_R4
-	const bool frozen_pose = g_svp_hud_frozen_pass;
-	const bool suppress_history = frozen_pose && !g_svp_hud_history_write;
-	if (frozen_pose && s_svp_hud_bone_frame == Device.dwFrame)
-	{
-		SSvpHudBoneSnapshot* snapshot = svp_hud_bones_of(Parent);
-		if (snapshot && snapshot->bones.size() == Parent->LL_BoneCount())
-			render_bones = snapshot->bones.data();
-	}
+	const bool frozen_pose = g_svp_hud_pose != ESvpHudPose::live;
+	const bool suppress_history = g_svp_hud_pose == ESvpHudPose::frozen;
+	if (frozen_pose)
+		render_bones = svp_hud_bones_or(Parent, render_bones);
 	BindScopeSurfaceFrames(render_bones);
 #else
 	const bool suppress_history = false;
@@ -272,7 +132,6 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 		break;
 	case RM_SINGLE:
 		{
-			PROF_EVENT("RM_SINGLE");
 			Fmatrix W;
 			W.mul_43(RCache.xforms.m_w, render_bones[u16(RMS_boneid)].mRenderTransform);
 			RCache.set_xform_world(W);
@@ -287,13 +146,12 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 	case RM_SKINNING_3B:
 	case RM_SKINNING_4B:
 		{
-			PROF_EVENT("RM_SKINNING");
 			// Transfer matrices ( current and previous )
 			R_constant* array = RCache.get_c(s_bones_array_const);
-			R_constant* array_prev = RImplementation.phase == RImplementation.PHASE_NORMAL ? RCache.get_c(s_bones_array_prev_const) : array;
+			R_constant* array_prev = RImplementation.draw_phase() == RImplementation.PHASE_NORMAL ? RCache.get_c(s_bones_array_prev_const) : array;
 
 			{
-				PROF_EVENT("SEND_MATRICES");
+				PROF_EVENT("SEND_MATRICES", PROF_CAT(Rendering));
 				u32 count = RMS_bonecount;
 				for (u32 mid = 0; mid < count; mid++)
 				{
@@ -304,12 +162,13 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 					RCache.set_ca(&*array, id + 2, M._13, M._23, M._33, M._43);
 
 #ifdef USE_DX11
-					if (RImplementation.phase == RImplementation.PHASE_NORMAL)
+					if (RImplementation.draw_phase() == RImplementation.PHASE_NORMAL)
 					{
 						if (RImplementation.o.ssfx_motionvectors)
 						{
 							// Save previous transform
-							Fmatrix& Mprev = Parent->LL_GetBoneInstance(u16(mid)).mRenderTransform_prev[Device.m_SecondViewport.IsSVPFrame()];
+							Fmatrix& Mprev =
+								Parent->LL_GetBoneInstance(u16(mid)).mRenderTransform_prev[Device.m_SecondViewport.IsSVPFrame()];
 							RCache.set_ca(&*array_prev, id + 0, Mprev._11, Mprev._21, Mprev._31, Mprev._41);
 							RCache.set_ca(&*array_prev, id + 1, Mprev._12, Mprev._22, Mprev._32, Mprev._42);
 							RCache.set_ca(&*array_prev, id + 2, Mprev._13, Mprev._23, Mprev._33, Mprev._43);
@@ -337,7 +196,6 @@ void CSkeletonX::_Render(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount)
 
 void CSkeletonX::_Render_soft(ref_geom& hGeom, u32 vCount, u32 iOffset, u32 pCount, CBoneInstance* bones)
 {
-	PROF_EVENT("CSkeletonX::_Render_soft");
 	u32 vOffset = cache_vOffset;
 
 	_VertexStream& _VS = RCache.Vertex;
@@ -586,87 +444,6 @@ void CSkeletonX::_Load(const char* N, IReader* data, u32& dwVertCount)
 		crc = crc32(&*bids.begin(), bids.size() * sizeof(u16));
 		BonesUsed.create(crc, bids.size(), &*bids.begin());
 	}
-}
-
-void CSkeletonX::BindScopeSurfaceFrames(CBoneInstance* render_bones)
-{
-#if RENDER == R_R4
-    if (!RCache.get_c("scope_glass_surface_control")) return;
-    // Always reset on the actual draw. No ADS packet or previous gun can supply
-    // a stale hip-fire frame, and unsupported assets retain native normals.
-    RCache.set_c("scope_glass_surface_control", 0.f, 0.f, 0.f, 0.f);
-    if (!Parent || !render_bones || !IsPhysicalScopeGlass()) return;
-    if (!scope_surface_cached)
-    {
-        scope_surface_cached = true;
-        std::vector<scope_surface_vertex> vertices;
-        auto add = [&](const Fvector& p,const Fvector& n,const Fvector& t,unsigned bone) {
-            vertices.push_back({{p.x,p.y,p.z},{n.x,n.y,n.z},{t.x,t.y,t.z},bone});
-        };
-        if (*Vertices1W)
-            for (u32 i=0;i<Vertices1W.size();++i) { const auto& v=Vertices1W[i]; add(v.P,v.N,v.T,v.matrix); }
-        else if (*Vertices2W)
-            for (u32 i=0;i<Vertices2W.size();++i) { const auto& v=Vertices2W[i]; if(v.matrix0!=v.matrix1)return; add(v.P,v.N,v.T,v.matrix0); }
-        else if (*Vertices3W)
-            for (u32 i=0;i<Vertices3W.size();++i) { const auto& v=Vertices3W[i]; if(v.m[0]!=v.m[1]||v.m[0]!=v.m[2])return; add(v.P,v.N,v.T,v.m[0]); }
-        else if (*Vertices4W)
-            for (u32 i=0;i<Vertices4W.size();++i) { const auto& v=Vertices4W[i]; if(v.m[0]!=v.m[1]||v.m[0]!=v.m[2]||v.m[0]!=v.m[3])return; add(v.P,v.N,v.T,v.m[0]); }
-        std::vector<unsigned> indices;
-        if (*m_Indices) for(u32 i=0;i<m_Indices.size();++i)indices.push_back(m_Indices[i]);
-        scope_surface_frames = scope_surface_fit(vertices,indices);
-        extern int ps_r__svp_cop_diag;
-        if(ps_r__svp_cop_diag)
-            Msg("[Physical glass surface] frames=%u vertices=%u triangles=%u singleBone=%u",
-                unsigned(scope_surface_frames.size()),unsigned(vertices.size()),unsigned(indices.size()/3),
-                scope_surface_frames.empty()?unsigned(-1):scope_surface_frames[0].bone);
-    }
-    static LPCSTR centers[4]={"scope_glass_surface_center0","scope_glass_surface_center1","scope_glass_surface_center2","scope_glass_surface_center3"};
-    static LPCSTR axes[4]={"scope_glass_surface_axis0","scope_glass_surface_axis1","scope_glass_surface_axis2","scope_glass_surface_axis3"};
-    static LPCSTR rights[4]={"scope_glass_surface_right0","scope_glass_surface_right1","scope_glass_surface_right2","scope_glass_surface_right3"};
-    static LPCSTR ups[4]={"scope_glass_surface_up0","scope_glass_surface_up1","scope_glass_surface_up2","scope_glass_surface_up3"};
-    unsigned count=0;
-    for(const auto& frame:scope_surface_frames)
-    {
-        if(frame.bone>=Parent->LL_BoneCount())return;
-        Fmatrix world; world.mul_43(RCache.xforms.m_w,render_bones[frame.bone].mRenderTransform);
-        auto direction=[&](const svp_v3& value){Fvector p,r;p.set(value.x,value.y,value.z);world.transform_dir(r,p);return r;};
-        Fvector c,local;local.set(frame.center.x,frame.center.y,frame.center.z);world.transform_tiny(c,local);
-        Fvector n=direction(frame.axis),t=direction(frame.right),b=direction(frame.up);
-        const float ns=n.magnitude(),ts=t.magnitude(),bs=b.magnitude();
-        // Existing HUD skinning assumes rigid/uniform transforms. Do not
-        // invent inverse-transpose/radius behavior for deformed model scales.
-        if(ns<EPS||ts<EPS||bs<EPS||_abs(ts/bs-1.f)>.01f||_abs(ns/ts-1.f)>.01f)return;
-        n.div(ns);t.div(ts);b.div(bs);
-        RCache.set_c(centers[count],c.x,c.y,c.z,frame.radius*ts);
-        RCache.set_c(axes[count],n.x,n.y,n.z,frame.halfDepth*ns);
-        RCache.set_c(rights[count],t.x,t.y,t.z,0.f);
-        RCache.set_c(ups[count],b.x,b.y,b.z,0.f);
-        ++count;
-    }
-    RCache.set_c("scope_glass_surface_control",float(count),0.f,0.f,0.f);
-#endif
-}
-
-u64 CSkeletonX::ScopeGlassBoneMask()
-{
-    if (RM_SINGLE == RenderMode) return u64(1) << RMS_boneid;
-    u64 mask = 0;
-    for (u32 i = 0; i < BonesUsed.size(); ++i) mask |= u64(1) << BonesUsed[i];
-    return mask;
-}
-
-bool CSkeletonX::IsPhysicalScopeGlass()
-{
-#if RENDER == R_R4
-    auto* visual = smart_cast<dxRender_Visual*>(this);
-    if (visual && visual->shader._get())
-        for (const auto& element : visual->shader->E)
-            if (element._get())
-                for (const auto& pass : element->passes)
-                    if (pass->constants._get() && pass->constants->get("scope_reference_physical_glass"))
-                        return true;
-#endif
-    return false;
 }
 
 BOOL CSkeletonX::has_visible_bones()

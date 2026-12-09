@@ -12,18 +12,14 @@ using namespace ACTOR_DEFS;
 
 namespace
 {
-// The character controller's top speed is the control acceleration over this
-// (CPHMovementControl::Calculate).
-constexpr float kAccelPerSpeed = 10.f;
 constexpr float kEpsilon = 1.0e-5f;
-// Seconds. The shortest time to target, and the longest frame that is integrated.
+// Seconds. The shortest time to target.
 constexpr float kMinResponseTime = 0.01f;
-constexpr float kMaxResponseStep = 0.05f;
 
-// Share of the remaining distance covered this frame.
+// Share of the remaining distance covered this frame; exact for any frame time.
 float Response(float seconds, float dt)
 {
-	return 1.f - std::exp(-std::min(dt, kMaxResponseStep) / std::max(seconds, kMinResponseTime));
+	return 1.f - std::exp(-dt / std::max(seconds, kMinResponseTime));
 }
 
 float XZMagnitude(const Fvector& value)

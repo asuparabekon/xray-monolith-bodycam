@@ -7,12 +7,11 @@ using dx10StateUtils::operator==;
 
 // fps audit tally, one shared counter across every shader-stage sampler apply, read by the overlay
 extern int ps_r__svp_stats;
-extern u32 svp_stats_sampler_set;
 
-dx10SamplerStateCache SSManager;
+dx10SamplerStateCache SSManagerImm;
 
 dx10SamplerStateCache::dx10SamplerStateCache():
-	m_uiMaxAnisotropy(1), m_uiMipLODBias(0.0f)
+	m_uiMaxAnisotropy(1), m_uiMipLODBias(0.0f), m_fSceneMipBias(0.0f), m_bSceneMipBias(false)
 {
 	static const int iMaxRSStates = 10;
 	m_StateArray.reserve(iMaxRSStates);
@@ -43,6 +42,7 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::GetState(D3D_SAMPLER_DESC&
 		StateRecord rec;
 		rec.m_crc = crc;
 		CreateState(desc, &rec.m_pState);
+		CreateSceneState(rec);
 		hResult = m_StateArray.size();
 		m_StateArray.push_back(rec);
 	}
@@ -53,6 +53,14 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::GetState(D3D_SAMPLER_DESC&
 void dx10SamplerStateCache::CreateState(StateDecs desc, IDeviceState** ppIState)
 {
 	CHK_DX(HW.pDevice->CreateSamplerState( &desc, ppIState));
+}
+
+void dx10SamplerStateCache::CreateSceneState(StateRecord& rec)
+{
+	StateDecs desc;
+	rec.m_pState->GetDesc(&desc);
+	desc.MipLODBias += m_fSceneMipBias;
+	CreateState(desc, &rec.m_pSceneState);
 }
 
 dx10SamplerStateCache::SHandle dx10SamplerStateCache::FindState(const StateDecs& desc, u32 StateCRC)
@@ -83,11 +91,28 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::FindState(const StateDecs&
 	return res != 0xffffffff ? i : (u32)hInvalidHandle;
 }
 
+void dx10SamplerStateCache::ShareStatesFrom(const dx10SamplerStateCache& from)
+{
+	m_StateArray = from.m_StateArray;
+	m_uiMaxAnisotropy = from.m_uiMaxAnisotropy;
+	m_uiMipLODBias = from.m_uiMipLODBias;
+	m_fSceneMipBias = from.m_fSceneMipBias;
+	m_bSceneMipBias = from.m_bSceneMipBias;
+	m_bSharedStates = true;
+	ResetDeviceState();
+}
+
 void dx10SamplerStateCache::ClearStateArray()
 {
+	if (m_bSharedStates)
+	{
+		m_StateArray.clear_not_free();
+		return;
+	}
 	for (u32 i = 0; i < m_StateArray.size(); ++i)
 	{
 		_RELEASE(m_StateArray[i].m_pState);
+		_RELEASE(m_StateArray[i].m_pSceneState);
 	}
 
 	m_StateArray.clear_not_free();
@@ -109,7 +134,7 @@ void dx10SamplerStateCache::PrepareSamplerStates(
 		if (samplers[i] != hInvalidHandle)
 		{
 			VERIFY(samplers[i]<m_StateArray.size());
-			pSS[i] = m_StateArray[samplers[i]].m_pState;
+			pSS[i] = m_bSceneMipBias ? m_StateArray[samplers[i]].m_pSceneState : m_StateArray[samplers[i]].m_pState;
 		}
 	}
 
@@ -123,8 +148,8 @@ void dx10SamplerStateCache::VSApplySamplers(HArray& samplers)
 	u32 uiMin;
 	u32 uiMax;
 	PrepareSamplerStates(samplers, pSS, m_aVSSamplers, uiMin, uiMax);
-	if (ps_r__svp_stats) ++svp_stats_sampler_set;
-	HW.pContext->VSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
+	if (ps_r__svp_stats) ++svp_counters.sampler_set;
+	RContext()->VSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
 }
 
 void dx10SamplerStateCache::PSApplySamplers(HArray& samplers)
@@ -133,8 +158,8 @@ void dx10SamplerStateCache::PSApplySamplers(HArray& samplers)
 	u32 uiMin;
 	u32 uiMax;
 	PrepareSamplerStates(samplers, pSS, m_aPSSamplers, uiMin, uiMax);
-	if (ps_r__svp_stats) ++svp_stats_sampler_set;
-	HW.pContext->PSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
+	if (ps_r__svp_stats) ++svp_counters.sampler_set;
+	RContext()->PSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
 }
 
 void dx10SamplerStateCache::GSApplySamplers(HArray& samplers)
@@ -143,8 +168,8 @@ void dx10SamplerStateCache::GSApplySamplers(HArray& samplers)
 	u32 uiMin;
 	u32 uiMax;
 	PrepareSamplerStates(samplers, pSS, m_aGSSamplers, uiMin, uiMax);
-	if (ps_r__svp_stats) ++svp_stats_sampler_set;
-	HW.pContext->GSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
+	if (ps_r__svp_stats) ++svp_counters.sampler_set;
+	RContext()->GSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
 }
 
 #ifdef USE_DX11
@@ -154,8 +179,8 @@ void dx10SamplerStateCache::HSApplySamplers(HArray& samplers)
 	u32 uiMin;
 	u32 uiMax;
 	PrepareSamplerStates(samplers, pSS, m_aHSSamplers, uiMin, uiMax);
-	if (ps_r__svp_stats) ++svp_stats_sampler_set;
-	HW.pContext->HSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
+	if (ps_r__svp_stats) ++svp_counters.sampler_set;
+	RContext()->HSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
 }
 
 void dx10SamplerStateCache::DSApplySamplers(HArray& samplers)
@@ -164,8 +189,8 @@ void dx10SamplerStateCache::DSApplySamplers(HArray& samplers)
 	u32 uiMin;
 	u32 uiMax;
 	PrepareSamplerStates(samplers, pSS, m_aDSSamplers, uiMin, uiMax);
-	if (ps_r__svp_stats) ++svp_stats_sampler_set;
-	HW.pContext->DSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
+	if (ps_r__svp_stats) ++svp_counters.sampler_set;
+	RContext()->DSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
 }
 
 void dx10SamplerStateCache::CSApplySamplers(HArray& samplers)
@@ -174,8 +199,8 @@ void dx10SamplerStateCache::CSApplySamplers(HArray& samplers)
 	u32 uiMin;
 	u32 uiMax;
 	PrepareSamplerStates(samplers, pSS, m_aCSSamplers, uiMin, uiMax);
-	if (ps_r__svp_stats) ++svp_stats_sampler_set;
-	HW.pContext->CSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
+	if (ps_r__svp_stats) ++svp_counters.sampler_set;
+	RContext()->CSSetSamplers(uiMin, uiMax - uiMin + 1, &pSS[uiMin]);
 }
 #endif
 
@@ -209,6 +234,8 @@ void dx10SamplerStateCache::SetMaxAnisotropy(u32 uiMaxAniso)
 		//	This can cause fragmentation if called too often
 		rec.m_pState->Release();
 		CreateState(desc, &rec.m_pState);
+		_RELEASE(rec.m_pSceneState);
+		CreateSceneState(rec);
 	}
 }
 
@@ -232,6 +259,20 @@ void dx10SamplerStateCache::SetMipLODBias(float uiMipLODBias)
         // This can cause fragmentation if called too often
         rec.m_pState->Release();
         CreateState(desc, &rec.m_pState);
+        _RELEASE(rec.m_pSceneState);
+        CreateSceneState(rec);
+    }
+}
+
+void dx10SamplerStateCache::SetSceneMipBias(float bias)
+{
+    if (m_fSceneMipBias == bias)
+        return;
+    m_fSceneMipBias = bias;
+    for (StateRecord& rec : m_StateArray)
+    {
+        _RELEASE(rec.m_pSceneState);
+        CreateSceneState(rec);
     }
 }
 

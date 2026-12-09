@@ -152,7 +152,8 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 	xr_string res_name = _name;
 
 	const int m_skinning = Engine.External.GetSkinningMode();
-	if (m_skinning > 0)
+	// SKIN_0 has a different vertex layout from SKIN_NONE (-1).
+	if (m_skinning >= 0)
 	{
 		res_name += "_" + xr_string::ToString(m_skinning);
 	}
@@ -208,7 +209,7 @@ SVS* CResourceManager::_CreateVS(LPCSTR _name)
 
 		Msg("compiling shader %s", name);
 		HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
-		                                             D3DXSHADER_DEBUG | D3DXSHADER_PACKMATRIX_ROWMAJOR, (void*&)_vs);
+		                                             D3DXSHADER_DEBUG | D3DXSHADER_PACKMATRIX_ROWMAJOR, Engine.External.GetSkinningMode(), (void*&)_vs);
 
 		if (FAILED(_hr))
 		{
@@ -304,7 +305,7 @@ SPS* CResourceManager::_CreatePS(LPCSTR name)
 
 		Msg("compiling shader %s", name);
 		HRESULT const _hr = ::Render->shader_compile(name, (DWORD const*)data, size, c_entry, c_target,
-		                                             D3DXSHADER_DEBUG | D3DXSHADER_PACKMATRIX_ROWMAJOR, (void*&)_ps);
+		                                             D3DXSHADER_DEBUG | D3DXSHADER_PACKMATRIX_ROWMAJOR, Engine.External.GetSkinningMode(), (void*&)_ps);
 
 		if (FAILED(_hr))
 		{

@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "bodycam_camera.h"
+#include "bodycam_diagnostics.h"
+#include "bodycam_npc_handling.h"
 #include "bodycam_settings.h"
+#include "../xrPhysics/bodycam_movement_probe.h"
 #include "../xrEngine/xr_ioconsole.h"
 #include "../xrEngine/xr_ioc_cmd.h"
 
@@ -69,8 +72,8 @@ public:
 	}
 };
 
-// r__reticle_inspect: the GAMMA patch's Reticle Editor draws the HUD this many times closer so the reticle can be
-// seen while it is adjusted. Never saved, so a restart is never zoomed.
+// r__reticle_inspect: magnify scene and HUD projection together for the Reticle Editor,
+// without changing the optic's magnification. Never saved, so a restart is never zoomed.
 float g_reticle_inspect_zoom = 1.f;
 
 class CCC_ReticleInspect : public CCC_Float
@@ -79,6 +82,38 @@ public:
 	explicit CCC_ReticleInspect(LPCSTR N) : CCC_Float(N, &g_reticle_inspect_zoom, 1.f, 8.f) {}
 	void Save(IWriter*) override {}
 	void Info(TInfo& I) override { xr_sprintf(I, "Reticle Editor inspect zoom, 1 = off (not saved)"); }
+};
+
+// bodycam_hud_precision_probe: the F8 [F8-HUD] probe, never saved.
+class CCC_HudPrecisionProbe : public CCC_Integer
+{
+public:
+	explicit CCC_HudPrecisionProbe(LPCSTR N) : CCC_Integer(N, &g_hud_precision_probe, 0, 1) {}
+	void Save(IWriter*) override {}
+};
+
+// bodycam_hud_relative: the F8 camera-relative HUD; 0 is the world-space A/B fallback, never saved.
+class CCC_HudRelative : public CCC_Integer
+{
+public:
+	explicit CCC_HudRelative(LPCSTR N) : CCC_Integer(N, &g_hud_relative, 0, 1) {}
+	void Save(IWriter*) override {}
+};
+
+// bodycam_movement_probe: the F7 [F7-PHYS] probe of the actor's physics steps, never saved.
+class CCC_MovementProbe : public CCC_Integer
+{
+public:
+	explicit CCC_MovementProbe(LPCSTR N) : CCC_Integer(N, &BodycamMovementProbe::g_enabled, 0, 1) {}
+	void Save(IWriter*) override {}
+};
+
+// bodycam_npc_probe: the F9 [F9-NPC] probe of NPC shots, hits and targets, never saved.
+class CCC_NpcProbe : public CCC_Integer
+{
+public:
+	explicit CCC_NpcProbe(LPCSTR N) : CCC_Integer(N, &g_npc_probe, 0, 1) {}
+	void Save(IWriter*) override {}
 };
 
 float ReticleInspectZoom()
@@ -92,6 +127,10 @@ void RegisterConsoleCommands()
 	CMD1(CCC_ReticleInspect, "r__reticle_inspect");
 	CMD1(CCC_BodycamDump, "bodycam_dump");
 	CMD1(CCC_BodycamMotionMode, "bodycam_motion_mode");
+	CMD1(CCC_MovementProbe, "bodycam_movement_probe");
+	CMD1(CCC_HudPrecisionProbe, "bodycam_hud_precision_probe");
+	CMD1(CCC_HudRelative, "bodycam_hud_relative");
+	CMD1(CCC_NpcProbe, "bodycam_npc_probe");
 
 	u32 count = 0;
 	const FloatBinding* float_bindings = GetFloatBindings(count);

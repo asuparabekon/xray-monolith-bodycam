@@ -1,0 +1,368 @@
+-- Spatial Audio Overhaul settings, using the engine's console commands.
+local window_open = false
+local focus_requested = false
+local registered = false
+local hrtf_draft
+local hrtf_seen
+local message
+local selected_section = 1
+local nav_row_size = vector2():set(0, 32)
+local zero_size = vector2():set(0, 0)
+
+local sections = {
+    { name = "Spatial", settings = {
+        { group = "Playback", command = "snd_steam_audio_scope", label = "Sounds to process",
+          choices = {"Configured sources", "World sounds", "All sounds"},
+          help = "Choose which sounds use the spatial renderer. Music and other flat sounds can still use the low-latency bypass." },
+        { command = "snd_steam_audio_flat_stock", label = "Low-latency flat sounds",
+          help = "Keep music, stereo sounds and player sounds on the original direct playback path. Player sounds can still send to room reverb. Applies to newly started sounds." },
+        { group = "Propagation", command = "snd_steam_audio_pathing", label = "Sound around obstacles",
+          help = "Use baked paths to hear sound around walls and corners. Requires path data for the current map." },
+        { command = "snd_steam_audio_propagation", label = "Speed-of-sound delay",
+          help = "Delay distant sounds by their travel time. Movement changes this delay and produces Doppler shift." },
+        { command = "snd_steam_audio_doppler", label = "Doppler without travel delay",
+          help = "Apply the stock Doppler effect when speed-of-sound delay is disabled." },
+        { command = "snd_steam_audio_outdoor", label = "Outdoor ground and wind effects",
+          help = "Account for ground interference and wind when sound travels outdoors." },
+        { command = "snd_steam_audio_near_field", label = "Close-range ear shadowing",
+          help = "Increase the difference between ears for sounds within a metre." },
+        { command = "snd_steam_audio_bodies", label = "Bodies block sound",
+          help = "Include nearby NPC and creature bodies as soft sound blockers." },
+        { group = "Levels", command = "snd_steam_audio_direct_gain", label = "Direct sound gain", kind = "float",
+          format = "%.2fx", help = "Level of the direct sound after occlusion and transmission." },
+        { command = "snd_steam_audio_pathing_gain", label = "Routed sound gain", kind = "float",
+          format = "%.2fx", help = "Level of sound arriving along baked paths around obstacles." },
+    } },
+    { name = "Reverb", settings = {
+        { group = "Room Response", command = "snd_steam_audio_reflections", label = "Reflections",
+          help = "Simulate sound reflected from the surroundings." },
+        { command = "snd_steam_audio_baked_reverb", label = "Baked room reverb",
+          help = "Use baked room responses where available, with traced reverb as the fallback." },
+        { group = "Levels", command = "snd_steam_audio_reflections_gain", label = "Reflection gain", kind = "float",
+          format = "%.2fx", help = "Level of reflected sound." },
+        { command = "snd_steam_audio_body_send", label = "Player sounds into room", kind = "float",
+          format = "%.2fx", help = "How much of the player's own sounds is sent to room reverb." },
+        { group = "Timing", command = "snd_steam_audio_duration", label = "Reflection duration", kind = "float",
+          format = "%.2f s", help = "Maximum length of the simulated reflection response." },
+        { command = "snd_steam_audio_transition", label = "Room tail transition", kind = "float",
+          format = "%.2f s", help = "Time before room reflections blend into the reverb tail. Limited by the simulated response length." },
+    } },
+    { name = "Gunfire", settings = {
+        { group = "Recorded Tails", command = "snd_indoor_tails", label = "Indoor gunshot tails",
+          help = "Use indoor tail recordings according to how enclosed the listener is." },
+        { command = "snd_npc_tails", label = "NPC gunshot tails",
+          help = "Play weapon tail recordings at the NPC firing the shot." },
+        { command = "snd_steam_audio_keep_tails", label = "Keep recorded tail layers",
+          help = "Keep the sound pack's room and echo layers. Disable to let simulated reflections supply the tail." },
+        { group = "Indoor Gunfire", command = "snd_indoor_shot_boost", label = "Indoor shot boost", kind = "float",
+          format = "%.1f dB", help = "Increase indoor gunfire level, including its associated indoor tail." },
+        { command = "snd_steam_audio_gunfire_gain", label = "Gunfire reverb send", kind = "float",
+          format = "%.2fx", help = "Gunfire and explosion level sent into reflections and room reverb." },
+        { command = "snd_steam_audio_indoor_room", label = "Indoor gunfire room send", kind = "float",
+          format = "%.2fx", help = "Additional player gunfire room send when recorded tails are enabled. Scales with enclosure and the player room send." },
+        { group = "Outdoor Echoes", command = "snd_steam_audio_echoes", label = "Distant outdoor echoes",
+          choices = {"Off", "Without recorded tails", "Always"},
+          help = "Delayed gunfire and explosion echoes from distant buildings, cliffs and tree lines." },
+    } },
+    { name = "Quality", settings = {
+        { group = "Simulation", command = "snd_steam_audio_full_voices", label = "Sources with own reflections", kind = "int",
+          help = "Maximum number of world sounds with individually simulated reflections. Higher values use more CPU time." },
+        { command = "snd_steam_audio_rays", label = "Reflection rays", kind = "int",
+          help = "Rays traced per reflection update. Higher values reduce sampling noise and cost more CPU time." },
+        { command = "snd_steam_audio_bounces", label = "Reflection bounces", kind = "int",
+          help = "Maximum reflection bounces. Low values can shorten the response in enclosed rooms." },
+        { command = "snd_steam_audio_occlusion_samples", label = "Occlusion samples", kind = "int",
+          help = "Samples used to estimate how much of a sound source is blocked." },
+        { command = "snd_steam_audio_occlusion_radius", label = "Occlusion sampling radius", kind = "float",
+          format = "%.2f m", help = "Radius around the source used for partial occlusion. Large values can dim a visible source; sound around corners uses pathing." },
+        { group = "Rendering", command = "snd_steam_audio_workers", label = "Audio workers", kind = "int",
+          help = "Number of threads rendering spatial voices." },
+        { command = "snd_steam_audio_queue", label = "Queued audio frames", kind = "int",
+          help = "Minimum buffered audio frames. More buffering adds latency but helps prevent underruns. The queue can grow automatically under load." },
+        { command = "snd_steam_audio_order", label = "Reflection direction detail",
+          choices = {"First order", "Second order"}, restart = true,
+          help = "Second order gives finer directional detail at a higher memory and CPU cost. Requires an audio restart." },
+    } },
+    { name = "Diagnostics", settings = {
+        { group = "Diagnostics", command = "snd_steam_audio_debug", label = "Acoustic debug overlay",
+          temporary = true, help = "Show sources and SDK route segments over the game view. Debug collection stops when this is off." },
+        { command = "snd_steam_audio_stats", label = "Log audio statistics",
+          help = "Write voice counts, timing and underruns to the engine log." },
+    } },
+}
+
+local function tooltip(setting)
+    if ImGui.BeginItemTooltip() then
+        ImGui.TextWrapped(setting.help)
+        ImGui.Separator()
+        ImGui.TextDisabled("Console: " .. setting.command)
+        local default = setting.choices and setting.choices[setting.default - setting.min + 1]
+            or (setting.kind and string.format("%g", setting.default)) or (setting.default == 1 and "On" or "Off")
+        ImGui.TextDisabled("Default: " .. default .. ". Right-click to reset.")
+        if setting.temporary then
+            ImGui.TextDisabled("Not saved between sessions.")
+        end
+        ImGui.EndTooltip()
+    end
+end
+
+local function write_setting(console, setting, value)
+    value = math.max(setting.min, math.min(setting.max, value))
+    if setting.kind ~= "float" then
+        value = math.floor(value + 0.5)
+    end
+    console:execute(setting.command .. " " .. string.format("%.6g", value))
+    if setting.restart then
+        message = "Restart audio to apply the direction detail setting."
+    end
+    if setting.command == "snd_steam_audio_debug" and value == 1 then
+        focus_requested = true
+    end
+end
+
+local function draw_setting(console, setting)
+    if setting.default == nil then
+        -- defaults and ranges come from the engine's console registration
+        local bounds = console:get_variable_bounds(setting.command)
+        setting.default, setting.min, setting.max = bounds.default, bounds.min, bounds.max
+    end
+    ImGui.TableNextRow(0, 0)
+    ImGui.TableSetColumnIndex(0)
+    ImGui.Text(setting.label)
+    tooltip(setting)
+    ImGui.TableSetColumnIndex(1)
+    ImGui.SetNextItemWidth(-1)
+    local current = setting.kind == "float" and console:get_float(setting.command) or console:get_integer(setting.command)
+    local changed, value, reset
+    local id = "##" .. setting.command
+    if setting.choices then
+        local first = setting.min
+        local opened = ImGui.BeginCombo(id, setting.choices[current - first + 1] or "Unknown", 0)
+        reset = ImGui.IsItemClicked(ImGuiMouseButton.Right)
+        tooltip(setting)
+        if opened then
+            for index, label in ipairs(setting.choices) do
+                local selected = current == index + first - 1
+                if ImGui.Selectable(label, selected, 0, zero_size) then
+                    changed, value = true, index + first - 1
+                end
+                if selected then
+                    ImGui.SetItemDefaultFocus()
+                end
+            end
+            ImGui.EndCombo()
+        end
+    elseif setting.kind then
+        changed, value = ImGui.SliderFloat(id, current, setting.min, setting.max,
+            setting.format or "%.0f", ImGuiSliderFlags.AlwaysClamp)
+    else
+        changed, value = ImGui.Checkbox(id, current ~= 0)
+        value = value and 1 or 0
+    end
+    if not setting.choices then
+        reset = ImGui.IsItemClicked(ImGuiMouseButton.Right)
+        tooltip(setting)
+    end
+    if changed or reset then
+        write_setting(console, setting, reset and setting.default or value)
+    end
+end
+
+local function draw_hrtf(console)
+    ImGui.Separator()
+    ImGui.Spacing()
+    ImGui.TextDisabled("HRTF")
+    ImGui.Spacing()
+    local current = console:get_string("snd_steam_audio_hrtf") or "default"
+    if hrtf_draft == nil or hrtf_draft == hrtf_seen then
+        hrtf_draft = current
+    end
+    hrtf_seen = current
+    ImGui.SetNextItemWidth(-1)
+    hrtf_draft = ImGui.InputTextWithHint("##hrtf", "default or path to a SOFA file", hrtf_draft, 256, 0)
+    if ImGui.Button("Apply HRTF", zero_size) then
+        if hrtf_draft == "" or hrtf_draft:find("[%c;]") then
+            message = "Enter a SOFA file path, or default."
+        else
+            console:execute("snd_steam_audio_hrtf " .. hrtf_draft)
+            message = "Restart audio to load the HRTF."
+        end
+    end
+    ImGui.SameLine()
+    if ImGui.Button("Use default HRTF", zero_size) then
+        hrtf_draft = "default"
+        console:execute("snd_steam_audio_hrtf default")
+        message = "Restart audio to load the default HRTF."
+    end
+    ImGui.TextWrapped("SOFA paths are relative to gamedata, or absolute. A file that cannot be loaded falls back to the default HRTF.")
+end
+
+local function draw_status(console)
+    local status = console:get_integer("snd_steam_audio_status")
+    if console:get_integer("snd_steam_audio") == 0 then
+        ImGui.TextDisabled("Spatial renderer off")
+    elseif status % 2 == 0 then
+        ImGui.TextDisabled("Waiting for the acoustic scene")
+    else
+        local regions = math.floor(status / 4)
+        ImGui.TextDisabled(regions > 0 and string.format("Acoustic scene ready | %d path regions loaded", regions)
+            or "Acoustic scene ready | no baked paths loaded")
+    end
+end
+
+-- Keep navigation and actions visible while the selected page scrolls.
+local function draw_section(console)
+    local section = sections[selected_section]
+    ImGui.Text(section.name)
+    ImGui.Spacing()
+    local table_open = false
+    for _, setting in ipairs(section.settings) do
+        if setting.group then
+            if table_open then
+                ImGui.EndTable()
+            end
+            if setting ~= section.settings[1] then
+                ImGui.Spacing()
+                ImGui.Separator()
+                ImGui.Spacing()
+            end
+            ImGui.TextDisabled(setting.group)
+            ImGui.Spacing()
+            table_open = ImGui.BeginTable("audio_" .. section.name .. "_" .. setting.group, 2, 0, zero_size, 0)
+            if table_open then
+                ImGui.TableSetupColumn("Setting", ImGuiTableColumnFlags.WidthStretch, 0.62, 0)
+                ImGui.TableSetupColumn("Value", ImGuiTableColumnFlags.WidthStretch, 0.38, 0)
+            end
+        end
+        if table_open then
+            draw_setting(console, setting)
+        end
+    end
+    if table_open then
+        ImGui.EndTable()
+    end
+    if section.name == "Quality" then
+        draw_hrtf(console)
+    end
+end
+
+local function draw_navigation()
+    ImGui.TextDisabled("FEATURES")
+    ImGui.Spacing()
+    for index, section in ipairs(sections) do
+        if section.name == "Diagnostics" then
+            ImGui.Spacing()
+            ImGui.Separator()
+            ImGui.Spacing()
+        end
+        if ImGui.Selectable(section.name .. "##audio_nav_" .. index,
+            selected_section == index, 0, nav_row_size) then
+            selected_section = index
+        end
+    end
+end
+
+local function draw_layout(console)
+    local available = ImGui.GetContentRegionAvail()
+    if available.x < 700 then
+        ImGui.SetNextItemWidth(-1)
+        if ImGui.BeginCombo("##audio_section", sections[selected_section].name, 0) then
+            for index, section in ipairs(sections) do
+                if ImGui.Selectable(section.name .. "##audio_compact_" .. index,
+                    selected_section == index, 0, zero_size) then
+                    selected_section = index
+                end
+            end
+            ImGui.EndCombo()
+        end
+        ImGui.Spacing()
+    else
+        if ImGui.BeginChild("audio_navigation", vector2():set(220, 0), true) then
+            draw_navigation()
+        end
+        ImGui.EndChild()
+        ImGui.SameLine(0, 12)
+    end
+    if ImGui.BeginChild("audio_options", zero_size, false) then
+        draw_section(console)
+    end
+    ImGui.EndChild()
+end
+
+local function draw_window()
+    local console = get_console()
+    local width, height = (console:get_string("vid_mode") or ""):match("(%d+)x(%d+)")
+    width, height = tonumber(width) or 1280, tonumber(height) or 720
+    local max_width, max_height = math.max(240, width - 32), math.max(200, height - 80)
+    local size_width, size_height = math.min(1020, max_width), math.min(720, max_height)
+    ImGui.SetNextWindowSizeConstraints(vector2():set(math.min(480, max_width), math.min(300, max_height)),
+        vector2():set(max_width, max_height))
+    ImGui.SetNextWindowPos(vector2():set((width - size_width) / 2, (height - size_height) / 2), ImGuiCond.FirstUseEver)
+    ImGui.SetNextWindowSize(vector2():set(size_width, size_height), ImGuiCond.FirstUseEver)
+    if focus_requested then
+        ImGui.SetNextWindowFocus()
+        focus_requested = false
+    end
+    local expanded, visible = ImGui.Begin("Spatial Audio Overhaul", window_open, 0)
+    window_open = visible
+    local position, size = ImGui.GetWindowPos(), ImGui.GetWindowSize()
+    local x = math.max(16, math.min(position.x, width - size.x - 16))
+    local y = math.max(32, math.min(position.y, height - size.y - 16))
+    if x ~= position.x or y ~= position.y then
+        ImGui.SetWindowPos(vector2():set(x, y), 0)
+    end
+    if expanded then
+        local changed, enabled = ImGui.Checkbox("Enable Spatial Audio Overhaul", console:get_integer("snd_steam_audio") ~= 0)
+        if changed then
+            console:execute("snd_steam_audio " .. (enabled and "1" or "0"))
+        end
+        draw_status(console)
+        ImGui.Separator()
+        ImGui.Spacing()
+        local footer_height = ImGui.GetFrameHeightWithSpacing() * (message and 4 or 3)
+        if ImGui.BeginChild("audio_settings", vector2():set(0, -footer_height), false) then
+            draw_layout(console)
+        end
+        ImGui.EndChild()
+        ImGui.Spacing()
+        ImGui.Separator()
+        if ImGui.Button("Save settings", zero_size) then
+            console:execute("cfg_save")
+            message = "Settings saved."
+        end
+        ImGui.SameLine()
+        if ImGui.Button("Restart audio", zero_size) then
+            console:execute("snd_steam_audio_restart")
+            message = "Audio will restart on the next sound update."
+        end
+        if message then
+            ImGui.TextWrapped(message)
+        end
+        ImGui.TextWrapped("Changes apply during play. HRTF and direction detail require an audio restart.")
+    end
+    ImGui.End()
+end
+
+function show()
+    window_open = true
+    focus_requested = true
+end
+
+function on_game_start()
+    if registered or not (ImGui and ImGui.Groups and ImGui.Groups.Main and ImGui.Groups.Mods) then
+        return
+    end
+    registered = true
+    ImGui.Groups.Main.Widget(function()
+        if window_open then
+            draw_window()
+        end
+    end)
+    ImGui.Groups.Mods.Widget(function()
+        local clicked, visible = ImGui.MenuItem("Spatial Audio Overhaul", nil, window_open, true)
+        window_open = visible
+        if clicked and visible then
+            focus_requested = true
+        end
+    end)
+end

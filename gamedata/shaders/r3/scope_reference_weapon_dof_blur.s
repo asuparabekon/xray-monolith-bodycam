@@ -1,0 +1,10 @@
+function normal(shader, t_base, t_second, t_detail)
+    shader:begin("scope_reference_world", "pp_blur")
+        :zb(false, false)
+        :blend(false, blend.one, blend.zero)
+    shader:dx10texture("s_image", t_base)
+    shader:dx10texture("s_position", "$user$position")
+    shader:dx10texture("s_lut_atlas", "shaders\\lut_atlas")
+    shader:dx10sampler("smp_nofilter")
+    shader:dx10sampler("smp_rtlinear")
+end

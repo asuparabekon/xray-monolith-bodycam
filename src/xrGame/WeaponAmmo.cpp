@@ -73,7 +73,10 @@ void CCartridge::Load(LPCSTR section, u8 LocalAmmoType, float ap_mod)
 
 	m_flags.set(cfExplosive, pSettings->r_bool(section, "explosive"));
 
-	bullet_material_idx = GMLib.GetMaterialIdx(WEAPON_MATERIAL_NAME);
+	bullet_material_idx = GMLib.GetMaterialIdx(READ_IF_EXISTS(pSettings, r_string, section, "bullet_material", WEAPON_MATERIAL_NAME));
+
+	bullet_material_idx = GMLib.GetMaterialIdx(READ_IF_EXISTS(pSettings, r_string, section, "bullet_material", WEAPON_MATERIAL_NAME));
+
 	VERIFY(u16(-1)!=bullet_material_idx);
 	VERIFY(param_s.fWallmarkSize>0);
 
@@ -219,7 +222,7 @@ void CWeaponAmmo::renderable_Render(IDSGraphManager* DM)
 
 void CWeaponAmmo::UpdateCL()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 	VERIFY2(_valid(renderable.xform), *cName());
 	inherited::UpdateCL();
 	VERIFY2(_valid(renderable.xform), *cName());

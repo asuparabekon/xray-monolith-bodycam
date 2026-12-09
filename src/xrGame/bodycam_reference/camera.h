@@ -10,8 +10,13 @@ Rotation InterpolateControlRotation(Rotation current, Rotation target, double de
 struct CameraInput
 {
 	Rotation control;
-	double worldDelta = 0, lookX = 0, lookY = 0, moveX = 0, speedCm = 0;
-	bool aiming = false, leaningPressed = false;
+	double worldDelta = 0;
+	double lookX = 0;
+	double lookY = 0;
+	double moveX = 0;
+	double speedCm = 0;
+	bool aiming = false;
+	bool leaningPressed = false;
 	int rotationMode = 2;
 };
 // The displayed camera's lag and the control smoothing. Classic follow tunes
@@ -19,16 +24,28 @@ struct CameraInput
 struct CameraMotionTuning
 {
 	// The camera lag speed rises from cameraLagSlowSpeed to cameraLagFastSpeed with the summed absolute rates.
-	double cameraLagSlowSpeed = 2, cameraLagFastSpeed = 16, cameraLagRate = 5;
+	double cameraLagSlowSpeed = 2;
+	double cameraLagFastSpeed = 16;
+	double cameraLagRate = 5;
 	double controlSmoothSpeed = 25;
 };
 struct CameraState
 {
 	Rotation smoothControl, armsEndpoint, cameraEndpoint;
-	double yaw = 0, pitch = 0, displayRoll = 0;
-	double finalYaw = 0, finalPitch = 0, finalRoll = 0;
-	double currentLeanRoll = 0, roll = 0, leanTarget = 0, leanAlpha = 0;
-	double yawRate = 0, pitchRate = 0, armsLagSpeed = 20, lagSpeed = 1;
+	double yaw = 0;
+	double pitch = 0;
+	double displayRoll = 0;
+	double finalYaw = 0;
+	double finalPitch = 0;
+	double finalRoll = 0;
+	double currentLeanRoll = 0;
+	double roll = 0;
+	double leanTarget = 0;
+	double leanAlpha = 0;
+	double yawRate = 0;
+	double pitchRate = 0;
+	double armsLagSpeed = 20;
+	double lagSpeed = 1;
 };
 class CameraMotion
 {

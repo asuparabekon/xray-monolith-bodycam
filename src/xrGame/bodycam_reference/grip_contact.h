@@ -4,6 +4,7 @@
 #include "viewmodel_helpers.h"
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 namespace BodycamReference
 {
 // Arm IK onto the gun with body and gun motion applied separately: the authored root moves with
@@ -14,20 +15,33 @@ inline double SolveReferenceContact(std::vector<Matrix>& components, SkeletonPos
 	const Vector& elbowCm = Vector{})
 {
 	const auto fade = [influence](const Matrix& m)
-	{ return influence >= 1 ? m : Compose(BlendAnimationLocal(LocalPose{}, Decompose(m), std::max(influence, 0.))); };
-	const auto body = Multiply(fade(bodyMotion), engineRoot), gun = Multiply(fade(weaponMotion), engineRoot);
+	{
+		return influence >= 1 ? m : Compose(BlendAnimationLocal(LocalPose{}, Decompose(m), std::max(influence, 0.)));
+	};
+	const auto body = Multiply(fade(bodyMotion), engineRoot);
+	const auto gun = Multiply(fade(weaponMotion), engineRoot);
 	// Carry the authored hierarchy into the body frame.
 	for (unsigned i = 0; i < authored.Size(); ++i)
 		seed.SetLocal(i, authored.Parent(i) < 0 ? Decompose(Multiply(body, Compose(authored.Local(i)))) : authored.Local(i));
 	const auto target = Multiply(gun, authored.Component(chain.hand));
-	const auto difference = [](const Vector& a, const Vector& b) { return Vector{ a[0] - b[0], a[1] - b[1], a[2] - b[2] }; };
-	const auto length = [](const Vector& a) { return std::hypot(a[0], a[1], a[2]); };
+	const auto difference = [](const Vector& a, const Vector& b)
+	{
+		return Vector{ a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+	};
+	const auto length = [](const Vector& a)
+	{
+		return std::hypot(a[0], a[1], a[2]);
+	};
 	const auto shoulder = Translation(seed.Component(chain.upper)), elbow = Translation(seed.Component(chain.lower)),
 			   hand = Translation(seed.Component(chain.hand));
-	const double upper = length(difference(elbow, shoulder)), lower = length(difference(hand, elbow));
+	const double upper = length(difference(elbow, shoulder));
+	const double lower = length(difference(hand, elbow));
 	auto direction = difference(Translation(target), shoulder);
 	const double distance = length(direction);
-	const double minimum = std::abs(upper - lower) + 1e-7, maximum = upper + lower - 1e-7;
+	const double minimum = std::abs(upper - lower) + 1e-7;
+	const double maximum = upper + lower - 1e-7;
+	if (!std::isfinite(distance) || !std::isfinite(minimum) || !std::isfinite(maximum) || minimum > maximum)
+		throw std::invalid_argument("Degenerate arm contact geometry");
 	const double accommodation = distance - std::clamp(distance, minimum, maximum);
 	// Move the shoulder only when the target is out of reach; the segments keep their lengths.
 	if (std::abs(accommodation) > 0)

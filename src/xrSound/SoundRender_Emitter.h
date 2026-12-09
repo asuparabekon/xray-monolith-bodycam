@@ -6,6 +6,11 @@
 #include "SoundRender_Core.h"
 #include "soundrender_environment.h"
 
+// An emitter has two halves. The game half (the fields below without r.)
+// is everything the game and scripts can see: the API, the clock-driven lifetime, the deferred-stop fade and the AI
+// events; the game thread updates it (update). The render half (r) is audibility, targets, decode and volume
+// smoothing; the audio thread updates it (render) from a copy the game publishes each frame (publish). Render code
+// never reads the game half or owner_data.
 class CSoundRender_Emitter : public CSound_emitter
 {
 	float starting_delay;
@@ -37,35 +42,76 @@ public:
 	u32							dbg_ID;
 #endif
 
-	CSoundRender_Target* target;
-	IC CSoundRender_Source* source() { return (CSoundRender_Source*)owner_data->handle; };
 	ref_sound_data_ptr owner_data;
+	CSoundRender_Source* game_source() { return (CSoundRender_Source*)owner_data->handle; }
 
-	u32 get_bytes_total() const;
 	float get_length_sec() const;
 
+	// Game half. m_current_state is the lifetime: stopped, starting (delayed) or playing (looped); the game never
+	// simulates, that is the render half's word for playing without a target.
 	float priority_scale;
-	float smooth_volume;
-	float occluder_volume; // USER
 	float fade_volume;
-	Fvector occluder [3];
-
 	State m_current_state;
-	u32 m_stream_cursor;
-	u32 m_cur_handle_cursor;
 	CSound_params p_source;
-
 	int iPaused;
 	BOOL bMoved;
 	BOOL b2D;
 	bool bIntro;
 	BOOL bStopping;
-	BOOL bRewind;
 	float fTimeStarted; // time of "Start"
 	float fTimeToStop; // time to "Stop"
 	float fTimeToPropagade;
+	u32 start_seq; // bumped when the game starts it, so the render half starts it the same frame
+	u32 rewind_seq; // bumped by rewind
+	u32 freq_seq; // bumped when the game moves fTimeToStop (set_frequency, rewind, attach_tail): a target's pitch end time
+	              // (r.out_time_to_stop) older than it is dropped
 
+	// Render half: the published copy and the audio thread's own state.
+	struct Render
+	{
+		CSound_params p_source; // position, volumes, ranges and freq published; velocity smoothed here
+		BOOL b2D = FALSE;
+		bool bIntro = false;
+		BOOL bMoved = FALSE;
+		float priority_scale = 1.f;
+		float fade_volume = 1.f;
+		float fTimeStarted = 0.f;
+		float fTimeToStop = 0.f;
+		int iPaused = 0;
+		State state = stStopped; // stStopped, stPlaying(Looped) with a target, stSimulating(Looped) without
+		State game_state = stStopped; // the published lifetime
+		u32 start_seq = 0, start_seen = 0;
+		u32 rewind_seq = 0, rewind_seen = 0;
+		u32 freq_seq = 0;
+		// owner copies: the audio thread never touches ref_sound_data
+		CSoundRender_Source* source = nullptr;
+		CSoundRender_Source* tails[2] = {};
+		esound_type s_type = st_Effect;
+		int g_type = 0;
+		CObject* g_object = nullptr;
+		Fvector up{ 0.f, 0.f, 0.f };
+		u32 bytes_total = 0;
+		float length = 0.f;
+		float end_pitch = 0.f; // the pitch fTimeToStop was last set with, 0 at its start
+		bool dead = false; // the game ended it: the target goes, then the game deletes it
+		// what the render half tells the game half, taken at the next game update (SoundRender_Core::update)
+		float out_time_to_stop = 0.f;
+		u32 out_time_to_stop_seq = 0;
+		bool out_time_to_stop_set = false;
+		bool out_volume_zero = false;
+		u32 out_tail_switches = 0;
+	} r;
+
+	// Render half fields the targets and Steam Audio use under their old names.
+	CSoundRender_Target* target;
+	IC CSoundRender_Source* source() { return r.source; }
+	float smooth_volume;
+	float occluder_volume; // USER
+	Fvector occluder [3];
+	u32 m_stream_cursor;
+	u32 m_cur_handle_cursor;
 	u32 marker;
+
 	void i_stop();
 
 	void set_cursor(u32 p);
@@ -94,6 +140,7 @@ public:
 
 		if (fTimeToStop != 0.f)
 			fTimeToStop = SoundRender->fTimer_Value + ((get_length_sec() - (SoundRender->fTimer_Value - fTimeStarted)) / (scale * psSpeedOfSound));
+		++freq_seq;
 	}
 
 	virtual void set_range(float min, float max)
@@ -118,8 +165,13 @@ public:
 	float priority();
 	void start(ref_sound* _owner, BOOL _loop, float delay);
 	void cancel(); // manager forces out of rendering
-	void update(float dt);
+	void update(float dt); // game half: lifetime, fade, events
+	void update_fade(float dt);
+	void publish(); // game half -> r, with the audio thread idle
+	void take_render_results(); // r.out_* -> game half, with the audio thread idle
+	void render(float dt); // render half, audio thread
 	BOOL update_culling(float dt);
+	bool own_sound() const; // played by the listener's own body (CSound_manager_interface::set_listener_object)
 	void update_environment(float dt);
 	void rewind();
 	virtual void stop(BOOL bDeffered);

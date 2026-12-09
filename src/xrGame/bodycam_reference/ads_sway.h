@@ -23,7 +23,8 @@ public:
 	}
 
 private:
-	Rotation previous_{}, velocity_{};
+	Rotation previous_{};
+	Rotation velocity_{};
 	Vector scale_{};
 	float time_ = 0;
 };

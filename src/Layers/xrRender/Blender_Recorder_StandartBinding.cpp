@@ -367,6 +367,7 @@ static cl_fakescope_params3 binder_fakescope_params3;
 
 // Mark Switch
 extern int ps_markswitch_current;
+extern int ps_markswitch_has_color;
 extern int ps_markswitch_count;
 extern Fvector4 ps_markswitch_color;
 
@@ -374,7 +375,7 @@ static class markswitch_current : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		RCache.set_c(C, ps_markswitch_current, 0, 0, 0);
+		RCache.set_c(C, ps_markswitch_current, ps_markswitch_has_color, 0, 0);
 	}
 }    markswitch_current;
 
@@ -399,44 +400,12 @@ extern Fvector4 ps_s3ds_param_1;
 extern Fvector4 ps_s3ds_param_2;
 extern Fvector4 ps_s3ds_param_3;
 extern Fvector4 ps_s3ds_param_4;
-extern float g_pip_scope_magnification;
-extern float g_pip_scope_min_mag;
-extern float g_pip_scope_max_mag;
-extern int g_svp_crescent;
 
 static class s3ds_param_1 : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		// the crescent swing envelope runs only when g_svp_crescent is on, off (default) the 3DSS
-		// exit-pupil value passes through raw so a non-crescent pip scope stays stock 3DSS faithful
-		float z = ps_s3ds_param_1.z;
-		const bool scoped = Device.true_pip_on && Device.m_SecondViewport.IsSVPActive();
-		if (g_svp_crescent && scoped && z > 0.001f)
-		{
-			// aggressiveness tracks absolute magnification, loose at 1x and snug at high power
-			float t = (g_pip_scope_magnification > 0.01f) ? (g_pip_scope_magnification - 1.f) / 7.f : 0.f;
-			clamp(t, 0.f, 1.f);
-			const float snug = 1.3f + (0.55f - 1.3f) * t;
-			// geometry snaps snug early and holds through the drain, the alpha fade in the
-			// shader finishes before the pupil reopens so the crescent never pops out
-			float gp = Device.m_SecondViewport.svp_shadow_gain * 4.f;
-			clamp(gp, 0.f, 1.f);
-			z *= 3.0f + (snug - 3.0f) * gp;
-			if (z < 0.08f) z = 0.08f;
-		}
-		// pip execution proof, at crescent 0 final tracks raw so the ledger sees the passthrough
-		if (ps_r__svp_cop_diag && scoped)
-		{
-			static u32 s_pupil_ms = 0;
-			if (Device.dwTimeGlobal - s_pupil_ms > 1000)
-			{
-				s_pupil_ms = Device.dwTimeGlobal;
-				PipMsg("[SVP-PUPIL] crescent=%d raw=%.3f final=%.3f gain=%.2f",
-					g_svp_crescent, ps_s3ds_param_1.z, z, Device.m_SecondViewport.svp_shadow_gain);
-			}
-		}
-		RCache.set_c(C, ps_s3ds_param_1.x, ps_s3ds_param_1.y, z, ps_s3ds_param_1.w);
+		RCache.set_c(C, ps_s3ds_param_1.x, ps_s3ds_param_1.y, ps_s3ds_param_1.z, ps_s3ds_param_1.w);
 	}
 }    s3ds_param_1;
 
@@ -464,6 +433,17 @@ static class s3ds_param_4 : public R_constant_setup
 		RCache.set_c(C, ps_s3ds_param_4.x, ps_s3ds_param_4.y, ps_s3ds_param_4.z, ps_s3ds_param_4.w);
 	}
 }    s3ds_param_4;
+
+// Reflex Sights
+extern Fvector4 ps_reflex_param;
+
+static class reflex_param : public R_constant_setup
+{
+	virtual void setup(R_constant* C)
+	{
+		RCache.set_c(C, ps_reflex_param.x, ps_reflex_param.y, ps_reflex_param.z, ps_reflex_param.w);
+	}
+}    reflex_param;
 
 //--DSR-- SilencerOverheat_start
 static class cl_silencer_glowing : public R_constant_setup
@@ -904,7 +884,7 @@ static class dev_param_8 : public R_constant_setup
 		// svp render keeps the gen digit but draws the centered tube class so
 		// the wearer mask never bakes into the scope image
 		if (ps_r__svp_nvg_objective && Device.true_pip_on && x >= 1.f
-			&& Device.m_SecondViewport.m_render_pass_is_svp)
+			&& CRender::svp_pass_now())
 			x = floorf(x) + 0.10f;
 		RCache.set_c(C, x, ps_dev_param_8.y, ps_dev_param_8.z, ps_dev_param_8.w);
 	}
@@ -1204,6 +1184,10 @@ static class ssfx_pom : public R_constant_setup
 	}
 }    ssfx_pom;
 
+#if defined(USE_DX11)
+namespace Upscaler { bool Enabled(); }
+#endif
+
 static class ssfx_jitter : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
@@ -1212,9 +1196,10 @@ static class ssfx_jitter : public R_constant_setup
 		float JitterY = 0;
 
 #if defined(USE_DX11)
-		// the svp is rendered unjittered (svp jitter only under r__svp_dlss), so skip the main jitter
+		// the svp is rendered unjittered, so skip the main jitter
 		// on the svp pass or its gbuffer decode over-corrects a jitter that was never applied
-		if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa && !(Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp))
+		// UPSCALER: the upscaler jitters the projection itself and replaces this TAA
+		if (ps_ssfx_taa.x > 0 && RImplementation.o.ssfx_taa && !Upscaler::Enabled() && !(Device.true_pip_on && CRender::svp_pass_now()))
 		{
 			static Fvector2 TAA_Offset[4] =
 			{
@@ -1499,6 +1484,27 @@ static bool bus_fits_vector(R_constant* C)
 	return true;
 }
 
+#if defined(USE_DX10) || defined(USE_DX11)
+void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows);
+
+// a slot past its stage's texture count would write past the backend's per-stage arrays
+bool bus_slot_fits(u32 slot)
+{
+	if (slot < CTexture::rstVertex)
+		return slot < CBackend::mtMaxPixelShaderTextures;
+	if (slot < CTexture::rstGeometry)
+		return slot - CTexture::rstVertex < CBackend::mtMaxVertexShaderTextures;
+	return (slot - CTexture::rstGeometry) % 256 < CBackend::mtMaxGeometryShaderTextures;
+}
+#endif
+
+void CBlender_Compile::MapStandardConstants(R_constant_table& table)
+{
+	ctable = table;
+	SetMapping();
+	table = ctable;
+}
+
 // Standart constant-binding
 void CBlender_Compile::SetMapping()
 {
@@ -1662,8 +1668,13 @@ void CBlender_Compile::SetMapping()
 #if defined(USE_DX11)
 	extern void RegisterReticle3DSSConstants(CBlender_Compile& dst);
 	RegisterReticle3DSSConstants(*this); // 3DSS reticle constants (xrRenderPC_R4/r4_3dss_reticle.cpp)
+	extern void RegisterSvpLensConstants(CBlender_Compile& dst);
+	RegisterSvpLensConstants(*this); // pip lens chart (xrRenderPC_R4/svp_lens_constants.cpp)
 #endif
 	RegisterSvpConstants(*this); // pip binders and their names live in svp_constants.cpp
+
+	// Reflex Sights
+	r_Constant("reflex_param", &reflex_param);
 
 	// crookr
 	r_Constant("fakescope_params1", &binder_fakescope_params);
@@ -1683,6 +1694,48 @@ void CBlender_Compile::SetMapping()
 		R_constant* C = &*ctable.table[it];
 		LPCSTR cname = C->name.c_str();
 		if (!cname || 0 != strncmp(cname, "bus_", 4))
+			continue;
+
+#if defined(USE_DX10) || defined(USE_DX11)
+		// a bus_ resource binds its lane's buffer or texture unless the .s binds that slot
+		if (C->type == RC_dx10texture)
+		{
+			const u32 slot = C->samp.index;
+			if (!bus_slot_fits(slot))
+			{
+				ShaderBus::refuse(cname, "is bound past the texture slots its shader stage has");
+				continue;
+			}
+
+			bool taken = false;
+			for (u32 i = 0; i < passTextures.size() && !taken; ++i)
+				taken = passTextures[i].first == slot;
+			if (taken)
+				continue;
+
+			string256 alias;
+			if (C->dimension == D3D_SRV_DIMENSION_BUFFER)
+			{
+				const bool uint_rows = C->return_type == D3D_RETURN_TYPE_UINT;
+				if (!uint_rows && C->return_type != D3D_RETURN_TYPE_FLOAT)
+				{
+					ShaderBus::refuse(cname, "is a buffer of a type other than float4 or uint4");
+					continue;
+				}
+				if (!ShaderBus::declare(cname, 1, uint_rows ? ShaderBus::kind_uint : ShaderBus::kind_float))
+					continue;
+				bus_alias(alias, sizeof(alias), cname + 4, true, uint_rows);
+			}
+			else
+				xr_sprintf(alias, "$user$%s", cname);
+
+			passTextures.push_back(mk_pair(slot, ref_texture(DEV->_CreateTexture(alias))));
+			continue;
+		}
+#endif
+
+		// a constant no stage reads declares no lane
+		if (!C->used)
 			continue;
 
 		if (C->type != RC_float && C->type != RC_uint)

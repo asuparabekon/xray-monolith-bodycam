@@ -16,7 +16,8 @@ PackedTransform Scale(PackedTransform t, float weight)
 PackedTransform Accumulate(PackedTransform destination, const PackedTransform& source, float weight)
 {
 	const auto v = Scale(source, weight);
-	const double xz = v[0] * destination[0] + v[2] * destination[2], yw = v[1] * destination[1] + v[3] * destination[3];
+	const double xz = v[0] * destination[0] + v[2] * destination[2];
+	const double yw = v[1] * destination[1] + v[3] * destination[3];
 	const bool positive = 0 <= yw + xz;
 	for (unsigned i = 0; i < 12; ++i)
 		destination[i] = (i < 4 && !positive ? 0 - v[i] : v[i]) + destination[i];
@@ -60,7 +61,9 @@ PackedPose PackPose(const std::vector<SourceBoneTransform>& pose)
 }
 PackedTransform NormalizePackedTransform(PackedTransform t)
 {
-	const double xz = t[0] * t[0] + t[2] * t[2], yw = t[1] * t[1] + t[3] * t[3], s = yw + xz;
+	const double xz = t[0] * t[0] + t[2] * t[2];
+	const double yw = t[1] * t[1] + t[3] * t[3];
+	const double s = yw + xz;
 	if (s < 1e-8)
 	{
 		t[0] = t[1] = t[2] = 0;
@@ -98,8 +101,10 @@ PackedPose TwoWayPackedPose(float alpha, bool aRelevant, bool bRelevant, const s
 		return child(0);
 	if (!aRelevant)
 		return child(1);
-	const float aw = 1.f - alpha, bw = 1.f - aw;
-	auto a = child(0), b = child(1);
+	const float aw = 1.f - alpha;
+	const float bw = 1.f - aw;
+	auto a = child(0);
+	auto b = child(1);
 	return Combine({ { aw, std::move(a) }, { bw, std::move(b) } }, false);
 }
 PackedPose GaitPackedPose(
@@ -130,8 +135,11 @@ TransitionWeights WeightFactorPair(double alpha, double scale)
 {
 	if (!std::isfinite(scale))
 		throw std::invalid_argument("Transition profile scale is not finite");
-	const float a = float(alpha), s = float(scale);
-	float incoming = std::max(s * a, 1e-5f), outgoing = s > 1e-5f ? std::max((1.f - a) / s, 1e-5f) : 1.f, sum = incoming + outgoing;
+	const float a = float(alpha);
+	const float s = float(scale);
+	float incoming = std::max(s * a, 1e-5f);
+	float outgoing = s > 1e-5f ? std::max((1.f - a) / s, 1e-5f) : 1.f;
+	float sum = incoming + outgoing;
 	if (sum > 1e-5f)
 	{
 		if (std::abs(sum - 1.f) > 1e-5f)

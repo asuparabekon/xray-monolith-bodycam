@@ -1,5 +1,6 @@
 #include "pch_script.h"
 #include "ScriptXmlInit.h"
+#include "../xrCore/perf_slow_event.h"
 #include "ui\UIXmlInit.h"
 #include "ui\UITextureMaster.h"
 #include "ui\UICheckButton.h"
@@ -22,6 +23,8 @@
 #include "ui\UIProgressBar.h"
 #include "ui\UIHint.h"
 #include "ui\UIHelper.h"
+#include "ui\UIBinocularsVision.h"
+#include "UI3dStatic.h"
 
 using namespace luabind;
 
@@ -51,23 +54,42 @@ LPCSTR clearBOM(LPCSTR s) {
 }
 
 // demonized
-// Send XML file contents to Lua for edit
-void XMLLuaCallback(CXml &m_xml, LPCSTR xml_string) {
-    if (!xml_string) return;
-    if (xr_strlen(xml_string) == 0) return;
+// Send XML file contents to Lua for edit, returns true if the result was loaded into m_xml
+bool XMLLuaCallback(CXml &m_xml, LPCSTR xml_string) {
+	PERF_SCOPE("xml_lua_callback", m_xml.m_xml_file_name);
+    if (!xml_string) return false;
+    if (xr_strlen(xml_string) == 0) return false;
 	xml_string = clearBOM(xml_string);
 	::luabind::functor<LPCSTR> funct;
 	if (ai().script_engine().functor("_G.COnXmlRead", funct))
 	{
-		LPCSTR res = funct(m_xml.m_xml_file_name, xml_string);
+		LPCSTR res = NULL;
+		{
+			PERF_SCOPE("xml_lua_call", m_xml.m_xml_file_name);
+			res = funct(m_xml.m_xml_file_name, xml_string);
+		}
 		//Msg("XMLLuaCallback, xml %s, contents %s", m_xml.m_xml_file_name, res);
-		m_xml.LoadFromString(res);
+		{
+			PERF_SCOPE("xml_result_parse", m_xml.m_xml_file_name);
+			m_xml.LoadFromString(res);
+		}
+		return true;
 	}
+	return false;
 }
 
 void CScriptXmlInit::ParseFile(LPCSTR xml_file)
 {
+	PERF_SCOPE("script_xml_load", xml_file);
 	m_xml.Load(CONFIG_PATH, UI_PATH, xml_file);
+}
+
+CUI3dStatic* CScriptXmlInit::Init3dStatic(LPCSTR path, CUIWindow* parent)
+{
+	CUI3dStatic* pWnd = xr_new<CUI3dStatic>();
+	CUIXmlInit::Init3dStatic(m_xml, path, 0, pWnd);
+	_attach_child(pWnd, parent);
+	return pWnd;
 }
 
 //------------------------------------------------------------
@@ -75,6 +97,7 @@ void CScriptXmlInit::ParseFile(LPCSTR xml_file)
 //------------------------------------------------------------
 void CScriptXmlInit::ParseDirFile(LPCSTR xml_dir, LPCSTR xml_file)
 {
+	PERF_SCOPE("script_xml_load", xml_file);
 	m_xml.Load(CONFIG_PATH, xml_dir, xml_file);
 }
 
@@ -339,6 +362,33 @@ CUIProgressBar* CScriptXmlInit::InitProgressBar(LPCSTR path, CUIWindow* parent)
 	return pWnd;
 }
 
+CUIBinocularsVision* CScriptXmlInit::InitBinocularsVision(LPCSTR path, CUIWindow* parent)
+{
+	string512 corners_path;
+	strconcat(sizeof(corners_path), corners_path, path, ":corners");
+	R_ASSERT4(m_xml.NavigateToNode(corners_path, 0), "XML node not found", corners_path, m_xml.m_xml_file_name);
+
+	Fvector2 corner_size;
+	corner_size.x = m_xml.ReadAttribFlt(corners_path, 0, "width");
+	corner_size.y = m_xml.ReadAttribFlt(corners_path, 0, "height");
+
+	// lt, rt, lb, rb : the order the constructor takes them in
+	LPCSTR corners[] = {"lt", "rt", "lb", "rb"};
+	LPCSTR textures[4];
+	for (int i = 0; i < 4; ++i)
+	{
+		string512 corner_path;
+		strconcat(sizeof(corner_path), corner_path, corners_path, ":", corners[i]);
+		textures[i] = m_xml.Read(corner_path, 0, NULL);
+		R_ASSERT4(textures[i], "XML node not found", corner_path, m_xml.m_xml_file_name);
+	}
+
+	CUIBinocularsVision* pWnd = xr_new<CUIBinocularsVision>(textures[0], textures[1], textures[2], textures[3], corner_size);
+	CUIXmlInit::InitWindow(m_xml, path, 0, pWnd);
+	_attach_child(pWnd, parent);
+	return pWnd;
+}
+
 CUIEditBox* CScriptXmlInit::InitCDkey(LPCSTR path, CUIWindow* parent)
 {
 	CUICDkey* pWnd = xr_new<CUICDkey>();
@@ -382,6 +432,7 @@ void CScriptXmlInit::script_register(lua_State* L)
 		.def("InitFrameLine", &CScriptXmlInit::InitFrameLine)
 		.def("InitEditBox", &CScriptXmlInit::InitEditBox)
 		.def("InitStatic", &CScriptXmlInit::InitStatic)
+		.def("Init3dStatic", &CScriptXmlInit::Init3dStatic)
 		.def("InitTextWnd", &CScriptXmlInit::InitTextWnd)
 		.def("InitAnimStatic", &CScriptXmlInit::InitAnimStatic)
 		.def("InitSleepStatic", &CScriptXmlInit::InitSleepStatic)
@@ -403,5 +454,6 @@ void CScriptXmlInit::script_register(lua_State* L)
 		.def("InitScrollView", &CScriptXmlInit::InitScrollView)
 		.def("InitListBox", &CScriptXmlInit::InitListBox)
 		.def("InitProgressBar", &CScriptXmlInit::InitProgressBar)
+		.def("InitBinocularsVision", &CScriptXmlInit::InitBinocularsVision)
 	];
 }

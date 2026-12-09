@@ -6,33 +6,6 @@
 
 namespace SvpPhysicalOptics
 {
-namespace
-{
-constexpr float kMagnificationKnots[] = { 1.f, 2.f, 3.f, 4.f, 6.f, 8.f, 12.f, 20.f };
-constexpr std::size_t kMagnificationKnotCount = sizeof(kMagnificationKnots) / sizeof(kMagnificationKnots[0]);
-}
-
-float SampleMagnificationResponse(const MagnificationResponse& response, float magnification)
-{
-	if (magnification <= kMagnificationKnots[0])
-		return response.value[0];
-
-	for (std::size_t i = 1; i < kMagnificationKnotCount; ++i)
-	{
-		if (magnification > kMagnificationKnots[i])
-			continue;
-		const float blend = (magnification - kMagnificationKnots[i - 1]) /
-			(kMagnificationKnots[i] - kMagnificationKnots[i - 1]);
-		return response.value[i - 1] + (response.value[i] - response.value[i - 1]) * blend;
-	}
-	return response.value[kMagnificationKnotCount - 1];
-}
-
-float ApplyMagnificationResponse(const MagnificationResponse& response, float magnification, float scale, float offset)
-{
-	return std::max(SampleMagnificationResponse(response, magnification) * scale + offset, 0.f);
-}
-
 float MagnificationFraction(float magnification, float minimum, float maximum)
 {
 	if (maximum <= minimum)
@@ -68,16 +41,13 @@ Vec2 LimitEyeOffset(const Vec2& offset, float limit_mm)
 	return limited;
 }
 
-ObjectiveRegistration MapObjectiveAxisToEyepiece(const Vec3& eye_local,
-	const Vec3& objective_local, const Vec2& lens_radius)
+ObjectiveRegistration MapObjectiveAxisToEyepiece(const Vec3& eye_local, const Vec3& objective_local, const Vec2& lens_radius)
 {
 	ObjectiveRegistration registration;
-	if (!std::isfinite(eye_local.x) || !std::isfinite(eye_local.y)
-		|| !std::isfinite(eye_local.z) || !std::isfinite(objective_local.x)
-		|| !std::isfinite(objective_local.y) || !std::isfinite(objective_local.z)
-		|| !std::isfinite(lens_radius.x) || lens_radius.x <= 0.00001f
-		|| !std::isfinite(lens_radius.y) || lens_radius.y <= 0.00001f
-		|| eye_local.z >= -0.00001f || objective_local.z <= 0.00001f)
+	if (!std::isfinite(eye_local.x) || !std::isfinite(eye_local.y) || !std::isfinite(eye_local.z) || !std::isfinite(objective_local.x) ||
+		!std::isfinite(objective_local.y) || !std::isfinite(objective_local.z) || !std::isfinite(lens_radius.x) ||
+		lens_radius.x <= 0.00001f || !std::isfinite(lens_radius.y) || lens_radius.y <= 0.00001f || eye_local.z >= -0.00001f ||
+		objective_local.z <= 0.00001f)
 		return registration;
 
 	const float span = objective_local.z - eye_local.z;
@@ -85,39 +55,29 @@ ObjectiveRegistration MapObjectiveAxisToEyepiece(const Vec3& eye_local,
 		return registration;
 
 	registration.fraction = -eye_local.z / span;
-	if (!std::isfinite(registration.fraction)
-		|| registration.fraction < 0.f || registration.fraction > 1.f)
+	if (!std::isfinite(registration.fraction) || registration.fraction < 0.f || registration.fraction > 1.f)
 		return registration;
 
-	registration.hit.x = eye_local.x
-		+ (objective_local.x - eye_local.x) * registration.fraction;
-	registration.hit.y = eye_local.y
-		+ (objective_local.y - eye_local.y) * registration.fraction;
+	registration.hit.x = eye_local.x + (objective_local.x - eye_local.x) * registration.fraction;
+	registration.hit.y = eye_local.y + (objective_local.y - eye_local.y) * registration.fraction;
 	registration.principal.x = registration.hit.x / lens_radius.x;
 	registration.principal.y = registration.hit.y / lens_radius.y;
-	registration.valid = std::isfinite(registration.hit.x)
-		&& std::isfinite(registration.hit.y)
-		&& std::isfinite(registration.principal.x)
-		&& std::isfinite(registration.principal.y);
-	registration.inside_aperture = registration.valid
-		&& registration.principal.x * registration.principal.x
-			+ registration.principal.y * registration.principal.y <= 1.f;
+	registration.valid = std::isfinite(registration.hit.x) && std::isfinite(registration.hit.y) &&
+		std::isfinite(registration.principal.x) && std::isfinite(registration.principal.y);
+	registration.inside_aperture = registration.valid &&
+		registration.principal.x * registration.principal.x + registration.principal.y * registration.principal.y <= 1.f;
 	return registration;
 }
 
-CenteredRayProjection ProjectRayToCenteredLens(const Vec3& direction,
-	const Vec3& camera_right, const Vec3& camera_up, const Vec3& camera_forward,
-	float projection_x, float projection_y)
+CenteredRayProjection ProjectRayToCenteredLens(const Vec3& direction, const Vec3& camera_right, const Vec3& camera_up,
+	const Vec3& camera_forward, float projection_x, float projection_y)
 {
 	CenteredRayProjection projection;
-	if (!std::isfinite(direction.x) || !std::isfinite(direction.y)
-		|| !std::isfinite(direction.z) || !std::isfinite(camera_right.x)
-		|| !std::isfinite(camera_right.y) || !std::isfinite(camera_right.z)
-		|| !std::isfinite(camera_up.x) || !std::isfinite(camera_up.y)
-		|| !std::isfinite(camera_up.z) || !std::isfinite(camera_forward.x)
-		|| !std::isfinite(camera_forward.y) || !std::isfinite(camera_forward.z)
-		|| !std::isfinite(projection_x) || projection_x <= 0.f
-		|| !std::isfinite(projection_y) || projection_y <= 0.f)
+	if (!std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z) || !std::isfinite(camera_right.x) ||
+		!std::isfinite(camera_right.y) || !std::isfinite(camera_right.z) || !std::isfinite(camera_up.x) || !std::isfinite(camera_up.y) ||
+		!std::isfinite(camera_up.z) || !std::isfinite(camera_forward.x) || !std::isfinite(camera_forward.y) ||
+		!std::isfinite(camera_forward.z) || !std::isfinite(projection_x) || projection_x <= 0.f || !std::isfinite(projection_y) ||
+		projection_y <= 0.f)
 		return projection;
 
 	const auto dot = [](const Vec3& left, const Vec3& right)
@@ -130,8 +90,7 @@ CenteredRayProjection ProjectRayToCenteredLens(const Vec3& direction,
 
 	projection.lens_offset.x = dot(direction, camera_right) / depth * projection_x * 0.5f;
 	projection.lens_offset.y = -dot(direction, camera_up) / depth * projection_y * 0.5f;
-	projection.valid = std::isfinite(projection.lens_offset.x)
-		&& std::isfinite(projection.lens_offset.y);
+	projection.valid = std::isfinite(projection.lens_offset.x) && std::isfinite(projection.lens_offset.y);
 	return projection;
 }
 
@@ -152,8 +111,8 @@ void AccelerateEye(Vec2& velocity, const Vec2& desired_velocity, float max_delta
 	velocity.y += delta_y * scale;
 }
 
-void UpdateEyeTracking(EyeTrackingState& state, const Vec2& target, bool suspended, std::uint32_t epoch,
-	std::uint32_t frame, float dt, float tracking_speed, float acceleration_mm_s2)
+void UpdateEyeTracking(EyeTrackingState& state, const Vec2& target, bool suspended, std::uint32_t epoch, std::uint32_t frame, float dt,
+	float tracking_speed, float acceleration_mm_s2)
 {
 	if (!state.valid || state.epoch != epoch)
 	{

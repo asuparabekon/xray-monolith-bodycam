@@ -1,0 +1,18 @@
+// PIP_COMPAT_PATCH svp_nearblur 20261115
+
+// largest near-field CoC inside each NB_TILE square of the SVP image
+#include "common.h"
+#include "svp_nearblur_common.h"
+
+uniform float4 svp_nb_dims; // xy SVP size px
+
+float4 main(p_screen I, float4 pos2d : SV_POSITION) : SV_Target
+{
+	int2 o = int2(pos2d.xy) * NB_TILE;
+	int2 e = min(o + NB_TILE, int2(svp_nb_dims.xy));
+	float m = 0.0f;
+	for (int y = o.y; y < e.y; y++)
+		for (int x = o.x; x < e.x; x++)
+			m = max(m, nb_size(nb_depth_z(s_nb_z.Load(int3(x, y, 0)).x)));
+	return float4(m, 0.0f, 0.0f, 0.0f);
+}

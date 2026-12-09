@@ -7,7 +7,7 @@
 
 void CSoundRender_Emitter::start(ref_sound* _owner, BOOL _loop, float delay)
 {
-	PROF_EVENT("CSoundRender_Emitter::start");
+	PROF_EVENT("CSoundRender_Emitter::start", PROF_CAT(Audio));
 	starting_delay = delay;
 
 	VERIFY(_owner);
@@ -15,12 +15,12 @@ void CSoundRender_Emitter::start(ref_sound* _owner, BOOL _loop, float delay)
 	VERIFY(owner_data);
 	//	source					= (CSoundRender_Source*)owner_data->handle;
 	p_source.position.set(0, 0, 0);
-	p_source.min_distance = source()->m_fMinDist; // DS3D_DEFAULTMINDISTANCE;
-    p_source.max_distance = source()->m_fMaxDist * psSoundMaxDistanceMultiplier; // 300.f;
-	p_source.base_volume = source()->m_fBaseVolume; // 1.f
+	p_source.min_distance = game_source()->m_fMinDist; // DS3D_DEFAULTMINDISTANCE;
+    p_source.max_distance = game_source()->m_fMaxDist * psSoundMaxDistanceMultiplier; // 300.f;
+	p_source.base_volume = game_source()->m_fBaseVolume; // 1.f
 	p_source.volume = 1.f; // 1.f
 	set_frequency(1.f);
-    p_source.max_ai_distance = source()->m_fMaxAIDist * psSoundMaxAIDistanceMultiplier; // 300.f;
+    p_source.max_ai_distance = SoundRender->ai_range(owner_data->g_type, game_source()->m_fMaxAIDist * psSoundMaxAIDistanceMultiplier); // 300.f;
 
 	if (fis_zero(delay, EPS_L))
 	{
@@ -32,13 +32,11 @@ void CSoundRender_Emitter::start(ref_sound* _owner, BOOL _loop, float delay)
 		fTimeToPropagade = SoundRender->Timer.GetElapsed_sec();
 	}
 	bStopping = FALSE;
-	bRewind = FALSE;
 }
 
+// Game half: the sound is over for the game at once; the render half stops its target at its next update.
 void CSoundRender_Emitter::i_stop()
 {
-	bRewind = FALSE;
-	if (target) SoundRender->i_stop(this);
 	if (owner_data)
 	{
 		Event_ReleaseOwner();
@@ -65,8 +63,8 @@ void CSoundRender_Emitter::rewind()
 	fTimeToStop += fDiff;
 	fTimeToPropagade = fTime;
 
-	set_cursor(0);
-	bRewind = TRUE;
+	++rewind_seq; // the render half moves the cursor back: the decode state is its own (render)
+	++freq_seq;
 }
 
 void CSoundRender_Emitter::pause(BOOL bVal, int id)
@@ -84,16 +82,16 @@ void CSoundRender_Emitter::pause(BOOL bVal, int id)
 void CSoundRender_Emitter::cancel()
 {
 	// Msg		("- %10s : %3d[%1.4f] : %s","cancel",dbg_ID,priority(),source->fname);
-	switch (m_current_state)
+	switch (r.state)
 	{
 	case stPlaying:
 		// switch to: SIMULATE
-		m_current_state = stSimulating; // switch state
+		r.state = stSimulating; // switch state
 		SoundRender->i_stop(this);
 		break;
 	case stPlayingLooped:
 		// switch to: SIMULATE
-		m_current_state = stSimulatingLooped; // switch state
+		r.state = stSimulatingLooped; // switch state
 		SoundRender->i_stop(this);
 		break;
 	default:

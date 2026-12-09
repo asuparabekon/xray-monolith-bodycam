@@ -12,8 +12,12 @@ namespace
 {
 constexpr double kIntensityInterpSpeed = 10;
 // Distance to the blocking hit, in centimetres, over which the intensities change.
-constexpr double kNearHitCm = 350, kFarHitCm = 1500, kRegripNearHitCm = 1000;
-constexpr double kNearHitShake = 2, kActionShake = .5, kFollowFarShake = 1;
+constexpr double kNearHitCm = 350;
+constexpr double kFarHitCm = 1500;
+constexpr double kRegripNearHitCm = 1000;
+constexpr double kNearHitShake = 2;
+constexpr double kActionShake = .5;
+constexpr double kFollowFarShake = 1;
 constexpr float kOpenLocomotion = float(.3);
 const char* const kCameraCurves[] = { "Camera_Pitch", "Camera_Yaw", "Camera_Roll" };
 }
@@ -22,7 +26,8 @@ CameraIntensityTargets IntensityTargets(const CameraIntensityInput& input)
 	if (!std::isfinite(input.distanceCm) || !std::isfinite(input.actionWeight) || !std::isfinite(input.followRotation) ||
 		!std::isfinite(input.aimpointSource))
 		throw std::invalid_argument("Camera intensity inputs must be finite");
-	const double distance = float(input.distanceCm), base = float(input.baseRegrip);
+	const double distance = float(input.distanceCm);
+	const double base = float(input.baseRegrip);
 	const double minimum =
 		float(input.actionWeight) > 0 ? kActionShake : float(input.scopeActive ? input.minMagnifiedShake : input.minShake);
 	double animation = input.blockingHit ? MapRangeClamped(distance, kNearHitCm, kFarHitCm, kNearHitShake, minimum) : minimum;
@@ -35,7 +40,9 @@ CameraIntensityTargets IntensityTargets(const CameraIntensityInput& input)
 		input.blockingHit ? MapRangeClamped(distance, kNearHitCm, kFarHitCm, 1, kOpenLocomotion) : kOpenLocomotion };
 }
 CameraIntensity::CameraIntensity(double animation, double regrip)
-	: animationScale_(float(animation)), regrip_(float(regrip)), targets_{ animationScale_, regrip_, kOpenLocomotion }
+	: animationScale_(float(animation)),
+	  regrip_(float(regrip)),
+	  targets_{ animationScale_, regrip_, kOpenLocomotion }
 {
 }
 void CameraIntensity::Update(const CameraIntensityInput& input, double dt)

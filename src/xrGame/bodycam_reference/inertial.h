@@ -29,7 +29,11 @@ public:
 	void OffsetsInitialized();
 	void FinishEvaluation() { accumulatedDelta = 0; }
 	unsigned state = 0;
-	float elapsed = 0, duration = 0, maximumDuration = 0, deficit = 0, accumulatedDelta = 0;
+	float elapsed = 0;
+	float duration = 0;
+	float maximumDuration = 0;
+	float deficit = 0;
+	float accumulatedDelta = 0;
 
 private:
 	std::vector<InertialRequest> queue_;

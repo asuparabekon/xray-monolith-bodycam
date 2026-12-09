@@ -141,7 +141,8 @@ LocalPose BlendSkeletalControl(const LocalPose& original, const LocalPose& targe
 		return original;
 	if (a >= static_cast<float>(.99999))
 		return target;
-	const double wa = static_cast<float>(1.0 - a), wb = 1 - wa;
+	const double wa = static_cast<float>(1.0 - a);
+	const double wb = 1 - wa;
 	if (wa <= static_cast<float>(1e-5))
 		return target;
 	if (wa >= static_cast<float>(.99999))

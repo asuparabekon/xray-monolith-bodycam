@@ -19,22 +19,16 @@ constexpr unsigned permutation[] = { 63, 9, 212, 205, 31, 128, 72, 59, 137, 203,
 	248, 182, 39, 11, 152, 196, 113, 20, 232, 69, 141, 207, 234, 53, 86, 180, 226, 74, 150, 218, 29, 133, 8, 44, 123, 28, 146, 89, 101, 154,
 	220, 126, 155, 122, 210, 168, 254, 162, 129, 33, 18, 209, 61, 191, 199, 157, 245, 55, 164, 167, 215, 246, 144, 107, 235, 63 };
 constexpr float gradients[] = { -1, -.875f, -.75f, -.625f, -.5f, -.375f, -.25f, -.125f, .125f, .25f, .375f, .5f, .625f, .75f, .875f, 1 };
-double Atan2(double y, double x)
-{
-	return y == 0 && x == 0 ? 0 : std::atan2(y, x);
-}
 Matrix RotationMatrix(Rotation r)
 {
-	constexpr double degrees = double(kRadiansPerDegreeF);
-	const double sp = std::sin(r.pitch * degrees), cp = std::cos(r.pitch * degrees), sy = std::sin(r.yaw * degrees),
-				 cy = std::cos(r.yaw * degrees), sr = std::sin(r.roll * degrees), cr = std::cos(r.roll * degrees);
-	return { cy * cp, cp * sy, sp, 0, ((sr * sp) * cy) - (cr * sy), ((sr * sp) * sy) + (cr * cy), -(cp * sr), 0,
-		-(((cr * sp) * cy) + (sr * sy)), (cy * sr) - ((cr * sp) * sy), cr * cp, 0, 0, 0, 0, 1 };
+	const auto m = RotatorRows(r);
+	return { m[0][0], m[0][1], m[0][2], 0, m[1][0], m[1][1], m[1][2], 0, m[2][0], m[2][1], m[2][2], 0, 0, 0, 0, 1 };
 }
 Rotation MatrixRotator(const Matrix& m)
 {
 	constexpr double degrees = kDegreesPerRadian;
-	const double yaw = Atan2(m[1], m[0]) * degrees, pitch = Atan2(m[2], std::sqrt((m[1] * m[1]) + (m[0] * m[0]))) * degrees;
+	const double yaw = Atan2(m[1], m[0]) * degrees;
+	const double pitch = Atan2(m[2], std::sqrt((m[1] * m[1]) + (m[0] * m[0]))) * degrees;
 	const auto s = RotationMatrix({ pitch, yaw, 0 });
 	const double numerator = ((s[4] * m[8]) + (s[5] * m[9])) + (s[6] * m[10]),
 				 denominator = ((s[5] * m[5]) + (s[4] * m[4])) + (s[6] * m[6]);
@@ -59,7 +53,9 @@ float NormalFloat(float a)
 }
 float ScaledPitch(double base, double offset)
 {
-	const float b = float(WrapDegrees(base)), v = b + float(WrapDegrees(offset)), n = NormalFloat(v);
+	const float b = float(WrapDegrees(base));
+	const float v = b + float(WrapDegrees(offset));
+	const float n = NormalFloat(v);
 	return NormalFloat(n > 89.9f ? 89.9f : n < -89.9f ? -89.9f : v) - b;
 }
 }
@@ -68,7 +64,8 @@ float Perlin1D(float x)
 	const double floor = std::floor(double(x));
 	const float t = float(double(x) - floor);
 	const unsigned index = std::isfinite(floor) && floor >= -2147483648. && floor < 2147483648. ? unsigned(int(floor)) & 255 : 0;
-	const float t2 = t * t, a = t * gradients[permutation[index] & 15];
+	const float t2 = t * t;
+	const float a = t * gradients[permutation[index] & 15];
 	float fade = t * 6;
 	fade -= 15;
 	fade *= t;
@@ -101,8 +98,10 @@ CameraPov ApplyMovementVibration(const CameraPov& base, const VibrationRaw& raw,
 CameraPov ApplyCameraShake(const CameraPov& base, const Vector& location, const Rotation& raw, double shakeScale)
 {
 	const float scale = std::max(0.f, float(shakeScale));
-	const double b = float(WrapDegrees(base.rotation.pitch)), v = b + WrapDegrees(raw.pitch);
-	const double n = WrapDegrees(v), limit = double(89.9f);
+	const double b = float(WrapDegrees(base.rotation.pitch));
+	const double v = b + WrapDegrees(raw.pitch);
+	const double n = WrapDegrees(v);
+	const double limit = double(89.9f);
 	const double pitch = WrapDegrees(n > limit ? limit : n < -limit ? -limit : v) - b;
 	const Rotation rotation{ ScaledPitch(base.rotation.pitch, pitch * scale), raw.yaw * scale, raw.roll * scale };
 	const auto matrix = RotationMatrix(base.rotation);
@@ -137,7 +136,8 @@ CameraPov MovementCameraVibration::Apply(const CameraPov& base, double dt)
 	{
 		std::array<float, 3> values;
 		const std::array<unsigned, 3> indices = { 5, 4, 3 };
-		const std::array<float, 3> amplitudes = { .3f, .25f, .2f }, frequencies = { 11, 9, 13 };
+		const std::array<float, 3> amplitudes = { .3f, .25f, .2f };
+		const std::array<float, 3> frequencies = { 11, 9, 13 };
 		for (unsigned i = 0; i < 3; ++i)
 		{
 			auto& phase = state_.phase[indices[i]];

@@ -68,7 +68,7 @@ extern ENGINE_API u32 psCurrentVidMode[];
 
 void CRenderDevice::Reset(bool precache)
 {
-	PROF_EVENT("CRenderDevice::Reset");
+	PROF_EVENT("CRenderDevice::Reset", PROF_CAT(Rendering));
 	if (use_reshade)
 		unregister_reshade();
 
@@ -83,6 +83,7 @@ void CRenderDevice::Reset(bool precache)
 	u32 tm_start = TimerAsync();
 
 	m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
+	UpdateFrameCameraDimensions();
 
 	if (g_pGamePersistent)
 		g_pGamePersistent->Environment().bNeed_re_create_env = TRUE;
@@ -176,6 +177,7 @@ bool CRenderDevice::ChangeOutputMonitor(HMONITOR hTargetMon)
 	}
 
 	m_pRender->Reset(m_hWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
+	UpdateFrameCameraDimensions();
 
 	if (g_pGamePersistent)
 		g_pGamePersistent->Environment().bNeed_re_create_env = TRUE;

@@ -14,11 +14,20 @@ struct NamedCurveEntry
 using NamedCurves = std::vector<NamedCurveEntry>;
 // The entry called name; appended with value 0 when the list has none.
 NamedCurveEntry& FindOrAddCurve(NamedCurves& curves, const std::string& name);
+// The value of the first entry called name, or 0 when the list has none.
+inline float NamedCurveValue(const NamedCurves& curves, const std::string& name)
+{
+	for (const auto& c : curves)
+		if (c.name == name)
+			return c.value;
+	return 0;
+}
 struct CompressedCurveKey
 {
 	float time, value;
 	std::uint8_t mode;
-	float arrive = 0, leave = 0;
+	float arrive = 0;
+	float leave = 0;
 };
 class CompressedLocomotionCurves
 {

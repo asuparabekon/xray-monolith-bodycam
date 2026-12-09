@@ -65,7 +65,8 @@ ProcessedMouseFrame MouseHistory::Process(
 		throw std::invalid_argument("Camera horizontal FOV is not finite");
 	ProcessedMouseFrame result;
 	result.raw = frame.raw;
-	const float dt = f(applicationDelta), dilation = f(timeDilation);
+	const float dt = f(applicationDelta);
+	const float dilation = f(timeDilation);
 	for (int ordinal = 0; ordinal < 2; ++ordinal)
 	{
 		const int axis = xFirst ? ordinal : 1 - ordinal;

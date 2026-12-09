@@ -219,7 +219,7 @@ void CArtefact::UpdateWorkload(u32 dt)
 
 void CArtefact::shedule_Update(u32 dt)
 {
-	PROF_EVENT("CArtefact::shedule_Update");
+	PROF_EVENT("CArtefact::shedule_Update", PROF_CAT(GameLogic));
 	inherited::shedule_Update(dt);
 
 	//////////////////////////////////////////////////////////////////////////
@@ -230,7 +230,7 @@ void CArtefact::shedule_Update(u32 dt)
 		Fvector center;
 		Center(center);
 		BOOL rendering = (Device.dwFrame == o_render_frame);
-		float cam_distance = Device.vCameraPosition.distance_to(center) - Radius();
+		float cam_distance = Device.frame_camera.position.distance_to(center) - Radius();
 		if (rendering || (cam_distance < FASTMODE_DISTANCE)) o_switch_2_fast();
 		else o_switch_2_slow();
 	}

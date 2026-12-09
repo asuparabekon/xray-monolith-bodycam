@@ -548,6 +548,7 @@ void CCameraManager::UpdatePPEffectors()
 }
 
 extern float psHUD_FOV;
+extern float psCAM_ATTACHED_FOV;
 
 void CCameraManager::ApplyDevice(float _viewport_near)
 {
@@ -577,22 +578,32 @@ void CCameraManager::ApplyDevice(float _viewport_near)
 		Device.m_SecondViewport.isCamReady = false;
 
 	Device.mProject.build_projection(deg2rad(Device.fFOV), m_cam_info.fAspect, _viewport_near, m_cam_info.fFar);
-	// pip true hud fov renders the weapon at the scene perspective while fully aimed through a PiP scope
-	extern int g_svp_hud_true_fov;
-	const float hud_fov_deg = BodycamReference::HudProjectionFov(
-		Device.dwFrame, Device.reference_hud_projection_frame, Device.fFOV, psHUD_FOV * BodycamReference::kHudFovDegrees,
-		g_svp_hud_true_fov && Device.true_pip_on && Device.m_SecondViewport.IsSVPActive()
-		&& g_pGamePersistent && g_pGamePersistent->m_pGShaderConstants->hud_params.x > 0.999f,
-		Device.reference_hud_nearwall_scale);
-	Device.mProjectHud.build_projection(deg2rad(hud_fov_deg), Device.fASPECT, R_VIEWPORT_NEAR, m_cam_info.fFar);
-
-    const float referenceClipScale=BodycamReference::HudProjectionClipScale(
-        Device.dwFrame,Device.reference_hud_projection_frame,Device.reference_hud_clip_scale);
-    Device.mProjectHud._11*=referenceClipScale;
-    Device.mProjectHud._22*=referenceClipScale;
+	Device.mProjectHud.build_projection(
+		deg2rad(BodycamReference::DeviceHudFov(Device, psHUD_FOV)), Device.fASPECT, R_VIEWPORT_NEAR, m_cam_info.fFar);
+	BodycamReference::ApplyHudClipScale(Device.mProjectHud, Device);
+	Device.mProjectCamAttached.build_projection(deg2rad(psCAM_ATTACHED_FOV * 83.f), Device.fASPECT, R_VIEWPORT_NEAR, m_cam_info.fFar);
+	Device.mProject3DIcons.build_projection_ortho(UI_3D_ICON_ORTHO_HEIGHT / Device.fASPECT,
+		UI_3D_ICON_ORTHO_HEIGHT, UI_3D_ICON_NEAR_PLANE, UI_3D_ICON_FAR_PLANE);
 
 	Device.mInvProject.invert(Device.mProject);
 	Device.mInvProjectHud.invert(Device.mProjectHud);
+	// Refresh frame_camera immediately on main-camera ApplyDevice so UI/scripts running later in
+	// FrameMove() (e.g. world2ui interaction dots in HUD().OnFrame()) project with frame N instead of N-1.
+	if (!Device.m_SecondViewport.isCamReady)
+	{
+		Device.frame_camera.position = Device.vCameraPosition;
+		Device.frame_camera.direction = Device.vCameraDirection;
+		Device.frame_camera.top = Device.vCameraTop;
+		Device.frame_camera.right = Device.vCameraRight;
+		Device.frame_camera.view = Device.mView;
+		Device.frame_camera.inv_view = Device.mInvView;
+		Device.frame_camera.inv_project = Device.mInvProject;
+		Device.frame_camera.project_hud = Device.mProjectHud;
+		Device.frame_camera.project_cam = Device.mProjectCamAttached;
+		Device.frame_camera.full_transform.mul(Device.mProject, Device.mView);
+		Device.frame_camera.fov = Device.fFOV;
+		Device.frame_camera.aspect = Device.fASPECT;
+	}
 	//--#SM+# End--
 
 	if (g_pGamePersistent && g_pGamePersistent->m_pMainMenu->IsActive())

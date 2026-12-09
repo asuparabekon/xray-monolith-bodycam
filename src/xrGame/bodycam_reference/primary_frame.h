@@ -54,11 +54,9 @@ public:
 	PrimaryVirtualPose LateVirtualPose(const std::vector<LocalPose>& physical) const;
 	// Fills the pose-derived fields of input; the caller sets aim point, motion, recoil and ground.
 	void PrepareViewmodel(std::vector<LocalPose>& physical, ViewmodelPoseInput&) const;
-	SwayIkResult EvaluateViewmodel(std::vector<LocalPose>& physical, ViewmodelPoseInput input);
 	SwayIkResult EvaluateViewmodelInPlace(std::vector<LocalPose>& physical, ViewmodelPoseInput& input);
 	const SkeletonPose& Skeleton() const { return viewmodel_.Skeleton(); }
 	PhysicalHandPoints FinalHandPoints() const;
-	Matrix PostOverlayGun() const { return postOverlayGun_; }
 	void RecordPoseDiagnostics(bool enabled) { recordPoseDiagnostics_ = enabled; }
 	const Matrix& ReferenceCameraPoint() const { return reference_.ReferenceCameraPoint(); }
 	Matrix CameraPoint(const std::vector<LocalPose>& physical) const { return reference_.CurrentCameraPoint(physical); }
@@ -77,9 +75,9 @@ private:
 	MovementAdditivesWalk walking_;
 	std::optional<IdleMotion> idleMotion_;
 	std::array<unsigned, 6> lateBones_; // indexed by LateBone
-	Matrix postOverlayGun_{};
 	bool recordPoseDiagnostics_ = true;
 	std::optional<LocomotionFrameResult> last_;
-	double delta_ = 0, actionWeight_ = 0;
+	double delta_ = 0;
+	double actionWeight_ = 0;
 };
 }

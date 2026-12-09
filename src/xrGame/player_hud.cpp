@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "player_hud.h"
+#include "bodycam_reference_hud_state.h"
+#include "Level.h"
 #include "HudItem.h"
 #include "ui_base.h"
 #include "actor.h"
@@ -15,28 +17,33 @@
 #include "bodycam_settings.h"
 #include "bodycam_math.h"
 #include "bodycam_reference/script_layer_policy.h"
-#include "bodycam_reference/animation_blend.h"
 #include "first_person_transform.h"
 #include "bodycam_hud_arms.h"
+#include "bodycam_diagnostics.h"
 #include "../Layers/xrRender/svp_console.h"
 
-#include "bodycam_reference_optics.h"
+#include "svp_scope_effects.h"
 #include "bodycam_reference_host.h"
 #include "../xrEngine/svp_reference_optics.h"
+#include "../xrCore/perf_slow_event.h"
+#include "hud_model_prefetch.h"
+#include "../xrEngine/shader_bus.h"
 
 extern int g_nearwall;
 
-namespace {
-Fmatrix NativeHudLayerInfluence(const Fmatrix& transform,float weight)
-{
-    if(weight>=1.f)return transform;
-    Fmatrix result;result.identity();if(weight<=0.f)return result;
-    return Bodycam::ToEngine(BodycamReference::Compose(BodycamReference::BlendAnimationLocal(
-        BodycamReference::LocalPose{},BodycamReference::Decompose(Bodycam::ToPortable(transform)),weight)));
-}
-}
+int ps_hud_ik_compensation = 0;
 
 player_hud* g_player_hud = NULL;
+int g_blend_move_anims_override = -1;
+
+bool blend_move_anims_enabled()
+{
+	if (g_blend_move_anims_override >= 0)
+		return g_blend_move_anims_override > 0;
+
+	return !!psDeviceFlags2.test(rsBlendMoveAnims);
+}
+
 Fvector _ancor_pos;
 Fvector _wpn_root_pos;
 
@@ -73,15 +80,27 @@ void player_hud_motion_container::load(IKinematicsAnimated* model, const shared_
 			//base and alias name
 			pm->m_alias_name = _b->first;
 
-			if (_GetItemCount(anm.c_str()) == 1)
+			string512 str_item;
+			int item_count = _GetItemCount(anm.c_str());
+
+			switch (item_count)
 			{
+			case 1:
 				pm->m_base_name = anm;
 				pm->m_additional_name = anm;
-			}
-			else
-			{
-				R_ASSERT2(_GetItemCount(anm.c_str()) <= 4, anm.c_str());
-				string512 str_item;
+				pm->m_anim_speed = 1.f;
+				break;
+			case 2:
+				_GetItem(anm.c_str(), 0, str_item);
+				pm->m_base_name = str_item;
+
+				_GetItem(anm.c_str(), 1, str_item);
+				pm->m_additional_name = str_item;
+
+				pm->m_anim_speed = 1.f;
+				break;
+			case 3:
+			default:
 				_GetItem(anm.c_str(), 0, str_item);
 				pm->m_base_name = str_item;
 
@@ -90,9 +109,12 @@ void player_hud_motion_container::load(IKinematicsAnimated* model, const shared_
 
 				_GetItem(anm.c_str(), 2, str_item);
 				pm->m_anim_speed = atof(str_item);
-
-				_GetItem(anm.c_str(), 3, str_item);
-				pm->m_anim_end = atof(str_item);
+				if (item_count >= 4)
+				{
+					_GetItem(anm.c_str(), 3, str_item);
+					pm->m_anim_end = atof(str_item);
+				}
+				break;
 			}
 
 			//and load all motions for it
@@ -105,11 +127,6 @@ void player_hud_motion_container::load(IKinematicsAnimated* model, const shared_
 					xr_sprintf(buff, "%s%d", pm->m_base_name.c_str(), i);
 
 				motion_ID = model->ID_Cycle_Safe(buff);
-                //code to find hand anim names with speeds of not 1
-                //CMotionDef* def = model->LL_GetMotionDef(motion_ID);
-                //if (def->Speed() != 1) {
-                //    Msg("omf speed is %f, anim_name is %s", def->Speed(), buff);
-                //}
 				if (!motion_ID.valid() && i == 0)
 				{
 					motion_ID = model->ID_Cycle_Safe("hand_idle_doun");
@@ -285,6 +302,7 @@ void attachable_hud_item::update(bool bForce)
 		m_item_transform.mulB_43(hud_rotation);
 	}
 	else {
+        m_item_transform_prev = m_item_transform;
 		m_parent->calc_transform(m_attach_place_idx, m_attach_offset, m_item_transform, m_measures.m_bLeadGunLeftHand);
 		m_upd_firedeps_frame = Device.dwFrame;
 	}
@@ -298,15 +316,30 @@ void attachable_hud_item::update(bool bForce)
 	}
 }
 
+void attachable_hud_item::update_attachments_xform()
+{
+	if (!m_parent_hud_item->has_object()) return;
+
+	for (auto& pair : *m_parent_hud_item->object().GetAttachments())
+	{
+		script_attachment* att = pair.second;
+		if (att->GetType() == eSA_HUD)
+			att->UpdateXFORM(m_model, &m_item_transform);
+	}
+}
+
 void attachable_hud_item::setup_firedeps(firedeps& fd)
 {
 	update(false);
+	// F8: compose fire/shell points in the small HUD frame first, then convert the final point to world
+	// so bone and muzzle offsets do not round against a multi-kilometer world origin.
 	// fire point&direction
 	if (m_measures.m_prop_flags.test(hud_item_measures::e_fire_point))
 	{
 		Fmatrix& fire_mat = m_model->LL_GetTransform(m_measures.m_fire_bone);
 		fire_mat.transform_tiny(fd.vLastFP, m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[0][0] : m_measures.m_fire_point_offset);
 		m_item_transform.transform_tiny(fd.vLastFP);
+		fd.vLastFP = Device.hud_frame_to_world(fd.vLastFP);
 
 		fd.vLastFD.set(m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[1][0] : m_measures.m_fire_direction);
 		m_item_transform.transform_dir(fd.vLastFD);
@@ -325,6 +358,7 @@ void attachable_hud_item::setup_firedeps(firedeps& fd)
 			Fmatrix& fire_mat = m_model->LL_GetTransform(m_measures.m_fire_bone_silencer);
 			fire_mat.transform_tiny(fd.vLastFPSilencer, m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[0][0] : m_measures.m_fire_point_silencer);
 			m_item_transform.transform_tiny(fd.vLastFPSilencer);
+			fd.vLastFPSilencer = Device.hud_frame_to_world(fd.vLastFPSilencer);
 			fd.vLastFD.set(m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[1][0] : m_measures.m_fire_direction);
 			VERIFY(_valid(fd.vLastFPSilencer));
 		}
@@ -335,6 +369,7 @@ void attachable_hud_item::setup_firedeps(firedeps& fd)
 		Fmatrix& fire_mat = m_model->LL_GetTransform(m_measures.m_fire_bone2);
 		fire_mat.transform_tiny(fd.vLastFP2, m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[0][1] : m_measures.m_fire_point2_offset);
 		m_item_transform.transform_tiny(fd.vLastFP2);
+		fd.vLastFP2 = Device.hud_frame_to_world(fd.vLastFP2);
 		fd.vLastFD.set(m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[1][0] : m_measures.m_fire_direction);
 		VERIFY(_valid(fd.vLastFP2));
 	}
@@ -348,6 +383,7 @@ void attachable_hud_item::setup_firedeps(firedeps& fd)
 		Fmatrix& fire_mat = m_model->LL_GetTransform(m_measures.m_shell_bone);
 		fire_mat.transform_tiny(fd.vLastSP, m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[1][1] : m_measures.m_shell_point_offset);
 		m_item_transform.transform_tiny(fd.vLastSP);
+		fd.vLastSP = Device.hud_frame_to_world(fd.vLastSP);
 		VERIFY(_valid(fd.vLastSP));
 	}
 }
@@ -359,16 +395,15 @@ bool attachable_hud_item::need_renderable()
 
 void attachable_hud_item::render(IDSGraphManager* DM)
 {
-	DM->add_Dynamic(m_model->dcast_RenderVisual(), &m_item_transform);
 	m_parent_hud_item->render_hud_mode();
+	if (m_parent_hud_item->m_instance_holder_hud && !m_parent_hud_item->m_instance_holder_hud->ModelInstanceMultirender()) return;
+	DM->add_Dynamic(m_model->dcast_RenderVisual(), &m_item_transform);
+	if (!m_parent_hud_item->has_object()) return;
 
-	if (m_parent_hud_item->has_object() && m_parent_hud_item->object().GetAttachments()->size())
-	{
 		for (auto& pair : *m_parent_hud_item->object().GetAttachments())
 		{
 			if (pair.second->GetType() == eSA_HUD)
-				pair.second->Render(m_model, &m_item_transform, DM);
-		}
+			pair.second->renderable_Render(DM);
 	}
 }
 
@@ -381,13 +416,12 @@ void attachable_hud_item::render_item_ui()
 {
 	m_parent_hud_item->render_item_3d_ui();
 
-	if (m_parent_hud_item->has_object() && m_parent_hud_item->object().GetAttachments()->size())
-	{
+	if (!m_parent_hud_item->has_object()) return;
+
 		for (auto& pair : *m_parent_hud_item->object().GetAttachments())
 		{
 			if (pair.second->GetType() == eSA_HUD)
 				pair.second->RenderUI();
-		}
 	}
 }
 
@@ -600,6 +634,10 @@ void hud_item_measures::load(const shared_str& sect_name, IKinematics* K)
 	strconcat(sizeof(val_name), val_name, "attach_mount_hud_offset_rot", _prefix);
 	m_hands_offset[1][7] = READ_IF_EXISTS(pSettings, r_fvector3, sect_name, val_name, vZero);
 
+    //custom HUD offset
+    m_hands_offset[0][8] = Fvector().set(0, 0, 0);
+    m_hands_offset[1][8] = Fvector().set(0, 0, 0);
+
 	m_fFreelookZOffset = READ_IF_EXISTS(pSettings, r_float, sect_name, "freelook_z_offset_mul", 0.f);
 	m_bLeadGunLeftHand = READ_IF_EXISTS(pSettings, r_bool, sect_name, "lh_lead_gun", false);
 
@@ -608,6 +646,9 @@ void hud_item_measures::load(const shared_str& sect_name, IKinematics* K)
 
 attachable_hud_item::~attachable_hud_item()
 {
+	if (m_parent_hud_item && m_parent_hud_item->m_instance_holder_hud)
+		m_parent_hud_item->m_instance_holder_hud->ClearModelInstance();
+
 	if (m_model)
 	{
 		IRenderVisual* v = m_model->dcast_RenderVisual();
@@ -618,6 +659,7 @@ attachable_hud_item::~attachable_hud_item()
 
 void attachable_hud_item::load(const shared_str& sect_name)
 {
+	PERF_SCOPE("hud_item_load", sect_name.c_str());
 	m_sect_name = sect_name;
 	m_active_hand_motion.invalidate();
 	m_active_hand_blend = nullptr;
@@ -669,20 +711,19 @@ player_hud_motion* attachable_hud_item::find_motion(const shared_str& anm_name)
 }
 
 u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, const CMotionDef*& md, u8& rnd_idx,
-	float speed, bool bMixIn2)
+                                   float& speed, bool bMixIn2)
 {
 	player_hud_motion* anm = find_motion(anm_name_b);
     anm=m_parent->ReferenceSelectActionMotion(*this,anm);
 	rnd_idx = (u8)Random.randI(anm->m_animations.size());
 	const motion_descr& M = anm->m_animations[rnd_idx];
 	if (speed == 1.f)
-		speed = anm->m_anim_speed != 0 ? anm->m_anim_speed : 1.f;
-        // Verdatim: store the final anim speed for use in motion mark timing scaling
-        final_anim_speed = speed;
+		speed = anm->m_anim_speed != 0.f ? anm->m_anim_speed : 1.f;
 
 	u32 ret = 0;
 	if (m_attach_place_idx != SCOPE_ATTACH_IDX) {
 		ret = g_player_hud->anim_play(m_attach_place_idx, M.mid, bMixIn, md, speed);
+		m_active_hand_alias = anm->m_alias_name;
 		if(m_attach_place_idx==0)g_player_hud->ReferenceSelectPlayedAction(M.mid.val,anm->m_alias_name.c_str());
 	}
 
@@ -757,7 +798,7 @@ u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, co
 	return ret;
 }
 
-player_hud::player_hud()
+player_hud::player_hud() : m_reference(std::make_unique<BodycamReference::HudReferenceState>())
 {
 	m_model = nullptr;
 	m_model_2 = nullptr;
@@ -768,18 +809,34 @@ player_hud::player_hud()
 	m_attach_offset.identity();
 	m_attach_offset_2.identity();
 	m_transform.identity();
+	m_transform_prev.identity();
 	m_transform_2.identity();
+	m_ik_shoulder_reference[0].identity();
+	m_ik_shoulder_reference[1].identity();
+	m_transform_2_prev.identity();
 	m_adjust_mode = false;
 	script_anim_part = u8(-1);
+	script_anim_last_part = u8(-1);
+	script_anim_keep_freelook[0] = false;
+	script_anim_keep_freelook[1] = false;
 	script_anim_offset_factor = 0.f;
 	script_anim_bodycam_lowering_influence = 1.f;
 	script_anim_item_attached = false;
 	script_anim_item_model = nullptr;
 	script_anim_lead_gun = false;
 	m_attach_idx = 0;
+	script_anim_lock_camera = 0.f;
+	script_anim_offset[0].set(0.f, 0.f, 0.f);
+	script_anim_offset[1].set(0.f, 0.f, 0.f);
 	m_item_pos.identity();
 	script_override_arms = false;
 	m_bodycam_hud_arms = xr_new<Bodycam::HudArms>(*this);
+	override_hand_pose[0] = false;
+	override_hand_pose[1] = false;
+	m_bare_hands_motions = nullptr;
+	m_bare_hands_idle = u8(-1);
+	m_bare_hands_live = false;
+	m_bare_hands_replay = false;
 
 	//Bone Callback Params
 	m_bone_callback_params.insert(mk_pair(r_finger0, xr_new<BoneCallbackParams>()));
@@ -788,6 +845,12 @@ player_hud::player_hud()
 	//m_bone_callback_params.insert(mk_pair(bip01_r_finger1, xr_new<BoneCallbackParams>()));
 	//m_bone_callback_params.insert(mk_pair(bip01_r_finger11, xr_new<BoneCallbackParams>()));
 	//m_bone_callback_params.insert(mk_pair(bip01_r_finger12, xr_new<BoneCallbackParams>()));
+
+	for (int i = 0; i < 8; ++i)
+	{
+		m_ik_transforms[i].first.identity();
+		m_ik_transforms[i].second = false;
+	}
 
 	//Movement Layers
 	m_movement_layers.reserve(move_anms_end);
@@ -841,6 +904,8 @@ player_hud::~player_hud()
 	delete_data(m_script_layers);
 	delete_data(m_movement_layers);
 	delete_data(m_bone_callback_params);
+
+	g_blend_move_anims_override = -1;
 }
 
 void player_hud::FingerCallback(CBoneInstance* B)
@@ -877,13 +942,31 @@ void player_hud::FingerCallback(CBoneInstance* B)
 	B->mTransform.mulB_43(rotation);
 }
 
+void IKHandCallback(CBoneInstance* B)
+{
+	xr_pair<Fmatrix, bool>* pair = static_cast<xr_pair<Fmatrix, bool>*>(B->callback_param());
+	if (g_player_hud->attached_item(1) && pair < &g_player_hud->m_ik_transforms[4]) return;
+	const int arm = int(pair - g_player_hud->m_ik_transforms) / 4;
+	if (!g_player_hud->m_arm_ik[arm].enabled) return;
+	if (!pair->second) return;
+
+	B->mTransform = pair->first;
+}
+
+bool force_hands_bone_parts = false;
+
 void player_hud::load(const shared_str& player_hud_sect, bool force)
 {
 	if (!force && player_hud_sect == m_sect_name) return;
 
+	shared_str prev_sect = m_sect_name;
 	m_sect_name = player_hud_sect;
 
-	if (script_override_arms) return;
+	if (script_override_arms)
+	{
+		notify_hands_changed(prev_sect);
+		return;
+	}
 
 	UnbindReferenceWeapon();
 	if (m_model)
@@ -899,6 +982,7 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
 
 	const shared_str& model_name = pSettings->r_string(player_hud_sect, "visual");
 	::Render->hud_loading = true;
+	force_hands_bone_parts = true;
 	m_model = smart_cast<IKinematicsAnimated*>(::Render->model_Create(model_name.c_str()));
 	m_model_2 = smart_cast<IKinematicsAnimated*>(::Render->model_Create(pSettings->line_exist(player_hud_sect, "visual_2") ? pSettings->r_string(player_hud_sect, "visual_2") : model_name.c_str()));
 	IKinematics* left_model = m_model_2 ? m_model_2->dcast_PKinematics() : nullptr;
@@ -920,10 +1004,40 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
     }
 
 	bool b_reload = (m_attached_items[0] != nullptr || m_attached_items[1] != nullptr);
-
+	force_hands_bone_parts = false;
 	::Render->hud_loading = false;
+	setup_hands(player_hud_sect, b_reload);
+	notify_hands_changed(prev_sect);
+}
+
+void player_hud::setup_hands(const shared_str& player_hud_sect, bool b_reload)
+{
 	u16 l_arm = m_model->dcast_PKinematics()->LL_BoneID("l_clavicle");
 	u16 r_arm = m_model_2->dcast_PKinematics()->LL_BoneID("r_clavicle");
+
+	u16 l_upperarm = m_model_2->dcast_PKinematics()->LL_BoneID("l_upperarm");
+	u16 r_upperarm = m_model->dcast_PKinematics()->LL_BoneID("r_upperarm");
+
+	u16 l_forearm = m_model_2->dcast_PKinematics()->LL_BoneID("l_forearm");
+	u16 r_forearm = m_model->dcast_PKinematics()->LL_BoneID("r_forearm");
+
+	u16 l_forearm_twist = m_model_2->dcast_PKinematics()->LL_BoneID("l_forearm_twist");
+	u16 r_forearm_twist = m_model->dcast_PKinematics()->LL_BoneID("r_forearm_twist");
+
+	u16 l_hand = m_model_2->dcast_PKinematics()->LL_BoneID("l_hand");
+	u16 r_hand = m_model->dcast_PKinematics()->LL_BoneID("r_hand");
+
+	m_arm_ik[0].initialized = false;
+	m_arm_ik[1].initialized = false;
+	m_ik_frame = u32(-1);
+	m_arm_ik[0].bones[0] = l_upperarm;
+	m_arm_ik[0].bones[1] = l_forearm;
+	m_arm_ik[0].bones[2] = l_forearm_twist;
+	m_arm_ik[0].bones[3] = l_hand;
+	m_arm_ik[1].bones[0] = r_upperarm;
+	m_arm_ik[1].bones[1] = r_forearm;
+	m_arm_ik[1].bones[2] = r_forearm_twist;
+	m_arm_ik[1].bones[3] = r_hand;
 
 	u16 bone_r_finger0 = m_model->dcast_PKinematics()->LL_BoneID("r_finger0");
 	u16 bone_r_finger01 = m_model->dcast_PKinematics()->LL_BoneID("r_finger01");
@@ -941,6 +1055,16 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
 	//m_model->dcast_PKinematics()->LL_GetBoneInstance(bone_r_triggerfinger01).set_callback(bctCustom, FingerCallback, m_bone_callback_params[bip01_r_finger11]);
 	//m_model->dcast_PKinematics()->LL_GetBoneInstance(bone_r_triggerfinger02).set_callback(bctCustom, FingerCallback, m_bone_callback_params[bip01_r_finger12]);
 
+	m_model_2->dcast_PKinematics()->LL_GetBoneInstance(l_upperarm).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[0]);
+	m_model_2->dcast_PKinematics()->LL_GetBoneInstance(l_forearm).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[1]);
+	m_model_2->dcast_PKinematics()->LL_GetBoneInstance(l_forearm_twist).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[2]);
+	m_model_2->dcast_PKinematics()->LL_GetBoneInstance(l_hand).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[3]);
+
+	m_model->dcast_PKinematics()->LL_GetBoneInstance(r_upperarm).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[4]);
+	m_model->dcast_PKinematics()->LL_GetBoneInstance(r_forearm).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[5]);
+	m_model->dcast_PKinematics()->LL_GetBoneInstance(r_forearm_twist).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[6]);
+	m_model->dcast_PKinematics()->LL_GetBoneInstance(r_hand).set_callback(bctCustom, IKHandCallback, &m_ik_transforms[7]);
+
 	// hides the unused arm meshes
 	m_model->dcast_PKinematics()->LL_SetBoneVisible(l_arm, FALSE, TRUE);
 	m_model_2->dcast_PKinematics()->LL_SetBoneVisible(r_arm, FALSE, TRUE);
@@ -957,6 +1081,17 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
 			m_ancors.push_back(m_model->dcast_PKinematics()->LL_BoneID(_bone));
 		}
 	}
+
+	for (hand_motions* phm : m_hand_motions)
+	{
+		phm->pm.m_anims.clear();
+		if (pSettings->section_exist(phm->section.c_str()))
+			phm->pm.load(m_model, phm->section);
+	}
+
+	m_hud_offsets[0].clear();
+	m_hud_offsets[1].clear();
+	m_bare_hands_idle = u8(-1);
 
 	if (!b_reload)
 	{
@@ -983,6 +1118,135 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
 	//--DSR-- HeatVision_end
 }
 
+void player_hud::notify_hands_changed(const shared_str& prev_sect)
+{
+	if (prev_sect == m_sect_name)
+		return;
+
+	LPCSTR now = m_sect_name.size() ? m_sect_name.c_str() : "";
+	LPCSTR prev = prev_sect.size() ? prev_sect.c_str() : "";
+
+	::luabind::functor<void> on_hands_changed;
+	if (ai().script_engine().functor("_G.CActorHudOnHandsChanged", on_hands_changed))
+		on_hands_changed(now, prev);
+}
+
+static bool hud_visual_exists(LPCSTR visual)
+{
+	string_path fn, name;
+
+	if (0 == strext(visual))
+		strconcat(sizeof(name), name, visual, ".ogf");
+	else
+		xr_strcpy(name, sizeof(name), visual);
+
+	return !!FS.exist(visual) || !!FS.exist(fn, "$level$", name) || !!FS.exist(fn, "$game_meshes$", name);
+}
+
+static LPCSTR hands_visual_missing_part(IKinematicsAnimated* model, const LPCSTR* bones, u32 bone_count)
+{
+	IKinematics* kin = model->dcast_PKinematics();
+
+	for (u32 i = 0; i < bone_count; ++i)
+	{
+		if (kin->LL_BoneID(bones[i]) == BI_NONE)
+			return bones[i];
+	}
+
+	if (!model->ID_Cycle_Safe("hand_idle_doun").valid())
+		return "hand_idle_doun";
+
+	return nullptr;
+}
+
+bool player_hud::set_hands_visuals(LPCSTR right_visual, LPCSTR left_visual)
+{
+	if (!m_sect_name.size())
+	{
+		Msg("!player_hud::set_hands_visuals called before a hud section is loaded");
+		return false;
+	}
+
+	if (!right_visual || !right_visual[0])
+	{
+		Msg("!player_hud::set_hands_visuals called without a right hand visual");
+		return false;
+	}
+
+	if (!left_visual || !left_visual[0])
+		left_visual = right_visual;
+
+	if (!hud_visual_exists(right_visual) || !hud_visual_exists(left_visual))
+	{
+		Msg("!player_hud::set_hands_visuals cannot find [%s] or [%s]", right_visual, left_visual);
+		return false;
+	}
+
+	::Render->hud_loading = true;
+	force_hands_bone_parts = true;
+	IRenderVisual* visual = ::Render->model_Create(right_visual);
+	IRenderVisual* visual_2 = ::Render->model_Create(left_visual);
+	force_hands_bone_parts = false;
+	::Render->hud_loading = false;
+
+	IKinematicsAnimated* model = smart_cast<IKinematicsAnimated*>(visual);
+	IKinematicsAnimated* model_2 = smart_cast<IKinematicsAnimated*>(visual_2);
+
+	if (!model || !model_2)
+	{
+		Msg("!player_hud::set_hands_visuals [%s] or [%s] is not an animated visual", right_visual, left_visual);
+
+		if (visual)
+			::Render->model_Delete(visual);
+
+		if (visual_2)
+			::Render->model_Delete(visual_2);
+
+		return false;
+	}
+
+	// setup_hands binds these bones and plays that idle so a visual without them never replaces the hands
+	static const LPCSTR right_parts[] = {"l_clavicle", "r_finger0", "r_finger01", "r_finger02", "r_upperarm", "r_forearm", "r_forearm_twist", "r_hand"};
+	static const LPCSTR left_parts[] = {"r_clavicle", "l_upperarm", "l_forearm", "l_forearm_twist", "l_hand"};
+
+	LPCSTR bad_visual = right_visual;
+	LPCSTR missing = hands_visual_missing_part(model, right_parts, sizeof(right_parts) / sizeof(right_parts[0]));
+
+	if (!missing)
+	{
+		bad_visual = left_visual;
+		missing = hands_visual_missing_part(model_2, left_parts, sizeof(left_parts) / sizeof(left_parts[0]));
+	}
+
+	if (missing)
+	{
+		Msg("!player_hud::set_hands_visuals [%s] has no [%s], hud section [%s] keeps its hands", bad_visual, missing, m_sect_name.size() ? m_sect_name.c_str() : "");
+
+		::Render->model_Delete(visual);
+		::Render->model_Delete(visual_2);
+
+		return false;
+	}
+
+	if (m_model)
+	{
+		IRenderVisual* v = m_model->dcast_RenderVisual();
+		::Render->model_Delete(v);
+	}
+	if (m_model_2)
+	{
+		IRenderVisual* v = m_model_2->dcast_RenderVisual();
+		::Render->model_Delete(v);
+	}
+
+	m_model = model;
+	m_model_2 = model_2;
+
+	setup_hands(m_sect_name, (m_attached_items[0] != nullptr || m_attached_items[1] != nullptr));
+
+	return true;
+}
+
 void player_hud::load_script(LPCSTR section)
 {
 	script_override_arms = false;
@@ -992,17 +1256,18 @@ void player_hud::load_script(LPCSTR section)
 
 bool player_hud::render_item_ui_query()
 {
-	bool res = false;
-	if (m_attached_items[0])
-		res |= m_attached_items[0]->render_item_ui_query();
+    if (m_attached_items[0] && m_attached_items[0]->render_item_ui_query()) return true;
+    if (m_attached_items[1] && m_attached_items[1]->render_item_ui_query()) return true;
 
-	if (m_attached_items[1])
-		res |= m_attached_items[1]->render_item_ui_query();
+    if (m_attached_items[SCOPE_ATTACH_IDX] && m_attached_items[SCOPE_ATTACH_IDX]->render_item_ui_query()) return true;
 
-	if (m_attached_items[SCOPE_ATTACH_IDX])
-		res |= m_attached_items[SCOPE_ATTACH_IDX]->render_item_ui_query();
+    for (auto& pair : *g_actor->GetAttachments())
+    {
+        script_attachment* att = pair.second;
+        if (att->GetType() == eSA_HUD && att->HasUI()) return true;
+    }
 
-	return res;
+	return false;
 }
 
 void player_hud::render_item_ui()
@@ -1023,38 +1288,318 @@ void player_hud::render_item_ui()
 	UIRender->CacheSetCullMode(IUIRender::cmCCW);
 	UI().m_currentPointType = bk;
 
-	if (g_actor->GetAttachments()->size())
+	for (auto& pair : *g_actor->GetAttachments())
 	{
-		for (auto& pair : *g_actor->GetAttachments())
-			if (pair.second->GetType() == eSA_HUD)
-				pair.second->RenderUI();
+		script_attachment* att = pair.second;
+		if (att->GetType() == eSA_HUD)
+			att->RenderUI();
 	}
+}
+
+// IK helper: takes an animated bone and direction/position resolved by IK, returns transform that matches
+// the IK direction/position and having the closest possible rotation to the animated bone, to avoid twists
+static Fmatrix apply_ik_pos_dir(const Fmatrix& animated, const Fvector& from, const Fvector& to, const Fvector& position)
+{
+	Fvector axis;
+	axis.crossproduct(from, to);
+	const float cosine = clampr(from.dotproduct(to), -1.f, 1.f);
+	float sine = axis.magnitude();
+	if (sine > EPS_S)
+		axis.div(sine);
+	else if (cosine < 0.f)
+	{
+		Fvector fallback;
+		fallback.set(_abs(from.y) < .9f ? 0.f : 1.f, _abs(from.y) < .9f ? 1.f : 0.f, 0.f);
+		axis.crossproduct(from, fallback).normalize_safe();
+		sine = 0.f;
+	}
+	else
+	{
+		Fmatrix result = animated;
+		result.c = position;
+		return result;
+	}
+
+	auto rotate = [&](const Fvector& v)
+	{
+		Fvector cross, result;
+		cross.crossproduct(axis, v);
+		result.mul(v, cosine);
+		result.mad(cross, sine);
+		result.mad(axis, axis.dotproduct(v) * (1.f - cosine));
+		return result;
+	};
+	Fmatrix result = animated;
+	result.i = rotate(animated.i);
+	result.j = rotate(animated.j);
+	result.k = rotate(animated.k);
+	result.c = position;
+	return result;
+}
+
+// IK helper: build pole target from the current animated shoulder, elbow and hand.
+static bool animation_ik_pole(const Fmatrix* animated, Fvector& cached_direction,
+	bool& direction_valid, Fvector& pole)
+{
+	Fvector axis, upper;
+	axis.sub(animated[3].c, animated[0].c);
+	const float distance = axis.magnitude();
+	if (distance < EPS_S) return false;
+	axis.div(distance);
+	upper.sub(animated[1].c, animated[0].c);
+	Fvector origin, bend;
+	origin.mad(animated[0].c, axis, upper.dotproduct(axis));
+	bend.sub(animated[1].c, origin);
+	// Near extension the measured bend is unreliable; retain the last valid direction.
+	if (bend.magnitude() > _max(EPS_S, upper.magnitude() * .001f))
+	{
+		cached_direction = bend.normalize_safe();
+		direction_valid = true;
+	}
+	else
+	{
+		if (!direction_valid) return false;
+		bend = cached_direction;
+		bend.mad(axis, -bend.dotproduct(axis));
+		if (bend.square_magnitude() < EPS_S * EPS_S) return false;
+		bend.normalize_safe();
+	}
+	pole.mad(origin, bend, 1.5f);
+	return true;
+}
+
+void player_hud::set_arm_ik_enabled(u8 hand, bool enabled)
+{
+	if (hand > 2) return;
+	for (int arm = 0; arm < 2; ++arm)
+	{
+		if (hand != 2 && arm != 1 - hand) continue;
+		ArmIK& state = m_arm_ik[arm];
+		if (state.enabled == enabled) continue;
+		state.enabled = enabled;
+		state.initialized = false;
+		for (int bone = 0; bone < 4; ++bone)
+			m_ik_transforms[arm * 4 + bone].second = false;
+		IKinematicsAnimated* model = arm == 0 ? m_model_2 : m_model;
+		if (model) model->dcast_PKinematics()->CalculateBones_Invalidate();
+	}
+}
+
+// IK helper: solve one arm and apply its bone transforms to the skeleton.
+void player_hud::solve_hand_ik(int arm)
+{
+	ArmIK& state = m_arm_ik[arm];
+	// Bodycam has already solved the grip; disabled upstream IK must leave it intact.
+	if (!state.enabled)
+		return;
+	const int first = arm * 4;
+	IKinematics* K = (arm == 0 ? m_model_2 : m_model)->dcast_PKinematics();
+	for (int i = 0; i < 3; ++i)
+		m_ik_transforms[first + i].second = false;
+
+	if (state.enabled && m_attached_items[0] && (arm == 1 || !m_attached_items[1]))
+	{
+		for (int i = 0; i < 4; ++i)
+			if (state.bones[i] == BI_NONE)
+				return;
+
+		Fmatrix animated[4];
+		for (int i = 0; i < 4; ++i)
+			K->Bone_GetAnimPos(animated[i], state.bones[i], u8(-1), true);
+
+		const Fmatrix animated_hand = animated[3];
+
+		if (!state.initialized)
+		{
+			// Fixed bone-frame relationships must not follow the animation under an IK target.
+			xr_vector<Fmatrix> bind_pose;
+			K->LL_GetBindTransform(bind_pose);
+			Fmatrix inverse_bind_forearm;
+			inverse_bind_forearm.invert(bind_pose[state.bones[1]]);
+			state.wrist_from_forearm.mul_43(inverse_bind_forearm, bind_pose[state.bones[2]]);
+			state.hand_from_forearm.mul_43(inverse_bind_forearm, bind_pose[state.bones[3]]);
+			state.animation_pole_direction_valid = false;
+			state.lengths[0] = animated[0].c.distance_to(animated[1].c);
+			state.lengths[1] = animated[1].c.distance_to(animated[3].c);
+			state.lengths[2] = animated[1].c.distance_to(animated[2].c);
+			if (state.lengths[0] < EPS_S || state.lengths[1] < EPS_S)
+				return;
+
+			state.pole.set(0.f, -1.f, 0.f);
+			state.initialized = true;
+		}
+
+		Fvector animation_pole;
+		const bool animation_pole_valid = animation_ik_pole(animated, state.animation_pole_direction,
+			state.animation_pole_direction_valid, animation_pole);
+
+		if (ps_hud_ik_compensation)
+		{
+			// Hand targets follow the final HUD transform; shoulders follow the camera and idle offset.
+			const Fmatrix& hud_transform = arm == 0 ? m_transform_2 : m_transform;
+			Fmatrix inverse_hud, reference;
+			inverse_hud.invert(hud_transform);
+			reference.mul_43(inverse_hud, m_ik_shoulder_reference[arm]);
+			for (auto& bone : animated) bone.mulA_43(reference);
+			if (animation_pole_valid) reference.transform_tiny(animation_pole);
+		}
+
+		const Fmatrix target = m_ik_transforms[first + 3].second ? m_ik_transforms[first + 3].first : animated_hand;
+		Fvector shoulder = animated[0].c;
+		const float upper = state.lengths[0], lower = state.lengths[1];
+
+		Fvector direction, pole, normal;
+		direction.sub(target.c, shoulder);
+		const float distance = direction.magnitude();
+		if (distance < EPS_S)
+			return;
+		direction.div(distance);
+		// Use the animated pole directly. Degenerate poses retain the previous bend plane.
+		pole = state.pole;
+		if (animation_pole_valid)
+			pole.sub(animation_pole, shoulder);
+		normal.crossproduct(direction, pole);
+		if (normal.square_magnitude() < EPS_S * EPS_S)
+		{
+			normal.crossproduct(direction, state.pole);
+			if (normal.square_magnitude() < EPS_S * EPS_S)
+			{
+				pole.set(_abs(direction.y) < .9f ? 0.f : 1.f, _abs(direction.y) < .9f ? 1.f : 0.f, 0.f);
+				normal.crossproduct(direction, pole);
+			}
+		}
+		normal.normalize_safe();
+		state.pole.crossproduct(normal, direction).normalize_safe();
+
+		Fvector elbow, hand;
+		if (distance > upper + lower - 1e-5f)
+		{
+			elbow.mad(shoulder, direction, upper);
+			hand.mad(elbow, direction, lower);
+		}
+		else
+		{
+			const float cosine = clampr((distance * distance + upper * upper - lower * lower) / (2.f * upper * distance), -1.f, 1.f);
+			const float angle = acosf(cosine);
+			Fvector cross, rotated;
+			cross.crossproduct(normal, direction);
+			rotated.mul(direction, cosf(angle));
+			rotated.mad(cross, sinf(angle));
+			rotated.mad(normal, normal.dotproduct(direction) * (1.f - cosf(angle)));
+			rotated.normalize_safe();
+			elbow.mad(shoulder, rotated, upper);
+			hand = target.c;
+		}
+
+		Fmatrix pose[4];
+		Fvector directions[2];
+		directions[0].sub(elbow, shoulder).normalize_safe();
+		directions[1].sub(hand, elbow).normalize_safe();
+		Fvector original_upper, original_forearm;
+		original_upper.sub(animated[1].c, animated[0].c).normalize_safe();
+		original_forearm.sub(animated[3].c, animated[1].c).normalize_safe();
+		pose[0] = apply_ik_pos_dir(animated[0], original_upper, directions[0], shoulder);
+		pose[1] = apply_ik_pos_dir(animated[1], original_forearm, directions[1], elbow);
+		pose[3] = target;
+		pose[3].c = hand;
+
+		Fvector wrist;
+		wrist.mad(elbow, directions[1], state.lengths[2]);
+		// Use the skeleton's fixed wrist/hand frames, not the underlying animation's
+		// magazine-grab or reload pose, as the reference for target-driven roll.
+		Fmatrix reference_hand;
+		pose[2].mul_43(pose[1], state.wrist_from_forearm);
+		pose[2].c = wrist;
+		reference_hand.mul_43(pose[1], state.hand_from_forearm);
+		reference_hand.c = hand;
+		const Fvector reference_axes[3] = {reference_hand.i, reference_hand.j, reference_hand.k};
+		const Fvector target_axes[3] = {target.i, target.j, target.k};
+		float sine = 0.f, cosine = 0.f;
+		for (int axis = 0; axis < 3; ++axis)
+		{
+			Fvector cross;
+			cross.crossproduct(reference_axes[axis], target_axes[axis]);
+			sine += directions[1].dotproduct(cross);
+			cosine += reference_axes[axis].dotproduct(target_axes[axis])
+				- directions[1].dotproduct(reference_axes[axis]) * directions[1].dotproduct(target_axes[axis]);
+		}
+		// atan2 wraps the hand's extra roll to [-PI, PI]; the twist bone receives half.
+		const float roll = sine * sine + cosine * cosine > EPS_S * EPS_S
+			? atan2f(sine, cosine) * .5f : 0.f;
+		auto roll_axis = [&](Fvector& axis)
+		{
+			Fvector cross, rotated;
+			cross.crossproduct(directions[1], axis);
+			rotated.mul(axis, cosf(roll));
+			rotated.mad(cross, sinf(roll));
+			rotated.mad(directions[1], directions[1].dotproduct(axis) * (1.f - cosf(roll)));
+			axis = rotated;
+		};
+		roll_axis(pose[2].i);
+		roll_axis(pose[2].j);
+		roll_axis(pose[2].k);
+
+		for (int i = 0; i < 4; ++i)
+		{
+			m_ik_transforms[first + i].first = pose[i];
+			m_ik_transforms[first + i].second = true;
+		}
+	}
+
+	// Re-evaluate without advancing tracks: callbacks update descendants and render matrices.
+	K->CalculateBones_Invalidate();
+	K->CalculateBones(TRUE);
+}
+
+void player_hud::finalize_hands_ik()
+{
+	if (m_ik_frame == Device.dwFrame)
+		return;
+	m_ik_frame = Device.dwFrame;
+
+	// Lua registers this after game start; lookup must not auto-load IK scripts during loading.
+	::luabind::functor<void> update_target;
+	if (ai().script_engine().functor("_G.COnHudIKTarget", update_target))
+		update_target();
+
+	solve_hand_ik(0);
+	solve_hand_ik(1);
 }
 
 void player_hud::render_hud(IDSGraphManager* DM)
 {
 	bool b_r0 = ((m_attached_items[0] && m_attached_items[0]->need_renderable()) || script_anim_part == 0 || script_anim_part == 2);
 	bool b_r1 = ((m_attached_items[1] && m_attached_items[1]->need_renderable()) || script_anim_part == 1 || script_anim_part == 2);
+	// bare hands are drawn with nothing attached, the cached flag lags one tick behind a motion that just ended
+	if (m_bare_hands_live || bare_hands_active())
+		b_r0 = b_r1 = true;
 
 	if (!b_r0 && !b_r1) return;
 
 	const auto previous_role = DM->get_HUD_Role();
 	DM->set_HUD_Role(IDSGraphManager::hud_hands);
+	DM->set_BusTag(ShaderBus::hud_arms);
 	DM->add_Dynamic(m_model->dcast_RenderVisual(), &m_transform);
+	DM->set_BusTag(ShaderBus::hud_arms2);
 	DM->add_Dynamic(m_model_2->dcast_RenderVisual(), &m_transform_2);
 
+	DM->set_BusTag(ShaderBus::hud_item0);
 	if (m_attached_items[0])
 	{
 		DM->set_HUD_Role(IDSGraphManager::hud_primary_item);
 		m_attached_items[0]->render(DM);
+		if (Bodycam::g_hud_precision_probe)
+			Bodycam::ProbeHudPrecision(m_attached_items[0]->m_item_transform);
 	}
 
+	DM->set_BusTag(ShaderBus::hud_item1);
 	if (m_attached_items[1])
 	{
 		DM->set_HUD_Role(IDSGraphManager::hud_offhand_item);
 		m_attached_items[1]->render(DM);
 	}
 
+	DM->set_BusTag(ShaderBus::hud_scope);
 	if (m_attached_items[SCOPE_ATTACH_IDX])
 	{
 		DM->set_HUD_Role(IDSGraphManager::hud_optic);
@@ -1064,27 +1609,21 @@ void player_hud::render_hud(IDSGraphManager* DM)
 	if (script_anim_item_model)
 	{
 		DM->set_HUD_Role(IDSGraphManager::hud_prop);
+		DM->set_BusTag(ShaderBus::hud_prop);
 		DM->add_Dynamic(script_anim_item_model->dcast_RenderVisual(), &m_item_pos);
 	}
 
-	if (g_actor->GetAttachments()->size())
-	{
-		DM->set_HUD_Role(IDSGraphManager::hud_prop);
-		for (auto& pair : *g_actor->GetAttachments())
+	DM->set_HUD_Role(IDSGraphManager::hud_prop);
+	auto& actor_hud_attachments = *g_actor->GetAttachments();
+	for (auto& pair : actor_hud_attachments)
 		{
 			script_attachment* att = pair.second;
 
 			if (att->GetType() == eSA_HUD)
 			{
-				// Left arm
-				if (att->GetParentBone() < 21)
-					att->Render(m_model_2->dcast_PKinematics(), &m_transform_2, DM);
-
-				// Right arm
-				else
-					att->Render(m_model->dcast_PKinematics(), &m_transform, DM);
+				DM->set_BusTag(att->GetParentBone() < 21 ? ShaderBus::hud_arms2 : ShaderBus::hud_arms);
+				att->renderable_Render(DM);
 			}
-		}
 	}
 	DM->set_HUD_Role(previous_role);
 }
@@ -1110,29 +1649,44 @@ u32 player_hud::motion_length_script(LPCSTR section, LPCSTR anm_name, float spee
 		return 0;
 	}
 
+	if (phm->m_animations.empty())
+	{
+		Msg("!script motion [%s] in section [%s] has no animations", anm_name, section);
+		return 0;
+	}
+
 	const CMotionDef* temp;
 	return motion_length(phm->m_animations[0].mid, temp, speed);
 }
 
-u32 player_hud::motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md)
+bool player_hud::motion_is_stop_at_end(const shared_str& anim_name, const shared_str& hud_name)
+{
+	player_hud_motion_container* pc = get_hand_motions(*hud_name);
+	if (!pc) return true;
+	player_hud_motion* pm = pc->find_motion(anim_name);
+	if (!pm || !pm->m_animations.size())
+		return true;
+
+	CMotionDef* md = m_model->LL_GetMotionDef(pm->m_animations[0].mid);
+	return md->flags & esmStopAtEnd;
+}
+
+u32 player_hud::motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md, u8 anim_idx, bool ignore_stop_at_end)
 {
 	player_hud_motion_container* pc = get_hand_motions(*hud_name);
 	if (!pc) return 0;
 	player_hud_motion* pm = pc->find_motion(anim_name);
 	if (!pm || !pm->m_animations.size())
-		return 100; // ms TEMPORARY
-	R_ASSERT2(pm,
-		make_string("hudItem model [%s] has no motion with alias [%s]", hud_name.c_str(), anim_name.c_str()).
-		c_str()
-	);
-	return motion_length(pm->m_animations[0].mid, md, 1.f);
+		return 100; // ms UNTEMPORARY
+
+	return motion_length(pm->m_animations[anim_idx].mid, md, 1.f, ignore_stop_at_end);
 }
 
-u32 player_hud::motion_length(const MotionID& M, const CMotionDef*& md, float speed)
+u32 player_hud::motion_length(const MotionID& M, const CMotionDef*& md, float speed, bool ignore_stop_at_end)
 {
 	md = m_model->LL_GetMotionDef(M);
 	VERIFY(md);
-	if (md != nullptr && md->flags & esmStopAtEnd)
+	if (md != nullptr && (ignore_stop_at_end || md->flags & esmStopAtEnd))
 	{
 		CMotion* motion = m_model->LL_GetRootMotion(M);
 		return iFloor(0.5f + 1000.f * motion->GetLength() / (md->Dequantize(md->speed) * speed));
@@ -1164,18 +1718,85 @@ const Fvector player_hud::attach_pos(u8 part) const
 extern float g_freelook_z_offset;
 extern float psHUD_FOV;
 
-void player_hud::update(const Fmatrix& cam_trans)
+// Build an independent reference before inertia, recoil, script layers and near-wall offsets.
+void player_hud::update_ik_shoulder_reference(const Fmatrix& camera)
 {
+	for (int slot = 0; slot < 2; ++slot)
+	{
+		const attachable_hud_item* item = m_attached_items[slot] ? m_attached_items[slot] : m_attached_items[!slot];
+		Fmatrix reference = camera;
+		if (item && smart_cast<CWeapon*>(item->m_parent_hud_item))
+		{
+			const Fvector& rotation = m_adjust_mode ? m_adjust_offset[1][5] : item->m_measures.m_hands_offset[1][5];
+			const Fvector& position = m_adjust_mode ? m_adjust_offset[0][5] : item->m_measures.m_hands_offset[0][5];
+			Fmatrix offset, axis;
+			offset.rotateX(rotation.x);
+			axis.rotateY(rotation.y);
+			offset.mulA_43(axis);
+			axis.rotateZ(rotation.z);
+			offset.mulA_43(axis);
+			offset.translate_over(position);
+			reference.mulB_43(offset);
+		}
+
+		Fvector rotation = attach_rot(slot);
+		rotation.mul(PI / 180.f);
+		Fmatrix attachment;
+		attachment.setHPB(rotation.x, rotation.y, rotation.z);
+		attachment.translate_over(attach_pos(slot));
+		// HUD slots are right/left; the IK array is left/right.
+		m_ik_shoulder_reference[1 - slot].mul_43(reference, attachment);
+	}
+}
+
+// F8: the HUD is posed relative to its camera, so far from the level origin its matrices keep full float
+// precision. Matrices still in the last origin's frame move with it, so every HUD matrix is in one frame.
+Fmatrix player_hud::begin_hud_frame(const Fmatrix& camera)
+{
+	const Fvector origin = Bodycam::g_hud_relative ? camera.c : Fvector().set(0.f, 0.f, 0.f);
+	const Fvector& last = Device.vHudOrigin;
+	if (origin.x != last.x || origin.y != last.y || origin.z != last.z)
+	{
+		const Fvector shift = Fvector().sub(last, origin);
+		auto rebase = [&shift](Fmatrix& m) { m.c.add(shift); };
+		rebase(m_transform);
+		rebase(m_transform_prev);
+		rebase(m_transform_2);
+		rebase(m_transform_2_prev);
+		rebase(m_item_pos);
+		rebase(m_ik_shoulder_reference[0]);
+		rebase(m_ik_shoulder_reference[1]);
+		for (attachable_hud_item* item : m_attached_items)
+			if (item)
+			{
+				rebase(item->m_item_transform);
+				rebase(item->m_item_transform_prev);
+			}
+		Device.vHudOrigin = origin;
+	}
+	Fmatrix relative = camera;
+	relative.c.sub(origin);
+	return relative;
+}
+
+void player_hud::update(const Fmatrix& world_camera)
+{
+	const Fmatrix cam_trans = begin_hud_frame(world_camera);
 	HudPoseFrame frame;
 	prepare_hud_pose(cam_trans, frame);
 
-	m_bodycam_hud_arms->UpdateAndApply(Actor()->BodycamArmPose(), Device.fTimeDelta);
+	m_bodycam_hud_arms->UpdateAndApply(Actor()->BodycamArmPose(), Device.fTimeDelta, cam_trans);
 
 	finalize_hud_pose(frame);
 }
 
 void player_hud::prepare_hud_pose(const Fmatrix& cam_trans, HudPoseFrame& frame)
 {
+	frame.camera = cam_trans;
+	update_bare_hands();
+
+	if (ps_hud_ik_compensation)
+		update_ik_shoulder_reference(cam_trans);
 	Fmatrix trans = cam_trans;
 	Fmatrix trans_b = cam_trans;
 	CWeapon* wep = smart_cast<CWeapon*>(Actor()->inventory().ActiveItem());
@@ -1249,6 +1870,12 @@ void player_hud::prepare_hud_pose(const Fmatrix& cam_trans, HudPoseFrame& frame)
 
 	Fmatrix trans_2 = trans;
 
+	// kept script hands sway from the freelook turned camera
+	const bool sway_hands[2] = { hud_sway_active(0), hud_sway_active(1) };
+	Fmatrix sway_base;
+	if (sway_hands[0] || sway_hands[1])
+		sway_base = trans;
+
 	if (m_attached_items[0])
 		m_attached_items[0]->m_parent_hud_item->UpdateHudAdditional(trans);
 
@@ -1264,33 +1891,54 @@ void player_hud::prepare_hud_pose(const Fmatrix& cam_trans, HudPoseFrame& frame)
 	else if (m_attached_items[1] && !m_attached_items[0])
 		trans = trans_2;
 
+	if (sway_hands[0] || sway_hands[1])
+		update_hud_sway(sway_base, sway_hands, trans, trans_2);
+
 	// override hand offset for single hand animation
-	if (script_anim_part == 2 || (script_anim_part && !m_attached_items[0] && !m_attached_items[1]))
+	if (script_anim_part == 2 || (script_anim_part && script_anim_part != u8(-1) && !m_attached_items[0] && !m_attached_items[1]))
 	{
 		m1pos = script_anim_offset[0];
 		m2pos = script_anim_offset[0];
 		m1rot = script_anim_offset[1];
 		m2rot = script_anim_offset[1];
-		trans = trans_b;
-		trans_2 = trans_b;
+
+		if (!script_anim_keep_freelook[0])
+			trans = trans_b;
+
+		if (!script_anim_keep_freelook[1])
+			trans_2 = trans_b;
 	}
 	else if (script_anim_offset_factor != 0.f)
 	{
-		Fvector& hand_pos = script_anim_part == 0 ? m1pos : m2pos;
-		Fvector& hand_rot = script_anim_part == 0 ? m1rot : m2rot;
+		// the live part is already cleared when a motion ends so the blend follows the part that played
+		const u8 blend_part = script_anim_last_part;
+		const bool blend_hand_0 = (blend_part == 0 || blend_part == 2);
+		const bool blend_hand_1 = (blend_part != 0);
 
-		hand_pos.lerp(script_anim_part == 0 ? m1pos : m2pos, script_anim_offset[0], script_anim_offset_factor);
-		hand_rot.lerp(script_anim_part == 0 ? m1rot : m2rot, script_anim_offset[1], script_anim_offset_factor);
-
-		if (script_anim_part == 0)
+		if (blend_hand_0)
 		{
-			trans_b.inertion(trans, script_anim_offset_factor);
-			trans = trans_b;
+			m1pos.lerp(m1pos, script_anim_offset[0], script_anim_offset_factor);
+			m1rot.lerp(m1rot, script_anim_offset[1], script_anim_offset_factor);
+
+			if (!script_anim_keep_freelook[0])
+			{
+				Fmatrix base = trans_b;
+				base.inertion(trans, script_anim_offset_factor);
+				trans = base;
+			}
 		}
-		else
+
+		if (blend_hand_1)
 		{
-			trans_b.inertion(trans_2, script_anim_offset_factor);
-			trans_2 = trans_b;
+			m2pos.lerp(m2pos, script_anim_offset[0], script_anim_offset_factor);
+			m2rot.lerp(m2rot, script_anim_offset[1], script_anim_offset_factor);
+
+			if (!script_anim_keep_freelook[1])
+			{
+				Fmatrix base = trans_b;
+				base.inertion(trans_2, script_anim_offset_factor);
+				trans_2 = base;
+			}
 		}
 	}
 
@@ -1313,9 +1961,13 @@ void player_hud::prepare_hud_pose(const Fmatrix& cam_trans, HudPoseFrame& frame)
 	m_attach_offset_2.setHPB(m2rot.x, m2rot.y, m2rot.z);
 	m_attach_offset_2.translate_over(m2pos);
 
+	m_transform_prev = m_transform;
 	m_transform.mul(trans, m_attach_offset);
+	m_transform_2_prev = m_transform_2;
 	m_transform_2.mul(trans_2, m_attach_offset_2);
 
+	for (int i = 0; i < 8; ++i)
+		m_ik_transforms[i].second = false;
 	m_model->UpdateTracks();
 	m_model->dcast_PKinematics()->CalculateBones_Invalidate();
 	m_model->dcast_PKinematics()->CalculateBones(TRUE);
@@ -1364,9 +2016,9 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
 			continue;
 
 		if (anm->active)
-			anm->blend_amount += Device.fTimeDelta / .4f;
+			anm->blend_amount += Device.fTimeDelta / anm->m_fade_time;
 		else
-			anm->blend_amount -= Device.fTimeDelta / .4f;
+			anm->blend_amount -= Device.fTimeDelta / anm->m_fade_time;
 
 		clamp(anm->blend_amount, 0.f, 1.f);
 
@@ -1391,6 +2043,18 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
             const float nativeInfluence=1.f-frame.reference_motion_influence;
             if(nativeInfluence<=0.f)continue;
             blend=NativeHudLayerInfluence(blend,nativeInfluence);
+        }
+
+        const bool classicLean = !frame.reference && wep &&
+            BodycamReference::ReferenceTuning().scriptLayers.ClassicAdsLean(anm->m_name.c_str());
+        if (classicLean && wep->GetZRotatingFactor() > 0.f)
+        {
+            const float ads = wep->GetZRotatingFactor();
+            if (anm->m_part == 0 || anm->m_part == 2)
+                m_transform = ClassicAdsLean(m_transform, blend, frame.camera, ads);
+            if (anm->m_part == 1 || anm->m_part == 2)
+                m_transform_2 = ClassicAdsLean(m_transform_2, blend, frame.camera, ads);
+            continue;
         }
 
 		if (anm->m_part == 0 || anm->m_part == 2)
@@ -1426,9 +2090,29 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
         }
 	}
 
+	for (u8 part = 0; part < 2; ++part)
+	{
+		hud_offset& off = m_hud_offsets[part];
+
+		if (off.active)
+			off.blend_amount += Device.fTimeDelta / off.m_fade_time;
+		else
+			off.blend_amount -= Device.fTimeDelta / off.m_fade_time;
+
+		clamp(off.blend_amount, 0.f, 1.f);
+
+		if (off.blend_amount == 0.f)
+			continue;
+
+		if (part == 0)
+			m_transform.mulB_43(off.XFORM());
+		else
+			m_transform_2.mulB_43(off.XFORM());
+	}
+
 	bool need_blend[2];
-	need_blend[0] = ((script_anim_part == 0 || script_anim_part == 2) || (m_attached_items[0] && m_attached_items[0]->m_parent_hud_item->NeedBlendAnm()));
-	need_blend[1] = ((script_anim_part == 1 || script_anim_part == 2) || (m_attached_items[1] && m_attached_items[1]->m_parent_hud_item->NeedBlendAnm()));
+	need_blend[0] = need_blend_anm(0);
+	need_blend[1] = need_blend_anm(1);
 
 	const float nativeMovementInfluence=frame.reference?1.f-frame.reference_motion_influence:1.f;
 	for (movement_layer* anm : m_movement_layers)
@@ -1492,6 +2176,17 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
 		}
 	}
 
+	if (script_anim_lock_camera > 0.f) // lock_to_camera, animated arm(s) blend toward render camera without script and movement layers.
+	{
+		Fmatrix cam, locked;
+		Actor()->Cameras().camera_Matrix(cam);
+		cam = Device.world_to_hud_frame(cam);
+		if (script_anim_part == 0 || script_anim_part == 2)
+			m_transform.inertion(locked.mul(cam, m_attach_offset), 1.f - script_anim_lock_camera);
+		if (script_anim_part == 1 || script_anim_part == 2)
+			m_transform_2.inertion(locked.mul(cam, m_attach_offset_2), 1.f - script_anim_lock_camera);
+	}
+
 	if (m_attached_items[0])
 		m_attached_items[0]->update(true);
 
@@ -1515,84 +2210,7 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
 	if (m_attached_items[SCOPE_ATTACH_IDX])
 		m_attached_items[SCOPE_ATTACH_IDX]->update(true);
 
-	if (scope_svp_enabled >= 2 && ps_r__svp_cop_diag >= 2 && Device.true_pip_on
-		&& Device.m_SecondViewport.IsSVPActive()
-		&& m_attached_items[0] && m_attached_items[SCOPE_ATTACH_IDX])
-	{
-		auto* primary = m_attached_items[0];
-		auto* optic = m_attached_items[SCOPE_ATTACH_IDX];
-		Fmatrix primary_inverse;
-		primary_inverse.invert(primary->m_item_transform);
-		Fmatrix relative;
-		relative.mul_43(primary_inverse, optic->m_item_transform);
-		Fvector relative_i = relative.i;
-		Fvector relative_j = relative.j;
-		Fvector relative_k = relative.k;
-		relative_i.normalize_safe();
-		relative_j.normalize_safe();
-		relative_k.normalize_safe();
-
-		static const attachable_hud_item* s_primary = nullptr;
-		static const attachable_hud_item* s_optic = nullptr;
-		static u32 s_session = 0;
-		static u32 s_log_ms = 0;
-		static Fvector s_relative_c = {};
-		static Fvector s_relative_i = {};
-		static Fvector s_relative_j = {};
-		static Fvector s_relative_k = {};
-		static Fvector s_primary_c = {};
-		static Fvector s_optic_c = {};
-		static bool s_valid = false;
-
-		const u32 session = Device.m_SecondViewport.GetSVPSession();
-		const bool same = s_valid && s_primary == primary && s_optic == optic
-			&& s_session == session;
-		const bool linked = same && Device.dwTimeGlobal - s_log_ms <= 500;
-		if (!linked || Device.dwTimeGlobal - s_log_ms > 250)
-		{
-			Fvector relative_delta = {};
-			Fvector primary_delta = {};
-			Fvector optic_delta = {};
-			float angle_delta = 0.f;
-			if (linked)
-			{
-				relative_delta.sub(relative.c, s_relative_c);
-				primary_delta.sub(primary->m_item_transform.c, s_primary_c);
-				optic_delta.sub(optic->m_item_transform.c, s_optic_c);
-				const float trace = relative_i.dotproduct(s_relative_i)
-					+ relative_j.dotproduct(s_relative_j)
-					+ relative_k.dotproduct(s_relative_k);
-				angle_delta = rad2deg(acosf(std::clamp((trace - 1.f) * 0.5f, -1.f, 1.f)));
-			}
-			const LPCSTR weapon_section = wep ? wep->cNameSect().c_str() : "?";
-			const float nearwall_factor = wep ? wep->m_nearwall_factor : 0.f;
-			PipMsg("[SVP-ASSEMBLY] seed=%d dt_ms=%u relC=(%.5f,%.5f,%.5f) dRelC=(%.5f,%.5f,%.5f) relK=(%.5f,%.5f,%.5f) dAngleDeg=%.5f primaryC=(%.5f,%.5f,%.5f) dPrimary=(%.5f,%.5f,%.5f) opticC=(%.5f,%.5f,%.5f) dOptic=(%.5f,%.5f,%.5f) nearwall=%d factor=%.4f weapon=%s primaryHud=%s opticHud=%s primary=%p optic=%p session=%u frame=%u",
-				linked ? 0 : 1, linked ? Device.dwTimeGlobal - s_log_ms : 0,
-				relative.c.x, relative.c.y, relative.c.z,
-				relative_delta.x, relative_delta.y, relative_delta.z,
-				relative_k.x, relative_k.y, relative_k.z, angle_delta,
-				primary->m_item_transform.c.x, primary->m_item_transform.c.y,
-				primary->m_item_transform.c.z,
-				primary_delta.x, primary_delta.y, primary_delta.z,
-				optic->m_item_transform.c.x, optic->m_item_transform.c.y,
-				optic->m_item_transform.c.z,
-				optic_delta.x, optic_delta.y, optic_delta.z,
-				g_nearwall, nearwall_factor, weapon_section,
-				primary->m_sect_name.c_str(), optic->m_sect_name.c_str(),
-				(void*)primary, (void*)optic, session, Device.dwFrame);
-			s_primary = primary;
-			s_optic = optic;
-			s_session = session;
-			s_log_ms = Device.dwTimeGlobal;
-			s_relative_c = relative.c;
-			s_relative_i = relative_i;
-			s_relative_j = relative_j;
-			s_relative_k = relative_k;
-			s_primary_c = primary->m_item_transform.c;
-			s_optic_c = optic->m_item_transform.c;
-			s_valid = true;
-		}
-	}
+	LogSvpAssembly(wep); // pip
 
 	if (script_anim_item_attached && script_anim_item_model)
 	{
@@ -1602,9 +2220,13 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
 	}
 
 	// single hand offset smoothing + syncing back to other hand animation on end
+	const float prev_offset_factor = script_anim_offset_factor;
+
 	if (script_anim_part != u8(-1))
 	{
 		script_anim_offset_factor += Device.fTimeDelta * 2.5f;
+		float lock_step = script_anim_lock_camera_time > 0.f ? Device.fTimeDelta / script_anim_lock_camera_time : 1.f;
+		script_anim_lock_camera += clampr(script_anim_lock_camera_target - script_anim_lock_camera, -lock_step, lock_step);
 
 		if (m_bStopAtEndAnimIsRunning && Device.dwTimeGlobal >= script_anim_end)
 			StopScriptAnim();
@@ -1614,6 +2236,15 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
 
 	clamp(script_anim_offset_factor, 0.f, 1.f);
 
+	// the freelook keep lasts through the blend out and ends once the hands are back on their item pose
+	if (prev_offset_factor > 0.f && script_anim_offset_factor == 0.f && script_anim_part == u8(-1))
+	{
+		script_anim_keep_freelook[0] = false;
+		script_anim_keep_freelook[1] = false;
+	}
+
+	ApplySvpAdsPlacement(wep, frame.camera); // pip
+
 	if (wep && m_attached_items[0])
 		wep->UpdateSvpWeaponPose();
 
@@ -1622,7 +2253,7 @@ void player_hud::finalize_hud_pose(const HudPoseFrame& frame)
 
 void player_hud::updateMovementLayerState()
 {
-	CActor* pActor = Actor();
+	CActor* pActor = g_actor;
 
 	if (!pActor)
 		return;
@@ -1632,7 +2263,7 @@ void player_hud::updateMovementLayerState()
 		anm->Stop(false);
 	}
 
-	bool need_blend = (script_anim_part != u8(-1) || (m_attached_items[0] && m_attached_items[0]->m_parent_hud_item->NeedBlendAnm()) || (m_attached_items[1] && m_attached_items[1]->m_parent_hud_item->NeedBlendAnm()));
+	bool need_blend = (script_anim_part != u8(-1) || bare_hands_active() || (m_attached_items[0] && m_attached_items[0]->m_parent_hud_item->NeedBlendAnm()) || (m_attached_items[1] && m_attached_items[1]->m_parent_hud_item->NeedBlendAnm()));
 
 	if (need_blend)
 	{
@@ -1695,6 +2326,7 @@ void player_hud::PlayBlendAnm(LPCSTR name, u8 part, float speed, float power, bo
 			anm->m_power = power;
 			anm->m_bodycam_lowering_influence = clampr(bodycam_lowering_influence, 0.f, 1.f);
 			anm->active = true;
+			anm->m_fade_time = .4f;
             anm->m_pivot_bone = pivot_bone;
 			return;
 		}
@@ -1706,13 +2338,472 @@ void player_hud::PlayBlendAnm(LPCSTR name, u8 part, float speed, float power, bo
 
 void player_hud::StopBlendAnm(LPCSTR name, bool bForce)
 {
+	StopBlendAnmFade(name, bForce, 0.f);
+}
+
+void player_hud::StopBlendAnmFade(LPCSTR name, bool bForce, float fade_time)
+{
 	for (script_layer* anm : m_script_layers)
 	{
 		if (!xr_strcmp(*anm->m_name, name))
 		{
+			if (fade_time > 0.f)
+				anm->m_fade_time = _max(fade_time, .001f);
+
 			anm->Stop(bForce);
 			return;
 		}
+	}
+}
+
+bool player_hud::BlendAnmState(LPCSTR name, bool& active, float& blend)
+{
+	for (script_layer* anm : m_script_layers)
+	{
+		if (!xr_strcmp(*anm->m_name, name))
+		{
+			active = anm->active;
+			blend = anm->blend_amount;
+			return true;
+		}
+	}
+
+	active = false;
+	blend = 0.f;
+	return false;
+}
+
+void player_hud::SetHudOffset(u8 part, const Fvector& pos, const Fvector& rot, float fade_time)
+{
+	if (part == 2)
+	{
+		SetHudOffset(0, pos, rot, fade_time);
+		SetHudOffset(1, pos, rot, fade_time);
+		return;
+	}
+
+	if (part > 1)
+		return;
+
+	hud_offset& off = m_hud_offsets[part];
+	off.m_pos = pos;
+	off.m_rot = rot;
+	off.m_fade_time = _max(fade_time, .001f);
+	off.active = true;
+}
+
+void player_hud::ClearHudOffset(u8 part, float fade_time)
+{
+	if (part == 2)
+	{
+		ClearHudOffset(0, fade_time);
+		ClearHudOffset(1, fade_time);
+		return;
+	}
+
+	if (part > 1)
+		return;
+
+	hud_offset& off = m_hud_offsets[part];
+	off.m_fade_time = _max(fade_time, .001f);
+	off.active = false;
+}
+
+void player_hud::SetScriptAnimFreelook(u8 part, bool keep)
+{
+	if (part == 2)
+	{
+		SetScriptAnimFreelook(0, keep);
+		SetScriptAnimFreelook(1, keep);
+		return;
+	}
+
+	if (part > 1)
+		return;
+
+	// a newly kept hand starts its sway from rest
+	if (keep && !script_anim_keep_freelook[part])
+		m_hud_sway[part].reset();
+
+	script_anim_keep_freelook[part] = keep;
+}
+
+hud_sway_params::hud_sway_params()
+{
+	m_tendto_speed = TENDTO_SPEED;
+	m_tendto_ret_speed = TENDTO_SPEED_RET;
+	m_min_angle = INERT_MIN_ANGLE;
+	m_offset_LRUD.set(ORIGIN_OFFSET);
+
+	m_strafe_pos.set(0.f, 0.f, 0.f);
+	m_strafe_rot.set(0.f, 0.f, 0.f);
+	m_strafe_enabled = 0.f;
+	m_strafe_time = .5f;
+	m_strafe_cam_limit = 0.5f;
+	m_strafe_cam_min_angle = 0.0f;
+}
+
+// reads the hip keys the way hud_item_measures::load does, missing keys keep their defaults
+void hud_sway_params::load(const shared_str& sect_name)
+{
+	*this = hud_sway_params();
+
+	if (!sect_name.size() || !pSettings->section_exist(sect_name))
+		return;
+
+	string64 _prefix;
+	xr_sprintf(_prefix, "%s", UI().is_widescreen() ? "_16x9" : "");
+	string128 val_name;
+
+	strconcat(sizeof(val_name), val_name, "strafe_hud_offset_pos", _prefix);
+	m_strafe_pos = READ_IF_EXISTS(pSettings, r_fvector3, sect_name, val_name, m_strafe_pos);
+	strconcat(sizeof(val_name), val_name, "strafe_hud_offset_rot", _prefix);
+	m_strafe_rot = READ_IF_EXISTS(pSettings, r_fvector3, sect_name, val_name, m_strafe_rot);
+
+	m_strafe_enabled = READ_IF_EXISTS(pSettings, r_bool, sect_name, "strafe_enabled", false) ? 1.f : 0.f;
+	m_strafe_time = READ_IF_EXISTS(pSettings, r_float, sect_name, "strafe_transition_time", m_strafe_time);
+	m_strafe_cam_limit = READ_IF_EXISTS(pSettings, r_float, sect_name, "strafe_cam_limit_factor", m_strafe_cam_limit);
+	m_strafe_cam_min_angle = READ_IF_EXISTS(pSettings, r_float, sect_name, "strafe_cam_min_angle", m_strafe_cam_min_angle);
+
+	m_tendto_speed = READ_IF_EXISTS(pSettings, r_float, sect_name, "inertion_tendto_speed", m_tendto_speed);
+	m_tendto_ret_speed = READ_IF_EXISTS(pSettings, r_float, sect_name, "inertion_tendto_ret_speed", m_tendto_ret_speed);
+	m_min_angle = READ_IF_EXISTS(pSettings, r_float, sect_name, "inertion_min_angle", m_min_angle);
+	m_offset_LRUD = READ_IF_EXISTS(pSettings, r_fvector4, sect_name, "inertion_offset_LRUD", m_offset_LRUD);
+}
+
+void hud_sway_params::load(const hud_item_measures& measures)
+{
+	m_tendto_speed = measures.m_inertion_params.m_tendto_speed;
+	m_tendto_ret_speed = measures.m_inertion_params.m_tendto_ret_speed;
+	m_min_angle = measures.m_inertion_params.m_min_angle;
+	m_offset_LRUD = measures.m_inertion_params.m_offset_LRUD;
+
+	m_strafe_pos = measures.m_strafe_offset[0][0];
+	m_strafe_rot = measures.m_strafe_offset[1][0];
+	m_strafe_enabled = measures.m_strafe_offset[2][0].x;
+	m_strafe_time = measures.m_strafe_offset[2][0].y;
+	m_strafe_cam_limit = measures.m_strafe_offset[3][0].x;
+	m_strafe_cam_min_angle = measures.m_strafe_offset[3][0].y;
+}
+
+// adds a weighted source, a source with strafe off adds no strafe offsets
+void hud_sway_params::blend(const hud_sway_params& src, float weight)
+{
+	m_tendto_speed += src.m_tendto_speed * weight;
+	m_tendto_ret_speed += src.m_tendto_ret_speed * weight;
+	m_min_angle += src.m_min_angle * weight;
+	m_offset_LRUD.x += src.m_offset_LRUD.x * weight;
+	m_offset_LRUD.y += src.m_offset_LRUD.y * weight;
+	m_offset_LRUD.z += src.m_offset_LRUD.z * weight;
+	m_offset_LRUD.w += src.m_offset_LRUD.w * weight;
+
+	const float strafe_weight = src.m_strafe_enabled != 0.f ? weight : 0.f;
+	m_strafe_pos.mad(src.m_strafe_pos, strafe_weight);
+	m_strafe_rot.mad(src.m_strafe_rot, strafe_weight);
+	m_strafe_enabled += strafe_weight;
+	m_strafe_time += src.m_strafe_time * weight;
+	m_strafe_cam_limit += src.m_strafe_cam_limit * weight;
+	m_strafe_cam_min_angle += src.m_strafe_cam_min_angle * weight;
+}
+
+void player_hud::SetHudSway(u8 part, float hands, float item, float own)
+{
+	if (part == 2)
+	{
+		SetHudSway(0, hands, item, own);
+		SetHudSway(1, hands, item, own);
+		return;
+	}
+
+	if (part > 1)
+		return;
+
+	m_hud_sway[part].m_weights.set(hands, item, own);
+	m_hud_sway[part].m_custom = true;
+}
+
+void player_hud::SetHudSwaySection(u8 part, LPCSTR section)
+{
+	if (part == 2)
+	{
+		SetHudSwaySection(0, section);
+		SetHudSwaySection(1, section);
+		return;
+	}
+
+	if (part > 1)
+		return;
+
+	m_hud_sway[part].m_own.load(section);
+	m_hud_sway[part].m_own_valid = true;
+}
+
+void player_hud::ClearHudSway(u8 part)
+{
+	if (part == 2)
+	{
+		ClearHudSway(0);
+		ClearHudSway(1);
+		return;
+	}
+
+	if (part > 1)
+		return;
+
+	m_hud_sway[part].clear();
+}
+
+// a kept hand held by a script motion sways when a script set its sway or both hands are empty
+bool player_hud::hud_sway_active(u8 hand) const
+{
+	if (!script_anim_keep_freelook[hand])
+		return false;
+
+	const u8 part = script_anim_part != u8(-1) ? script_anim_part : (script_anim_offset_factor > 0.f ? script_anim_last_part : u8(-1));
+	if (part != 2 && part != hand)
+		return false;
+
+	return m_hud_sway[hand].m_custom || (!m_attached_items[0] && !m_attached_items[1]);
+}
+
+// hip branch of CHudItem::UpdateHudAdditional on the hand's own factors
+static void apply_hud_sway(const hud_sway_params& p, hud_sway& s, CActor* pActor, float fAvgTimeDelta, Fmatrix& trans)
+{
+	float fYMag = pActor->fFPCamYawMagnitude;
+	float fPMag = pActor->fFPCamPitchMagnitude;
+
+	float fStrafeMaxTime = p.m_strafe_time;
+	if (fStrafeMaxTime <= EPS)
+		fStrafeMaxTime = 0.01f;
+
+	float fStepPerUpd = fAvgTimeDelta / fStrafeMaxTime;
+	float fCamReturnSpeedMod = 1.5f;
+	float fStrafeMinAngle = p.m_strafe_cam_min_angle;
+	float fCamLimitBlend = p.m_strafe_cam_limit;
+
+	// strafe tilt from the camera turn
+	if (abs(fYMag) > (s.m_fLR_CameraFactor == 0.0f ? fStrafeMinAngle : 0.0f))
+	{
+		s.m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
+		clamp(s.m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
+	}
+	else
+	{
+		if (s.m_fLR_CameraFactor < 0.0f)
+		{
+			s.m_fLR_CameraFactor += fStepPerUpd * fCamReturnSpeedMod;
+			clamp(s.m_fLR_CameraFactor, -fCamLimitBlend, 0.0f);
+		}
+		else
+		{
+			s.m_fLR_CameraFactor -= fStepPerUpd * fCamReturnSpeedMod;
+			clamp(s.m_fLR_CameraFactor, 0.0f, fCamLimitBlend);
+		}
+	}
+
+	// strafe tilt from walking sideways
+	float fChangeDirSpeedMod = 3;
+	u32 iMovingState = pActor->MovingState();
+	if ((iMovingState & mcLStrafe) != 0)
+	{
+		float fVal = (s.m_fLR_MovingFactor > 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
+		s.m_fLR_MovingFactor -= fVal;
+	}
+	else if ((iMovingState & mcRStrafe) != 0)
+	{
+		float fVal = (s.m_fLR_MovingFactor < 0.f ? fStepPerUpd * fChangeDirSpeedMod : fStepPerUpd);
+		s.m_fLR_MovingFactor += fVal;
+	}
+	else
+	{
+		if (s.m_fLR_MovingFactor < 0.0f)
+		{
+			s.m_fLR_MovingFactor += fStepPerUpd;
+			clamp(s.m_fLR_MovingFactor, -1.0f, 0.0f);
+		}
+		else
+		{
+			s.m_fLR_MovingFactor -= fStepPerUpd;
+			clamp(s.m_fLR_MovingFactor, 0.0f, 1.0f);
+		}
+	}
+	clamp(s.m_fLR_MovingFactor, -1.0f, 1.0f);
+
+	float fLR_Factor = s.m_fLR_MovingFactor;
+
+	if (pActor->cam_freelook == eflDisabled)
+		fLR_Factor += s.m_fLR_CameraFactor;
+
+	clamp(fLR_Factor, -1.0f, 1.0f);
+
+	Fvector curr_offs, curr_rot;
+	Fmatrix hud_rotation;
+	Fmatrix hud_rotation_y;
+
+	if (p.m_strafe_enabled > 0.f)
+	{
+		curr_offs = p.m_strafe_pos;
+		curr_offs.mul(fLR_Factor);
+
+		curr_rot = p.m_strafe_rot;
+		curr_rot.mul(-PI / 180.f);
+		curr_rot.mul(fLR_Factor);
+
+		hud_rotation.identity();
+		hud_rotation.rotateX(curr_rot.x);
+
+		hud_rotation_y.identity();
+		hud_rotation_y.rotateY(curr_rot.y);
+		hud_rotation.mulA_43(hud_rotation_y);
+
+		hud_rotation_y.identity();
+		hud_rotation_y.rotateZ(curr_rot.z);
+		hud_rotation.mulA_43(hud_rotation_y);
+
+		hud_rotation.translate_over(curr_offs);
+		trans.mulB_43(hud_rotation);
+	}
+
+	// turn inertia
+	float fInertiaSpeedMod = p.m_tendto_speed;
+	float fInertiaReturnSpeedMod = p.m_tendto_ret_speed;
+	float fInertiaMinAngle = p.m_min_angle;
+	const Fvector4& vIOffsets = p.m_offset_LRUD;
+
+	bool bIsInertionPresent = s.m_fLR_InertiaFactor != 0.0f || s.m_fUD_InertiaFactor != 0.0f;
+	if (abs(fYMag) > fInertiaMinAngle || bIsInertionPresent)
+	{
+		float fSpeed = fInertiaSpeedMod;
+		if (fYMag > 0.0f && s.m_fLR_InertiaFactor > 0.0f ||
+			fYMag < 0.0f && s.m_fLR_InertiaFactor < 0.0f)
+		{
+			fSpeed *= 2.f;
+		}
+
+		s.m_fLR_InertiaFactor -= (fYMag * fAvgTimeDelta * fSpeed);
+	}
+
+	if (abs(fPMag) > fInertiaMinAngle || bIsInertionPresent)
+	{
+		float fSpeed = fInertiaSpeedMod;
+		if (fPMag > 0.0f && s.m_fUD_InertiaFactor > 0.0f ||
+			fPMag < 0.0f && s.m_fUD_InertiaFactor < 0.0f)
+		{
+			fSpeed *= 2.f;
+		}
+
+		s.m_fUD_InertiaFactor -= (fPMag * fAvgTimeDelta * fSpeed);
+	}
+
+	clamp(s.m_fLR_InertiaFactor, -1.0f, 1.0f);
+	clamp(s.m_fUD_InertiaFactor, -1.0f, 1.0f);
+
+	s.m_fLR_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
+	s.m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
+
+	if (fYMag == 0.0f)
+	{
+		float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
+		if (s.m_fLR_InertiaFactor < 0.0f)
+		{
+			s.m_fLR_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
+			clamp(s.m_fLR_InertiaFactor, -1.0f, 0.0f);
+		}
+		else
+		{
+			s.m_fLR_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
+			clamp(s.m_fLR_InertiaFactor, 0.0f, 1.0f);
+		}
+	}
+
+	if (fPMag == 0.0f)
+	{
+		float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
+		if (s.m_fUD_InertiaFactor < 0.0f)
+		{
+			s.m_fUD_InertiaFactor += fAvgTimeDelta * fRetSpeedMod;
+			clamp(s.m_fUD_InertiaFactor, -1.0f, 0.0f);
+		}
+		else
+		{
+			s.m_fUD_InertiaFactor -= fAvgTimeDelta * fRetSpeedMod;
+			clamp(s.m_fUD_InertiaFactor, 0.0f, 1.0f);
+		}
+	}
+
+	float fLR_lim = (s.m_fLR_InertiaFactor < 0.0f ? vIOffsets.x : vIOffsets.y);
+	float fUD_lim = (s.m_fUD_InertiaFactor < 0.0f ? vIOffsets.z : vIOffsets.w);
+
+	curr_offs = { fLR_lim * -1.f * s.m_fLR_InertiaFactor, fUD_lim * s.m_fUD_InertiaFactor, 0.0f };
+
+	hud_rotation.identity();
+	hud_rotation.translate_over(curr_offs);
+	trans.mulB_43(hud_rotation);
+}
+
+// replaces the borrowed item transform of each swaying hand, eased with the script motion offset
+void player_hud::update_hud_sway(const Fmatrix& base, const bool* hands, Fmatrix& trans, Fmatrix& trans_2)
+{
+	if (m_hud_sway_hands_sect != m_sect_name)
+	{
+		m_hud_sway_hands.load(m_sect_name);
+		m_hud_sway_hands_sect = m_sect_name;
+	}
+
+	const bool allowed = inertion_allowed();
+
+	static float fAvgTimeDelta = Device.fTimeDelta;
+	if (allowed)
+		fAvgTimeDelta = _inertion(fAvgTimeDelta, Device.fTimeDelta, 0.8f);
+
+	for (u8 hand = 0; hand < 2; ++hand)
+	{
+		if (!hands[hand])
+			continue;
+
+		hud_sway& s = m_hud_sway[hand];
+		Fmatrix swayed = base;
+
+		if (allowed)
+		{
+			attachable_hud_item* item = m_attached_items[hand] ? m_attached_items[hand] : m_attached_items[1 - hand];
+
+			// absent sources drop out and the rest are renormalised, with none left the hands values run
+			float w_hands = s.m_weights.x;
+			float w_item = item ? s.m_weights.y : 0.f;
+			float w_own = s.m_own_valid ? s.m_weights.z : 0.f;
+			float total = w_hands + w_item + w_own;
+			if (total <= 0.f)
+			{
+				w_hands = 1.f;
+				total = 1.f;
+			}
+
+			hud_sway_params params;
+			if (w_item > 0.f || w_own > 0.f)
+			{
+				params.m_tendto_speed = params.m_tendto_ret_speed = params.m_min_angle = 0.f;
+				params.m_offset_LRUD.set(0.f, 0.f, 0.f, 0.f);
+				params.m_strafe_time = params.m_strafe_cam_limit = params.m_strafe_cam_min_angle = 0.f;
+
+				params.blend(m_hud_sway_hands, w_hands / total);
+				if (w_item > 0.f)
+				{
+					hud_sway_params item_params;
+					item_params.load(item->m_measures);
+					params.blend(item_params, w_item / total);
+				}
+				if (w_own > 0.f)
+					params.blend(s.m_own, w_own / total);
+			}
+			else
+				params = m_hud_sway_hands;
+
+			apply_hud_sway(params, s, Actor(), fAvgTimeDelta, swayed);
+		}
+
+		Fmatrix& dest = hand ? trans_2 : trans;
+		dest.inertion(swayed, 1.f - script_anim_offset_factor);
 	}
 }
 
@@ -1759,6 +2850,8 @@ CBlend* play_blend(player_hud* hud, u8 pid, const MotionID& M, BOOL bMixIn, floa
 		CBlend* active_blend = hud->m_model_2->PlayCycle(0, M, bMixIn, 0, 0, 0, speed);
 		hud->m_model_2->PlayCycle(1, M, bMixIn, 0, 0, 0, speed);
 		hud->m_model_2->PlayCycle(2, M, bMixIn, 0, 0, 0, speed);
+		if (!hud->override_hand_pose[0] || g_player_hud->attached_item(1))
+			hud->m_model_2->PlayCycle(3, M, bMixIn, 0, 0, 0, speed);
 		hud->m_model_2->dcast_PKinematics()->CalculateBones_Invalidate();
 		return active_blend;
 	}
@@ -1766,6 +2859,8 @@ CBlend* play_blend(player_hud* hud, u8 pid, const MotionID& M, BOOL bMixIn, floa
 		if (!script_anim && hud->script_anim_part == 0) return nullptr;
 		CBlend* active_blend = hud->m_model->PlayCycle(0, M, bMixIn, 0, 0, 0, speed);
 		hud->m_model->PlayCycle(2, M, bMixIn, 0, 0, 0, speed);
+		if (!hud->override_hand_pose[1] || g_player_hud->attached_item(1))
+			hud->m_model->PlayCycle(4, M, bMixIn, 0, 0, 0, speed);
 		hud->m_model->dcast_PKinematics()->CalculateBones_Invalidate();
 		return active_blend;
 	}
@@ -1793,13 +2888,203 @@ void player_hud::delete_script_anim_item_model()
 	script_anim_item_model = nullptr;
 }
 
+// 0 = right hand, 1 = left hand, 2 = both
+void player_hud::set_hand_pose(u8 hand, LPCSTR sect, LPCSTR anm, float accrue, float falloff, bool mixin)
+{
+	if (!pSettings->section_exist(sect))
+	{
+		Msg("!script motion section [%s] does not exist", sect);
+		return;
+	}
+
+	player_hud_motion_container* pm = get_hand_motions(sect);
+	player_hud_motion* phm = pm->find_motion(anm);
+
+	if (!phm)
+	{
+		Msg("!script motion [%s] not found in section [%s]", anm, sect);
+		return;
+	}
+
+	const motion_descr& M = phm->m_animations[Random.randI(phm->m_animations.size())];
+
+	switch (hand)
+	{
+	case 0:
+	{
+		if (falloff) set_current_blend_falloff(4, falloff);
+		CBlend* B = m_model->PlayCycle(4, M.mid, mixin);
+		if (accrue)
+			B->blendAccrue = accrue;
+		override_hand_pose[1] = true;
+	}
+	break;
+	case 1:
+	{
+		if (falloff) set_current_blend_falloff(3, falloff);
+		CBlend* B = m_model_2->PlayCycle(3, M.mid, mixin);
+		if (accrue)
+			B->blendAccrue = accrue;
+		override_hand_pose[0] = true;
+	}
+	break;
+	case 2:
+	{
+		if (falloff) set_current_blend_falloff(4, falloff);
+		CBlend* B = m_model->PlayCycle(4, M.mid, mixin);
+		if (accrue)
+			B->blendAccrue = accrue;
+		override_hand_pose[1] = true;
+
+		if (falloff) set_current_blend_falloff(3, falloff);
+		B = m_model_2->PlayCycle(3, M.mid, mixin);
+		if (accrue)
+			B->blendAccrue = accrue;
+		override_hand_pose[0] = true;
+	}
+	break;
+	}
+}
+
+// 0 = right hand, 1 = left hand, 2 = both
+void player_hud::clear_hand_pose(u8 hand, float accrue, float falloff)
+{
+	// Clearing an already released pose must not enqueue another set of blends.
+	if ((hand == 0 || hand == 2) && override_hand_pose[1])
+	{
+		override_hand_pose[1] = false;
+		re_sync_hand(false, accrue, falloff);
+	}
+	if ((hand == 1 || hand == 2) && override_hand_pose[0])
+	{
+		override_hand_pose[0] = false;
+		re_sync_hand(true, accrue, falloff);
+	}
+}
+
+bool player_hud::bare_hands_active() const
+{
+	return m_bare_hands_sect.size() && !m_attached_items[0] && !m_attached_items[1] && script_anim_part == u8(-1);
+}
+
+// 0 = idle, 1 = moving, 2 = sprint
+u8 player_hud::bare_hands_idle_kind()
+{
+	CActor* actor = g_actor;
+	if (!actor || !actor->AnyMove())
+		return 0;
+
+	// the movement layers play the walk when they are on, the same check a hud item uses
+	if (blend_move_anims_enabled())
+		return 0;
+
+	CEntity::SEntityState state;
+	actor->g_State(state);
+
+	if (state.bSprint)
+		return 2;
+
+	if (!state.bCrouch)
+		return 1;
+
+	return 0;
+}
+
+void player_hud::update_bare_hands()
+{
+	bool live = bare_hands_active();
+
+	// anything that took the hands has to replay the idle once they are free again
+	if (!live)
+		m_bare_hands_replay = true;
+
+	if (live != m_bare_hands_live)
+	{
+		m_bare_hands_live = live;
+		updateMovementLayerState();
+	}
+	else if (live && m_bare_hands_replay)
+	{
+		// one update past the flip so a script's next clip goes first
+		m_bare_hands_replay = false;
+		m_bare_hands_idle = u8(-1);
+	}
+
+	if (!live || !m_bare_hands_motions)
+		return;
+
+	u8 kind = bare_hands_idle_kind();
+	if (kind == m_bare_hands_idle)
+		return;
+
+	m_bare_hands_idle = kind;
+
+	LPCSTR name = kind == 2 ? "anm_idle_sprint" : kind == 1 ? "anm_idle_moving" : "anm_idle";
+	player_hud_motion* pm = m_bare_hands_motions->find_motion(name);
+
+	if (!pm || pm->m_animations.empty())
+		pm = m_bare_hands_motions->find_motion("anm_idle");
+
+	if (!pm || pm->m_animations.empty())
+		return;
+
+	const motion_descr& M = pm->m_animations[Random.randI(pm->m_animations.size())];
+	play_blend(this, 0, M.mid, TRUE, 1.f);
+}
+
+bool player_hud::SetBareHands(LPCSTR section)
+{
+	if (!section || !section[0])
+	{
+		m_bare_hands_sect = nullptr;
+		m_bare_hands_motions = nullptr;
+		update_bare_hands();
+
+		return true;
+	}
+
+	if (!m_model)
+	{
+		Msg("!player_hud::SetBareHands called with no hands model loaded");
+		return false;
+	}
+
+	if (!pSettings->section_exist(section))
+	{
+		Msg("!player_hud::SetBareHands section [%s] does not exist", section);
+		return false;
+	}
+
+	player_hud_motion_container* pm = get_hand_motions(section);
+	player_hud_motion* idle = pm ? pm->find_motion("anm_idle") : nullptr;
+
+	if (!idle || idle->m_animations.empty() || !m_model->ID_Cycle_Safe(idle->m_base_name).valid())
+	{
+		Msg("!player_hud::SetBareHands section [%s] has no anm_idle on the hands model", section);
+		return false;
+	}
+
+	m_bare_hands_sect = section;
+	m_bare_hands_motions = pm;
+	m_bare_hands_idle = u8(-1);
+	update_bare_hands();
+
+	return true;
+}
+
 extern BOOL print_bone_warnings;
-void player_hud::StopScriptAnim()
+void player_hud::StopScriptAnim(bool forced)
 {
 	u8 part = script_anim_part;
+	shared_str section = script_anim_section;
+	shared_str anm_name = script_anim_name;
+
 	script_anim_part = u8(-1);
 	delete_script_anim_item_model();
 	script_anim_lead_gun = false;
+	script_anim_lock_camera = 0.f;
+	script_anim_section = nullptr;
+	script_anim_name = nullptr;
 
 	updateMovementLayerState();
 
@@ -1812,10 +3097,21 @@ void player_hud::StopScriptAnim()
         }
     }
         
-	if (part < 2 && !m_attached_items[part])
+	// bare hands keep their last frame, the bare hands update restarts the idle itself
+	if (part < 2 && !bare_hands_active())
 		re_sync_anim(part + 1);
-	else
+
+	if (part > 1 || m_attached_items[part])
 		OnMovementChanged((ACTOR_DEFS::EMoveCommand)0);
+
+	// fires last so a handler that starts the next motion is not overwritten by the resync
+	// reason 0 = the motion reached its end, 1 = something stopped it early
+	if (part < 3 && section.size())
+	{
+		::luabind::functor<void> on_anim_end;
+		if (ai().script_engine().functor("_G.CActorHudOnScriptAnimEnd", on_anim_end))
+			on_anim_end(int(part), section.c_str(), anm_name.c_str(), forced ? 1 : 0);
+	}
 }
 
 //part: 0 = right arm; 1 = left arm
@@ -1839,6 +3135,7 @@ u32 player_hud::anim_play(u16 part, const MotionID& M, BOOL bMixIn, const CMotio
 	CBlend* active_blend = play_blend(this, part_id, M, bMixIn, speed);
 	if (part < 2 && m_attached_items[part])
 	{
+		m_attached_items[part]->m_active_hand_alias = nullptr;
 		m_attached_items[part]->m_active_hand_motion = M;
 		m_attached_items[part]->m_active_hand_blend = active_blend;
 		++m_attached_items[part]->m_active_hand_generation;
@@ -1884,6 +3181,10 @@ void player_hud::update_script_item()
 u32 player_hud::script_anim_play(u8 hand, LPCSTR section, LPCSTR anm_name, bool bMixIn, float speed,
 	float bodycam_lowering_influence)
 {
+	// a new play replaces the running motion, which then reports no end
+	script_anim_section = nullptr;
+	script_anim_name = nullptr;
+
 	if (!pSettings->section_exist(section))
 	{
 		Msg("!script motion section [%s] does not exist", section);
@@ -1930,6 +3231,11 @@ u32 player_hud::script_anim_play(u8 hand, LPCSTR section, LPCSTR anm_name, bool 
 
 	script_anim_offset[0] = offs;
 	script_anim_offset[1] = rrot;
+	script_anim_lock_camera_target = clampr(READ_IF_EXISTS(pSettings, r_float, section, "lock_to_camera", 0.f), 0.f, 1.f); // lock_to_camera target strength, 0 = normal hud, 1 = locked to render
+	script_anim_lock_camera_time = READ_IF_EXISTS(pSettings, r_float, section, "lock_to_camera_time", 0.f); // seconds for a 0-1 ramp, starting from 0.
+	script_anim_lock_camera = script_anim_lock_camera_time > 0.f ? 0.f : script_anim_lock_camera_target;
+	if (script_anim_lock_camera > 0.f)
+		script_anim_offset_factor = 1.f;
 	script_anim_part = hand;
 	script_anim_bodycam_lowering_influence = clampr(bodycam_lowering_influence, 0.f, 1.f);
 
@@ -1945,7 +3251,26 @@ u32 player_hud::script_anim_play(u8 hand, LPCSTR section, LPCSTR anm_name, bool 
 		return 0;
 	}
 
+	if (phm->m_animations.empty())
+	{
+		Msg("!script motion [%s] in section [%s] has no animations", anm_name, section);
+		m_bStopAtEndAnimIsRunning = true;
+		script_anim_end = Device.dwTimeGlobal;
+
+		return 0;
+	}
+
+	// set once the motion is known to exist so a failed play reports nothing
+	script_anim_section = section;
+	script_anim_name = anm_name;
+
 	const motion_descr& M = phm->m_animations[Random.randI(phm->m_animations.size())];
+
+	// the loader replaces a missing cycle with the idle down pose under the requested name, so check the picked entry by its name
+	const bool cycle_resolved = m_model->ID_Cycle_Safe(M.name).valid();
+
+	// set after the checks so a failed play leaves the blend out on the hand that played
+	script_anim_last_part = hand;
 
 	// a bind failed item model has no slots and stands down
 	if (script_anim_item_model && 0 != script_anim_item_model->LL_MotionsSlotCount())
@@ -1984,8 +3309,15 @@ u32 player_hud::script_anim_play(u8 hand, LPCSTR section, LPCSTR anm_name, bool 
 		m_bStopAtEndAnimIsRunning = true;
 		script_anim_end = Device.dwTimeGlobal + length;
 	}
+	else if (!cycle_resolved)
+	{
+		m_bStopAtEndAnimIsRunning = true;
+		script_anim_end = Device.dwTimeGlobal;
+	}
 	else
+	{
 		m_bStopAtEndAnimIsRunning = false;
+	}
 
 	updateMovementLayerState();
 
@@ -2003,6 +3335,24 @@ bool player_hud::allow_activation(CHudItem* item)
 }
 
 shared_str current_player_hud_sect;
+// 3DSS pairs the sections of a weapon with its magnifier up and flipped aside (magnifier_switch.script).
+static void mark_flipped_magnifier(CHudItem* item, attachable_hud_item* hud)
+{
+	::luabind::functor<::luabind::object> target;
+	if (!hud->m_model || !item->object().lua_game_object() ||
+		!ai().script_engine().functor("magnifier_switch.get_target_section", target))
+		return;
+	const ::luabind::object up = target(item->object().lua_game_object(), 1);
+	if (up.type() != LUA_TSTRING)
+		return;
+	const shared_str section = ::luabind::object_cast<LPCSTR>(up);
+	LPCSTR visual = section == item->object().cNameSect() ? nullptr : hud_model_of(section);
+	if (!visual)
+		return;
+	hud_model_load(visual);
+	::Render->scope_glass_flipped(hud->m_model->dcast_RenderVisual(), visual);
+}
+
 void player_hud::attach_item(CHudItem* item)
 {
 	attachable_hud_item* pi = item->HudItemData();
@@ -2019,6 +3369,7 @@ void player_hud::attach_item(CHudItem* item)
 			m_attached_items[item_idx]->m_parent_hud_item->on_b_hud_detach();
 		}
 
+		mark_flipped_magnifier(item, pi);
 		m_attached_items[item_idx] = pi;
 		pi->m_active_hand_motion.invalidate();
 		pi->m_active_hand_blend = nullptr;
@@ -2035,13 +3386,31 @@ void player_hud::attach_item(CHudItem* item)
 	}
 }
 
+static void sync_part_cycle(IKinematicsAnimated* model, u16 pid, const MotionID& M, const CBlend* src)
+{
+	CBlend* B = model->PlayCycle(pid, M, TRUE);
+	if (!B)
+		return;
+
+	B->timeCurrent = src->timeCurrent;
+	B->speed = src->speed;
+}
+
 //sync anim of other part to selected part (1 = sync to left hand anim; 2 = sync to right hand anim)
 void player_hud::re_sync_anim(u8 part)
 {
-	u32 bc = part == 1 ? m_model_2->LL_PartBlendsCount(part) : m_model->LL_PartBlendsCount(part);
+	if (part != 1 && part != 2)
+		return;
+
+	IKinematicsAnimated* src = part == 1 ? m_model_2 : m_model;
+
+	// a held hand pose keeps its partition the same way play_blend skips it
+	const bool hold_pose[2] = { override_hand_pose[0] && !attached_item(1), override_hand_pose[1] && !attached_item(1) };
+
+	u32 bc = src->LL_PartBlendsCount(part);
 	for (u32 bidx = 0; bidx < bc; ++bidx)
 	{
-		CBlend* BR = part == 1 ? m_model_2->LL_PartBlend(part, bidx) : m_model->LL_PartBlend(part, bidx);
+		CBlend* BR = src->LL_PartBlend(part, bidx);
 		if (!BR)
 			continue;
 
@@ -2050,43 +3419,117 @@ void player_hud::re_sync_anim(u8 part)
 		u16 pc = m_model->partitions().count(); //same on both armatures
 		for (u16 pid = 0; pid < pc; ++pid)
 		{
-			if (pid == 0)
-			{
-				CBlend* B = m_model->PlayCycle(0, M, TRUE);
-				B->timeCurrent = BR->timeCurrent;
-				B->speed = BR->speed;
-				B = m_model_2->PlayCycle(0, M, TRUE);
-				B->timeCurrent = BR->timeCurrent;
-				B->speed = BR->speed;
-			}
-			else if (pid != part)
-			{
-				CBlend* B = part == 1 ? m_model->PlayCycle(pid, M, TRUE) : m_model_2->PlayCycle(pid, M, TRUE);
-				B->timeCurrent = BR->timeCurrent;
-				B->speed = BR->speed;
-			}
+			// the right arm armature never drives its left hand partition, the source already plays
+			if (pid != 1 && !(src == m_model && pid == part) && !(pid == 4 && hold_pose[1]))
+				sync_part_cycle(m_model, pid, M, BR);
+
+			if (!(src == m_model_2 && pid == part) && !(pid == 3 && hold_pose[0]))
+				sync_part_cycle(m_model_2, pid, M, BR);
 		}
 	}
 }
 
+void player_hud::set_current_blend_falloff(u8 part, float falloff)
+{
+	IKinematicsAnimated* target = (part == 1 || part == 3) ? m_model_2 : m_model;
+
+	if (falloff)
+	{
+		u32 bc = target->LL_PartBlendsCount(part);
+		for (u32 bidx = 0; bidx < bc; ++bidx)
+		{
+			CBlend* BR = target->LL_PartBlend(part, bidx);
+			if (!BR)
+				continue;
+
+			BR->blendFalloff = falloff;
+		}
+	}
+}
+
+//sync hand animation back to the animation currently playing on that arm
+void player_hud::re_sync_hand(bool left, float accrue, float falloff)
+{
+	IKinematicsAnimated* target = left ? m_model_2 : m_model;
+
+	if (falloff) set_current_blend_falloff(left ? 3 : 4, falloff);
+
+	// PlayCycle may update tracks and retire source blends; snapshot before creating any.
+	struct SourceBlend
+	{
+		MotionID motion;
+		float time;
+		float speed;
+	};
+	xr_vector<SourceBlend> sources;
+	const u32 count = target->LL_PartBlendsCount(left ? 1 : 2);
+	for (u32 i = 0; i < count; ++i)
+	{
+		const CBlend* blend = target->LL_PartBlend(left ? 1 : 2, i);
+		if (blend && blend->motionID.valid())
+			sources.push_back({blend->motionID, blend->timeCurrent, blend->speed});
+	}
+	for (const SourceBlend& source : sources)
+	{
+		CBlend* blend = target->PlayCycle(left ? 3 : 4, source.motion, TRUE);
+		if (!blend)
+			continue;
+		blend->timeCurrent = source.time;
+		blend->speed = source.speed;
+		if (accrue)
+			blend->blendAccrue = accrue;
+	}
+}
+
 //set cycle time (0...1) part: 0 = root; 1 = left hand; 2 = right hand
-void player_hud::set_part_cycle_time(u8 part, float time)
+void player_hud::set_part_cycle_time(u8 part, float time, float set_time)
 {
 	if (part == 0)
 	{
-		set_part_cycle_time(1, time);
-		set_part_cycle_time(2, time);
+		IKinematicsAnimated* target = m_attached_items[0] && m_attached_items[0]->m_model
+			? m_attached_items[0]->m_model->dcast_PKinematicsAnimated() : nullptr;
+		if (target)
+		{
+			const u32 count = target->LL_PartBlendsCount(0);
+			for (u32 i = 0; i < count; ++i)
+			{
+				CBlend* blend = target->LL_PartBlend(0, i);
+				if (blend)
+					blend->timeCurrent = set_time ? set_time : blend->timeTotal * time;
+			}
+		}
+
+		set_part_cycle_time(1, time, set_time);
+		set_part_cycle_time(2, time, set_time);
 		return;
 	}
 
-	u32 bc = part == 1 ? m_model_2->LL_PartBlendsCount(part) : m_model->LL_PartBlendsCount(part);
+	IKinematicsAnimated* target = part == 1 ? m_model_2 : m_model;
+
+	u32 bc = target->LL_PartBlendsCount(part);
 	for (u32 bidx = 0; bidx < bc; ++bidx)
 	{
-		CBlend* BR = part == 1 ? m_model_2->LL_PartBlend(part, bidx) : m_model->LL_PartBlend(part, bidx);
+		CBlend* BR = target->LL_PartBlend(part, bidx);
 		if (!BR)
 			continue;
 
-		BR->timeCurrent = BR->timeTotal * time;
+		if (set_time)
+			BR->timeCurrent = set_time;
+		else
+			BR->timeCurrent = BR->timeTotal * time;
+	}
+
+	bc = target->LL_PartBlendsCount(part == 1 ? 3 : 4);
+	for (u32 bidx = 0; bidx < bc; ++bidx)
+	{
+		CBlend* BR = target->LL_PartBlend(part == 1 ? 3 : 4, bidx);
+		if (!BR)
+			continue;
+
+		if (set_time)
+			BR->timeCurrent = set_time;
+		else
+			BR->timeCurrent = BR->timeTotal * time;
 	}
 }
 
@@ -2167,14 +3610,44 @@ void player_hud::detach_item(CHudItem* item)
 
 bool player_hud::allow_script_anim()
 {
-	if (m_attached_items[0] && (m_attached_items[0]->m_parent_hud_item->IsPending() || m_attached_items[0]->m_parent_hud_item->GetState() == CHudItem::EHudStates::eBore))
-		return false;
-	else if (m_attached_items[1] && (m_attached_items[1]->m_parent_hud_item->IsPending() || m_attached_items[1]->m_parent_hud_item->GetState() == CHudItem::EHudStates::eBore))
-		return false;
-	else if (script_anim_part != u8(-1))
+	return script_anim_blocked_reason() == 0;
+}
+
+// 0 = allowed, 1/2 = right hand item pending/bore, 3/4 = left hand item, 5 = a script anim holds the hands
+int player_hud::script_anim_blocked_reason()
+{
+	if (m_attached_items[0])
+	{
+		if (m_attached_items[0]->m_parent_hud_item->IsPending())
+			return 1;
+		if (m_attached_items[0]->m_parent_hud_item->GetState() == CHudItem::EHudStates::eBore)
+			return 2;
+	}
+
+	if (m_attached_items[1])
+	{
+		if (m_attached_items[1]->m_parent_hud_item->IsPending())
+			return 3;
+		if (m_attached_items[1]->m_parent_hud_item->GetState() == CHudItem::EHudStates::eBore)
+			return 4;
+	}
+
+	if (script_anim_part != u8(-1))
+		return 5;
+
+	return 0;
+}
+
+bool player_hud::need_blend_anm(u8 part)
+{
+	if (part > 1)
 		return false;
 
-	return true;
+	if (bare_hands_active())
+		return true;
+
+	return ((script_anim_part == part || script_anim_part == 2) ||
+		(m_attached_items[part] && m_attached_items[part]->m_parent_hud_item->NeedBlendAnm()));
 }
 
 void player_hud::calc_transform(u16 attach_slot_idx, const Fmatrix& offset, Fmatrix& result, bool leadGun)
@@ -2395,10 +3868,35 @@ void player_hud::OnFrame()
 	}
     // Publish after every near-wall mode and attached-optic adjustment, not
     // from the earlier weapon-ray snapshot in finalize_hud_pose.
-    if(!Bodycam::GetConfig().scope_effects_enable)m_reference_optics_failed_request.reset();
+    if(!g_svp_scope_effects)m_svp_effects_failed_request.reset();
     auto* weapon=m_attached_items[0]?smart_cast<CWeapon*>(m_attached_items[0]->m_parent_hud_item):nullptr;
-    if(weapon)BodycamReference::PublishOptics(*weapon,m_reference_optics_failed_request);
+    if(weapon)SvpScopeEffects::Publish(*weapon,m_svp_effects_failed_request);
     else svp_reference_optics_clear();
+
+	if (g_actor && g_actor->IsFocused() && m_model && m_model_2)
+	{
+        // Update weapon transforms
+		if (m_attached_items[0])
+			m_attached_items[0]->update_attachments_xform();
+
+		if (m_attached_items[1])
+			m_attached_items[1]->update_attachments_xform();
+
+        // Call Lua to update targets and solve IK
+		finalize_hands_ik();
+
+        // Update hud attachments transforms
+		xr_map<shared_str, script_attachment*>& actor_hud_attachments = *g_actor->GetAttachments();
+		for (auto& pair : actor_hud_attachments)
+		{
+			script_attachment* att = pair.second;
+			if (att->GetType() == eSA_HUD)
+			{
+				bool m2 = att->GetParentBone() < 21;
+				att->UpdateXFORM(m2 ? m_model_2->dcast_PKinematics() : m_model->dcast_PKinematics(), m2 ? &m_transform_2 : &m_transform);
+			}
+		}
+	}
 }
 
 void player_hud::net_Relcase(CObject* obj)

@@ -15,7 +15,10 @@ struct ControllerRecoilConfig
 // Axis order is horizontal/yaw, vertical/pitch.
 struct ControllerRecoilState
 {
-	std::array<double, 2> target{}, current{}, inputCompensation{}, delta{};
+	std::array<double, 2> target{};
+	std::array<double, 2> current{};
+	std::array<double, 2> inputCompensation{};
+	std::array<double, 2> delta{};
 	bool firingActive = false;
 };
 

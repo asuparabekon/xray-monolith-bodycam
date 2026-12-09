@@ -282,4 +282,17 @@ IC void CBackend::set_Constants(R_constant_table* C)
 	}
 }
 
+IC void CBackend::reload_Constants()
+{
+	if (!ctable)
+		return;
+	for (auto& entry : ctable->table)
+	{
+		R_constant* Cs = &*entry;
+		VERIFY(Cs);
+		if (Cs && Cs->handler)
+			Cs->handler->setup(Cs);
+	}
+}
+
 #endif	//	dx9R_Backend_Runtime_included

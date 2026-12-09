@@ -10,7 +10,10 @@ namespace BodycamReference
 {
 namespace
 {
-constexpr double kMinYawRate = 90, kMaxYawRate = 270, kMinRotateRate = float(1.15), kMaxRotateRate = 3;
+constexpr double kMinYawRate = 90;
+constexpr double kMaxYawRate = 270;
+constexpr double kMinRotateRate = float(1.15);
+constexpr double kMaxRotateRate = 3;
 std::optional<unsigned> Select(const std::vector<std::optional<RelevantSequenceSnapshot>>& players)
 {
 	std::optional<unsigned> selected;
@@ -32,7 +35,8 @@ std::optional<unsigned> Select(const std::vector<std::optional<RelevantSequenceS
 AutomaticSequenceResult AutomaticSequenceTransition(
 	const std::vector<std::optional<RelevantSequenceSnapshot>>& players, double triggerTime, double duration, bool conduit)
 {
-	const float trigger = float(triggerTime), crossfade = float(duration);
+	const float trigger = float(triggerTime);
+	const float crossfade = float(duration);
 	AutomaticSequenceResult result;
 	result.playerIndex = Select(players);
 	if (!result.playerIndex)
@@ -99,7 +103,8 @@ void RotateSequencePlayer::Initialize(RotateNodeInput input)
 }
 RotateSequenceRecord RotateSequencePlayer::Update(double weight, double rootWeight, RotateNodeInput input)
 {
-	const float w = float(weight), root = float(rootWeight);
+	const float w = float(weight);
+	const float root = float(rootWeight);
 	state_.blendWeight = w;
 	state_.relevanceFlag = state_.relevanceFlag || w >= kBlendFull;
 	CopyInputs(input);
@@ -109,7 +114,8 @@ RotateSequenceRecord RotateSequencePlayer::Update(double weight, double rootWeig
 void RotateSequencePlayer::Tick(const RotateSequenceRecord& record, double seconds)
 {
 	const float dt = float(seconds);
-	const float previous = state_.accumulator, delta = record.rate * dt;
+	const float previous = state_.accumulator;
+	const float delta = record.rate * dt;
 	if (delta != 0)
 	{
 		float time = previous + delta;

@@ -1,0 +1,29 @@
+// The display-size G-buffer for the passes after the upscale, from the nearest render-size texel.
+#include "common.h"
+
+Texture2D s_scene_depth;
+Texture2D s_scene_position;
+Texture2D s_scene_albedo;
+Texture2D s_scene_motion;
+uniform float4 upscaler_scale; // xy render size / display size, zw render-pixel jitter offset
+uniform float4 upscaler_mv_jitter; // xy UV jitter delta to remove from MVs, zw max render texel coord
+
+struct resolved
+{
+	float4 position : SV_Target0;
+	float4 albedo : SV_Target1;
+	float4 motion : SV_Target2;
+	float depth : SV_Depth;
+};
+
+resolved main(p_screen I, float4 pos2d : SV_POSITION)
+{
+	const int3 texel = int3(clamp(pos2d.xy * upscaler_scale.xy + upscaler_scale.zw, 0.0, upscaler_mv_jitter.zw), 0);
+	resolved O;
+	O.position = s_scene_position.Load(texel);
+	O.albedo = s_scene_albedo.Load(texel);
+	O.motion = s_scene_motion.Load(texel);
+	O.motion.xy -= upscaler_mv_jitter.xy;
+	O.depth = s_scene_depth.Load(texel).x;
+	return O;
+}

@@ -12,7 +12,6 @@ struct PipInput
 struct PipView
 {
 	bool active = false;
-	bool freeze_world_pose = false;
 	float main_fov = 0.f;
 };
 
@@ -22,7 +21,6 @@ struct PipRuntimeState
 	bool true_pip_enabled = false;
 	bool geometry_ready = false;
 	bool viewport_active = false;
-	bool world_camera_effects = false;
 	float main_fov = 0.f;
 };
 

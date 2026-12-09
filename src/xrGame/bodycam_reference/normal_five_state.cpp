@@ -8,10 +8,13 @@ namespace BodycamReference
 namespace
 {
 // Ids of the source graph's transition rules; SelectTransition evaluates each.
-constexpr int kFirstDelegate = 113, kLastDelegate = 118;
+constexpr int kFirstDelegate = 113;
+constexpr int kLastDelegate = 118;
 }
 NormalStateMachine::NormalStateMachine(NormalMachineDefinition machine, std::function<void(const NormalStateChange&)> change)
-	: LocomotionMachine(5, 0, std::vector<float>(5), true, 3), machine_(std::move(machine)), onStateChange_(std::move(change))
+	: LocomotionMachine(5, 0, std::vector<float>(5), true, 3),
+	  machine_(std::move(machine)),
+	  onStateChange_(std::move(change))
 {
 	for (unsigned state = 0; state < 5; ++state)
 		for (const auto& link : machine_.states[state].links)
@@ -36,12 +39,24 @@ std::optional<LocomotionTransitionChoice> NormalStateMachine::SelectTransition(b
 		{
 			switch (link.delegate)
 			{
-			case 113: canTake = rotateLeft_; break;
-			case 114: canTake = rotateRight_; break;
-			case 115: canTake = move; break;
-			case 116: canTake = !move && PublicWeight(1) == 1; break;
-			case 117: canTake = !move; break;
-			default: canTake = PublicWeight(2) == 1; break; // 118
+			case 113:
+				canTake = rotateLeft_;
+				break;
+			case 114:
+				canTake = rotateRight_;
+				break;
+			case 115:
+				canTake = move;
+				break;
+			case 116:
+				canTake = !move && PublicWeight(1) == 1;
+				break;
+			case 117:
+				canTake = !move;
+				break;
+			default:
+				canTake = PublicWeight(2) == 1;
+				break; // 118
 			}
 		}
 		if (canTake != link.desired)

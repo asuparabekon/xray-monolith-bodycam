@@ -10,11 +10,15 @@ using RecoilChannels = std::array<double, 6>;
 using RecoilCurves = std::array<RecoilCurve, 6>;
 struct RecoilTimelineState
 {
-	RecoilChannels value{}, base{}, targets{};
+	RecoilChannels value{};
+	RecoilChannels base{};
+	RecoilChannels targets{};
 	std::array<bool, 6> returning{};
-	float position = 0, length = 0;
+	float position = 0;
+	float length = 0;
 	double playRate = 1;
-	std::uint64_t eventCount = 0, playCount = 0;
+	std::uint64_t eventCount = 0;
+	std::uint64_t playCount = 0;
 	bool active = false;
 };
 class RecoilTimeline

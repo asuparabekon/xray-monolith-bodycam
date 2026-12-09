@@ -1,6 +1,7 @@
 // Operation order and float width reproduce the source bit for bit; the replay tests cover them.
 #include "movement.h"
 #include "constants.h"
+#include "scalar_math.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -11,10 +12,6 @@ namespace
 {
 constexpr double kMinAnalogWalkSpeed = 25;
 constexpr unsigned kMaxWalkingSteps = 8;
-double F(double v)
-{
-	return static_cast<float>(v);
-}
 double Clamp(double v, double a, double b)
 {
 	return std::max(a, std::min(b, v));
@@ -49,7 +46,10 @@ bool Finite(PlanarVector v)
 }
 PlanarVector FixDiagonal(double x, double y)
 {
-	const auto boost = [](double v) { return 1 + (F(1.2) - 1) * Clamp(std::abs(v) / F(.6), 0, 1); };
+	const auto boost = [](double v)
+	{
+		return 1 + (F(1.2) - 1) * Clamp(std::abs(v) / F(.6), 0, 1);
+	};
 	return { Clamp(x * boost(y), -1, 1), Clamp(y * boost(x), -1, 1) };
 }
 PlanarVector PlayerMovementInput(double x, double y, double cachedYaw, int movementState, const MovementBasisProvider& provider)
@@ -57,19 +57,23 @@ PlanarVector PlayerMovementInput(double x, double y, double cachedYaw, int movem
 	if (movementState != 1 && movementState != 2)
 		return {};
 	const auto fixed = FixDiagonal(x, y);
-	const double right = F(fixed.x), forward = F(fixed.y);
+	const double right = F(fixed.x);
+	const double forward = F(fixed.y);
 	if (provider)
 	{
 		const auto basis = provider(cachedYaw);
 		return { basis.forward.x * forward + basis.right.x * right, basis.forward.y * forward + basis.right.y * right };
 	}
-	const double yaw = F(cachedYaw) * kPi / 180, c = std::cos(yaw), s = std::sin(yaw);
+	const double yaw = F(cachedYaw) * kPi / 180;
+	const double c = std::cos(yaw);
+	const double s = std::sin(yaw);
 	return { c * forward - s * right, s * forward + c * right };
 }
 PlanarInput PlanarAcceleration(PlanarVector input, double maximum)
 {
 	maximum = F(maximum);
-	const double squared = Square(input), factor = squared > 1 ? 1 / std::sqrt(squared) : 1;
+	const double squared = Square(input);
+	const double factor = squared > 1 ? 1 / std::sqrt(squared) : 1;
 	const PlanarVector a{ input.x * factor * maximum, input.y * factor * maximum };
 	const double n = Square(a);
 	return { a, n > 0 && maximum > F(1e-8) ? F(Clamp(std::sqrt(n) * (1 / maximum), 0, 1)) : 0 };
@@ -132,7 +136,8 @@ int AllowedGait(int stance, int rotation, int desired, bool sprintAllowed)
 MovementSettings DynamicMovementSettings(
 	double speed, int allowed, const MovementRow& row, double weaponSpeed, const MovementCurveSampler& sample)
 {
-	const double mapped = MappedMovementSpeed(speed, row), multiplier = weaponSpeed != 0 ? weaponSpeed : 1;
+	const double mapped = MappedMovementSpeed(speed, row);
+	const double multiplier = weaponSpeed != 0 ? weaponSpeed : 1;
 	const double speeds[]{ row.walk, row.run, row.sprint };
 	return { mapped, F(speeds[allowed] * multiplier), F(sample(0, F(mapped))), F(sample(1, F(mapped))), F(sample(2, F(mapped))) };
 }
@@ -146,9 +151,11 @@ PlanarVector CalculatePlanarVelocity(PlanarVector v, PlanarVector acceleration, 
 	dt = F(dt);
 	if (dt < F(1e-6))
 		return v;
-	const double friction = F(std::max(0.0, settings.groundFriction)), braking = F(std::max(0.0, settings.brakingDeceleration));
+	const double friction = F(std::max(0.0, settings.groundFriction));
+	const double braking = F(std::max(0.0, settings.brakingDeceleration));
 	const double maxInput = F(std::max(F(F(settings.maxWalkSpeed) * F(settings.analogInputModifier)), kMinAnalogWalkSpeed));
-	const bool zero = acceleration.x == 0 && acceleration.y == 0, over = ExceedsPlanarSpeed(v, maxInput);
+	const bool zero = acceleration.x == 0 && acceleration.y == 0;
+	const bool over = ExceedsPlanarSpeed(v, maxInput);
 	if (zero || over)
 	{
 		const auto old = v;
@@ -170,7 +177,8 @@ PlanarVector CalculatePlanarVelocity(PlanarVector v, PlanarVector acceleration, 
 	else
 	{
 		const auto direction = Normalized(acceleration);
-		const double speed = F(std::sqrt(Square(v))), alpha = std::min(F(dt * friction), 1.0);
+		const double speed = F(std::sqrt(Square(v)));
+		const double alpha = std::min(F(dt * friction), 1.0);
 		v.x -= (v.x - direction.x * speed) * alpha;
 		v.y -= (v.y - direction.y * speed) * alpha;
 	}

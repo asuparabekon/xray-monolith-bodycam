@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include 	"SkeletonCustom.h"
+#include	"../../xrCore/perf_slow_event.h"
 #include	"SkeletonX.h"
 #include	"../../xrEngine/fmesh.h"
 #ifndef _EDITOR
@@ -16,6 +17,9 @@ xrCriticalSection wallmarks_cs;
 #include "../../xrServerEntities/smart_cast.h"
 #else
 #include "../../Include/xrAPI/xrAPI.h"
+#endif
+#ifdef USE_DX11
+#include "../xrRenderDX10/dx10BufferUtils.h"
 #endif
 
 //////////////////////////////////////////////////////////////////////
@@ -160,6 +164,7 @@ CSkeletonX* CKinematics::LL_GetChild(u32 idx)
 
 void CKinematics::Load(const char* N, IReader* data, u32 dwFlags)
 {
+	PERF_SCOPE("kinematics_load", N);
 	//Msg				("skeleton: %s",N);
 	inherited::Load(N, data, dwFlags);
 
@@ -332,6 +337,11 @@ void CKinematics::Load(const char* N, IReader* data, u32 dwFlags)
 	LL_Validate();
 
 	bones_size = bones->size();
+#if RENDER == R_R4
+	// svp: meshes on a 3DSS eyepiece become scope glass (scope_glass_eyepiece.cpp)
+	extern void scope_glass_mark_eyepiece_glass(CKinematics&);
+	scope_glass_mark_eyepiece_glass(*this);
+#endif
 }
 
 //--DSR-- SilencerOverheat_start
@@ -812,6 +822,32 @@ void CKinematics::AddWallmark(const Fmatrix* parent_xform, const Fvector3& start
 			S->FillVertices(mView, *wm, normal, size, *b_it);
 	}
 
+	// A face skinned to several tested bones is in each bone's face list and was added once per bone; keep the
+	// first copy only (in order), so the decal is one layer.
+	{
+		using WMFace = CSkeletonWallmark::WMFace;
+		static_assert(sizeof(WMFace) == sizeof(Fvector3) * 3 + sizeof(Fvector2) * 3 + sizeof(u16) * 12 + sizeof(float) * 9,
+			"WMFace must have no padding: faces are compared bytewise");
+		auto& faces = wm->m_Faces;
+		xr_vector<u32> order(faces.size());
+		for (u32 i = 0; i < order.size(); i++)
+			order[i] = i;
+		std::sort(order.begin(), order.end(), [&](u32 a, u32 b)
+		{
+			const int c = memcmp(&faces[a], &faces[b], sizeof(WMFace));
+			return c ? c < 0 : a < b;
+		});
+		xr_vector<u8> repeat;
+		repeat.assign(faces.size(), 0);
+		for (u32 i = 1; i < order.size(); i++)
+			repeat[order[i]] = memcmp(&faces[order[i - 1]], &faces[order[i]], sizeof(WMFace)) == 0;
+		u32 kept = 0;
+		for (u32 i = 0; i < faces.size(); i++)
+			if (!repeat[i])
+				faces[kept++] = faces[i];
+		faces.resize(kept);
+	}
+
 	wallmarks.push_back(wm);
 }
 
@@ -822,7 +858,7 @@ struct zero_wm_pred
 
 void CKinematics::CalculateWallmarks()
 {
-	PROF_EVENT("Calculate Wallmarks");
+	PROF_EVENT("Calculate Wallmarks", PROF_CAT(VFX));
 	xrCriticalSectionGuard guard(wallmarks_cs);
 	if (!wallmarks.empty() && (wm_frame != RDEVICE.dwFrame))
 	{
@@ -861,9 +897,94 @@ void CKinematics::CalculateWallmarks()
 	}
 }
 
-void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* & V)
+// skins faces [first_face, first_face + faces) of the mark, three vertices each
+static int wallmark_alpha(CSkeletonWallmark& wm)
 {
-	PROF_EVENT("CKinematics::RenderWallmark");
+	const float w = wm.TimeEnd() == -1.f ? 0.f : (RDEVICE.fTimeGlobal - wm.TimeStart()) / wm.TimeEnd();
+	int aC = iFloor(w * 255.f);
+	clamp(aC, 0, 255);
+	return aC;
+}
+
+// once per frame: is the body still in the pose the cached positions were skinned with?
+void CKinematics::WallmarkPoseCheck(CSkeletonWallmark& wm)
+{
+	if (wm.m_SkinFrame == RDEVICE.dwFrame)
+		return;
+	wm.m_SkinFrame = RDEVICE.dwFrame;
+	const u32 face_count = u32(wm.m_Faces.size());
+	if (wm.m_SkinBones.empty())
+	{
+		for (const CSkeletonWallmark::WMFace& F : wm.m_Faces)
+			for (u32 k = 0; k < 3; k++)
+				for (u32 i = 0; i < 4; i++)
+					wm.m_SkinBones.push_back(F.bone_id[k][i]);
+		std::sort(wm.m_SkinBones.begin(), wm.m_SkinBones.end());
+		wm.m_SkinBones.erase(std::unique(wm.m_SkinBones.begin(), wm.m_SkinBones.end()), wm.m_SkinBones.end());
+	}
+	const u32 n = u32(wm.m_SkinBones.size());
+	bool same = wm.m_SkinDone == face_count && wm.m_SkinPose.size() == n + 1 &&
+		memcmp(&wm.m_SkinPose[n], wm.XFORM(), sizeof(Fmatrix)) == 0;
+	for (u32 i = 0; same && i < n; i++)
+		same = memcmp(&wm.m_SkinPose[i], &LL_GetBoneInstance(wm.m_SkinBones[i]).mRenderTransform, sizeof(Fmatrix)) == 0;
+	if (!same)
+	{
+		wm.m_SkinPose.resize(n + 1);
+		for (u32 i = 0; i < n; i++)
+			wm.m_SkinPose[i] = LL_GetBoneInstance(wm.m_SkinBones[i]).mRenderTransform;
+		wm.m_SkinPose[n] = *wm.XFORM();
+		wm.m_SkinnedPos.resize(face_count * 3);
+		wm.m_SkinDone = 0;
+		wm.m_VBAlpha = -1;
+	}
+	wm.m_SkinReuse = same;
+}
+
+ID3DVertexBuffer* CKinematics::WallmarkBuffer(CSkeletonWallmark& wm)
+{
+#ifdef USE_DX11
+	if (0 == bones || 0 == bone_instances || wm.m_Faces.empty())
+		return nullptr;
+	WallmarkPoseCheck(wm);
+	if (!wm.m_SkinReuse)
+		return nullptr;
+	const int aC = wallmark_alpha(wm);
+	if (wm.m_VBAlpha != aC)
+	{
+		const u32 count = u32(wm.m_Faces.size()) * 3;
+		static xr_vector<FVF::LIT> scratch; // render thread only
+		scratch.resize(count);
+		const u32 color = color_rgba(128, 128, 128, aC);
+		for (u32 v = 0; v < count; v++)
+		{
+			scratch[v].p = wm.m_SkinnedPos[v];
+			scratch[v].t.set(wm.m_Faces[v / 3].uv[v % 3]);
+			scratch[v].color = color;
+		}
+		if (wm.m_VB && wm.m_VBCount == count)
+			HW.pContext->UpdateSubresource(wm.m_VB, 0, nullptr, scratch.data(), 0, 0);
+		else
+		{
+			_RELEASE(wm.m_VB);
+			if (FAILED(dx10BufferUtils::CreateVertexBuffer(&wm.m_VB, scratch.data(), count * sizeof(FVF::LIT), false)))
+			{
+				wm.m_VB = nullptr;
+				return nullptr;
+			}
+			wm.m_VBCount = count;
+		}
+		wm.m_VBAlpha = aC;
+	}
+	wm.XFORM()->transform_tiny(wm.m_Bounds.P, wm.m_LocalBounds.P);
+	return wm.m_VB;
+#else
+	return nullptr;
+#endif
+}
+
+void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* & V, u32 first_face, u32 faces)
+{
+	PROF_EVENT("CKinematics::RenderWallmark", PROF_CAT(VFX));
 	VERIFY(wm);
 	VERIFY(V);
 	VERIFY2(bones, "Invalid visual. Bones already released.");
@@ -871,11 +992,65 @@ void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* 
 
 	if ((wm == 0) || (0 == bones) || (0 == bone_instances)) return;
 
+	const u32 face_count = u32(wm->m_Faces.size());
+	WallmarkPoseCheck(*wm);
+
 	// skin vertices
-	for (u32 f_idx = 0; f_idx < wm->m_Faces.size(); f_idx++)
+	const u32 last_face = _min(first_face + faces, face_count);
+	const u32 color = color_rgba(128, 128, 128, wallmark_alpha(*wm));
+	if (wm->m_SkinReuse)
 	{
-		CSkeletonWallmark::WMFace F = wm->m_Faces[f_idx];
-		float w = wm->TimeEnd() == -1.f ? 0.f : (RDEVICE.fTimeGlobal - wm->TimeStart()) / wm->TimeEnd();
+		for (u32 f_idx = first_face; f_idx < last_face; f_idx++)
+		{
+			const CSkeletonWallmark::WMFace& F = wm->m_Faces[f_idx];
+			for (u32 k = 0; k < 3; k++)
+			{
+				V->p = wm->m_SkinnedPos[f_idx * 3 + k];
+				V->t.set(F.uv[k]);
+				V->color = color;
+				V++;
+			}
+		}
+		wm->XFORM()->transform_tiny(wm->m_Bounds.P, wm->m_LocalBounds.P);
+		return;
+	}
+	SkinWallmarkFaces(*wm, first_face, last_face);
+	for (u32 f_idx = first_face; f_idx < last_face; f_idx++)
+	{
+		const CSkeletonWallmark::WMFace& F = wm->m_Faces[f_idx];
+		for (u32 k = 0; k < 3; k++)
+		{
+			V->p = wm->m_SkinnedPos[f_idx * 3 + k];
+			V->t.set(F.uv[k]);
+			V->color = color;
+			V++;
+		}
+	}
+	// chunks of one mark come in face order; the cache is whole once the last one was skinned with this pose
+	if (first_face == wm->m_SkinDone)
+		wm->m_SkinDone = last_face;
+	wm->XFORM()->transform_tiny(wm->m_Bounds.P, wm->m_LocalBounds.P);
+}
+
+bool CKinematics::WallmarkNeedsSkin(CSkeletonWallmark& wm)
+{
+	if (0 == bones || 0 == bone_instances || wm.m_Faces.empty())
+		return false;
+	WallmarkPoseCheck(wm);
+	return !wm.m_SkinReuse;
+}
+
+void CKinematics::WallmarkSkinned(CSkeletonWallmark& wm)
+{
+	wm.m_SkinDone = u32(wm.m_Faces.size());
+	wm.m_SkinReuse = true;
+}
+
+void CKinematics::SkinWallmarkFaces(CSkeletonWallmark& wm, u32 first_face, u32 last_face)
+{
+	for (u32 f_idx = first_face; f_idx < last_face; f_idx++)
+	{
+		const CSkeletonWallmark::WMFace& F = wm.m_Faces[f_idx];
 		for (u32 k = 0; k < 3; k++)
 		{
 			Fvector P;
@@ -936,15 +1111,9 @@ void CKinematics::RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* 
 				for (int i = 1; i < 4; ++i)
 					P.add(PB[i]);
 			}
-			wm->XFORM()->transform_tiny(V->p, P);
-			V->t.set(F.uv[k]);
-			int aC = iFloor(w * 255.f);
-			clamp(aC, 0, 255);
-			V->color = color_rgba(128, 128, 128, aC);
-			V++;
+			wm.XFORM()->transform_tiny(wm.m_SkinnedPos[f_idx * 3 + k], P);
 		}
 	}
-	wm->XFORM()->transform_tiny(wm->m_Bounds.P, wm->m_LocalBounds.P);
 }
 
 void CKinematics::ClearWallmarks()
@@ -1021,6 +1190,7 @@ int CKinematics::LL_GetBoneGroups(xr_vector<xr_vector<u16>>& groups)
 #ifdef DEBUG
 CSkeletonWallmark::~CSkeletonWallmark()
 {
+	_RELEASE(m_VB);
 		if(used_in_render!=u32(-1))
 		{
 			Msg		("used_in_render=%d",used_in_render);

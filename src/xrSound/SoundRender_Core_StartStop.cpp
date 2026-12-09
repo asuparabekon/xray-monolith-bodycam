@@ -36,8 +36,8 @@ void CSoundRender_Core::i_start(CSoundRender_Emitter* E)
 	//v2v3v4 in
 	if (E->target->get_emitter())
 	{
-		float dist = SoundRender->listener_position().distance_to(E->target->get_emitter()->p_source.position);
-		if (dist > E->target->get_emitter()->p_source.max_distance && !E->target->get_emitter()->b2D)
+		float dist = SoundRender->render_listener_position().distance_to(E->target->get_emitter()->r.p_source.position);
+		if (dist > E->target->get_emitter()->r.p_source.max_distance && !E->target->get_emitter()->r.b2D)
 			E->target->get_emitter()->cancel();
 	}
 	//v2v3v4 out
@@ -58,6 +58,27 @@ void CSoundRender_Core::i_rewind(CSoundRender_Emitter* E)
 	R_ASSERT(E);
 	R_ASSERT(E == E->target->get_emitter());
 	E->target->rewind();
+}
+
+CSoundRender_Target* CSoundRender_Core::steam_audio_borrow_target()
+{
+	// The Steam Audio mix bus plays through one idle target's OpenAL source (steam_audio.cpp).
+	for (auto it = s_targets.rbegin(); it != s_targets.rend(); ++it)
+	{
+		CSoundRender_Target* T = *it;
+		if (!T->get_emitter() && s_targets.size() > 1)
+		{
+			s_targets.erase(std::next(it).base());
+			return T;
+		}
+	}
+	return nullptr;
+}
+
+void CSoundRender_Core::steam_audio_return_target(CSoundRender_Target* T)
+{
+	T->priority = -1;
+	s_targets.push_back(T);
 }
 
 BOOL CSoundRender_Core::i_allow_play(CSoundRender_Emitter* E)

@@ -82,6 +82,7 @@ static void console_execute(lua_State* L, CConsole* c, LPCSTR cmd)
 			float_command->GetBounds(min, max);
 			table["min"] = min;
 			table["max"] = max;
+			table["default"] = float_command->GetDefault();
 			return table;
 		}
 
@@ -91,6 +92,7 @@ static void console_execute(lua_State* L, CConsole* c, LPCSTR cmd)
 			integer_command->GetBounds(min, max);
 			table["min"] = min;
 			table["max"] = max;
+			table["default"] = integer_command->GetDefault();
 			return table;
 		}
 	}
@@ -168,14 +170,11 @@ void console_registrator::script_register(lua_State* L)
 		def("is_svp_active", &is_svp_active),
 		def("svp_detected_offset", &svp_detected_offset),
 		def("svp_detected_obj_mm", &svp_detected_obj_mm),
-		def("svp_optic_api_version", &svp_optic_api_version),
-		def("svp_optic_api_info", &svp_optic_api_info),
-		def("svp_optic_api_has_capability", &svp_optic_api_has_capability),
 		def("svp_optic_api_connect", &svp_optic_api_connect),
 		def("svp_optic_api_describe", &svp_optic_api_describe),
 		def("svp_validate_optic_fields", &svp_validate_optic_fields),
 		def("svp_validate_optic_profile", &svp_validate_optic_profile),
-		def("svp_optic_route_epoch", &svp_optic_route_epoch),
+		def("svp_optic_context_live", &svp_optic_context_live),
 		def("svp_begin_optic_context", &svp_begin_optic_context),
 		def("svp_apply_optic_profile", &svp_apply_optic_profile),
 		def("svp_clear_optic_profile", &svp_clear_optic_profile),

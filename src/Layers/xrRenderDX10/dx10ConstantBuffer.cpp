@@ -9,12 +9,14 @@ dx10ConstantBuffer::~dx10ConstantBuffer()
 	if (Device.m_pRender && DEV)
 		DEV->_DeleteConstantBuffer(this);
 	//	Flush();
-	_RELEASE(m_pBuffer);
-	xr_free(m_pBufferData);
+	for (Slot& s : m_slot)
+	{
+		_RELEASE(s.buffer);
+		xr_free(s.data);
+	}
 }
 
 dx10ConstantBuffer::dx10ConstantBuffer(ID3DShaderReflectionConstantBuffer* pTable)
-	: m_bChanged(true)
 {
 	D3D_SHADER_BUFFER_DESC Desc;
 
@@ -46,10 +48,48 @@ dx10ConstantBuffer::dx10ConstantBuffer(ID3DShaderReflectionConstantBuffer* pTabl
 
 	m_uiMembersCRC = crc32(&m_MembersList[0], Desc.Variables * sizeof(m_MembersList[0]));
 
-	R_CHK(dx10BufferUtils::CreateConstantBuffer(&m_pBuffer, Desc.Size));
-	VERIFY(m_pBuffer);
-	m_pBufferData = xr_malloc(Desc.Size);
-	VERIFY(m_pBufferData);
+	Slot& s = m_slot[render_context::IMMEDIATE];
+	R_CHK(dx10BufferUtils::CreateConstantBuffer(&s.buffer, Desc.Size));
+	VERIFY(s.buffer);
+	s.data = xr_malloc(Desc.Size);
+	VERIFY(s.data);
+}
+
+void dx10ConstantBuffer::RecorderSeed()
+{
+	const Slot& from = m_slot[render_context::IMMEDIATE];
+	Slot& s = m_slot[render_context::RECORDER];
+	if (!s.buffer)
+	{
+		R_CHK(dx10BufferUtils::CreateConstantBuffer(&s.buffer, m_uiBufferSize));
+		s.data = xr_malloc(m_uiBufferSize);
+	}
+	CopyMemory(s.data, from.data, m_uiBufferSize);
+	s.changed = true; // its GPU buffer holds an older recording's data
+	s.touched = false;
+	s.lines.assign((m_uiBufferSize / lineSize + 63) / 64, 0);
+}
+
+void dx10ConstantBuffer::RecorderTake(xr_vector<u8>& data, xr_vector<u64>& lines)
+{
+	Slot& s = m_slot[render_context::RECORDER];
+	data.assign((const u8*)s.data, (const u8*)s.data + m_uiBufferSize);
+	lines = s.lines;
+	std::fill(s.lines.begin(), s.lines.end(), 0);
+	s.touched = false;
+}
+
+void dx10ConstantBuffer::RecorderCopyBack(const u8* data, const u64* lines)
+{
+	Slot& to = m_slot[render_context::IMMEDIATE];
+	const u32 count = (m_uiBufferSize + lineSize - 1) / lineSize;
+	for (u32 line = 0; line < count; ++line)
+		if (lines[line >> 6] >> (line & 63) & 1)
+		{
+			const u32 at = line * lineSize;
+			CopyMemory((u8*)to.data + at, data + at, _min(lineSize, m_uiBufferSize - at));
+		}
+	to.changed = true;
 }
 
 bool dx10ConstantBuffer::Similar(dx10ConstantBuffer& _in)
@@ -84,28 +124,27 @@ bool dx10ConstantBuffer::Similar(dx10ConstantBuffer& _in)
 void dx10ConstantBuffer::Flush()
 {
     extern int ps_r__svp_stats;
-    extern u32 svp_stats_cb_flush;
-    extern u32 svp_stats_cb_flush_map;
-    if (ps_r__svp_stats) ++svp_stats_cb_flush;
-    if (m_bChanged)
+    if (ps_r__svp_stats) ++svp_counters.cb_flush;
+    Slot& s = slot();
+    if (s.changed)
     {
-        if (ps_r__svp_stats) ++svp_stats_cb_flush_map;
+        if (ps_r__svp_stats) ++svp_counters.cb_flush_map;
         void    *pData;
 #ifdef USE_DX11
         D3D11_MAPPED_SUBRESOURCE    pSubRes;
-        CHK_DX(HW.pContext->Map(m_pBuffer, 0, D3D_MAP_WRITE_DISCARD, 0, &pSubRes));
+        CHK_DX(RContext()->Map(s.buffer, 0, D3D_MAP_WRITE_DISCARD, 0, &pSubRes));
         pData = pSubRes.pData;
 #else
         CHK_DX(m_pBuffer->Map(D3D_MAP_WRITE_DISCARD, 0, &pData));
 #endif
         VERIFY(pData);
-        VERIFY(m_pBufferData);
-        CopyMemory(pData, m_pBufferData, m_uiBufferSize);
+        VERIFY(s.data);
+        CopyMemory(pData, s.data, m_uiBufferSize);
 #ifdef USE_DX11
-        HW.pContext->Unmap(m_pBuffer, 0);
+        RContext()->Unmap(s.buffer, 0);
 #else
         m_pBuffer->Unmap();
 #endif
-        m_bChanged = false;
+        s.changed = false;
     }
 }

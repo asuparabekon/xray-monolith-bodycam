@@ -1233,9 +1233,8 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 	//	Set correct depth surface
 	//	It's slow. Make this when shader is created
 	{
-		// minmax and non-minmax pick a different Element, cache both by identity
-		static ref_selement resolved_for = nullptr;
-		if (!ps_r__light_lean || resolved_for != Element)
+		// Minmax and non-minmax select different shader elements.
+		if (!ps_r__light_lean || m_sun_volume_binding != Element)
 		{
 			char* pszSMapName;
 			BOOL b_HW_smap = RImplementation.o.HW_smap;
@@ -1263,7 +1262,7 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 				}
 			}
 			if (ps_r__light_lean)
-				resolved_for = Element;
+				m_sun_volume_binding = Element;
 		}
 	}
 

@@ -69,7 +69,10 @@ ALDeviceList::~ALDeviceList()
 
 void ALDeviceList::Enumerate()
 {
-	int	ALmajor, ALminor, EFXmajor, EFXminor, index;
+	int ALmajor = 0;
+	int ALminor = 0;
+	int EFXmajor = 0;
+	int EFXminor = 0;
 
 	Msg("SOUND: OpenAL: enumerate devices...");
 
@@ -83,12 +86,8 @@ void ALDeviceList::Enumerate()
 	xr_vector<const char*> DeviceOALNameList;
 	auto list_audio_devices = [&DeviceNameList, &DeviceOALNameList](const ALCchar* devices)
 	{
-		const ALCchar* device = devices, * next = devices + 1;
-		size_t len = 0;
-
-		while (device && *device != '\0' && next && *next != '\0')
+		for (const ALCchar* device = devices; device && *device; device += strlen(device) + 1)
 		{
-			len = strlen(device);
 			xr_string cDevice = UTF8_to_CP1251(device);
 
 			// Strip "OpenAL Soft on " or similar prefix (e.g. "Generic Software on ")
@@ -98,9 +97,6 @@ void ALDeviceList::Enumerate()
 
 			DeviceNameList.push_back(cDevice);
 			DeviceOALNameList.push_back(device);
-
-			device += (len + 1);
-			next += (len + 2);
 		}
 	};
 
@@ -109,40 +105,32 @@ void ALDeviceList::Enumerate()
 	DeviceNameList.push_back("Default Device");
 	DeviceOALNameList.push_back(alcGetString(nullptr, ALC_DEFAULT_DEVICE_SPECIFIER));
 
-	// grab function pointers for 1.0-API functions, and if successful proceed to enumerate all devices
 	if (alcIsExtensionPresent(nullptr, "ALC_ENUMERATE_ALL_EXT"))
-	{
 		list_audio_devices(alcGetString(nullptr, ALC_ALL_DEVICES_SPECIFIER));
+	else if (alcIsExtensionPresent(nullptr, "ALC_ENUMERATION_EXT"))
+		list_audio_devices(alcGetString(nullptr, ALC_DEVICE_SPECIFIER));
 
-		xr_strcpy(m_defaultDeviceName, DeviceNameList[0].c_str());
-		Msg("SOUND: OpenAL: system  default SndDevice name is %s", m_defaultDeviceName);
-
-		if (DeviceNameList.size() > 1)
+	xr_strcpy(m_defaultDeviceName, DeviceNameList[0].c_str());
+	for (size_t i = 0; i < DeviceOALNameList.size(); ++i)
+	{
+		const char* name = DeviceOALNameList[i];
+		ALCdevice* device = alcOpenDevice(name);
+		if (!device)
+			continue;
+		ALmajor = ALminor = EFXmajor = EFXminor = 0;
+		alcGetIntegerv(device, ALC_MAJOR_VERSION, 1, &ALmajor);
+		alcGetIntegerv(device, ALC_MINOR_VERSION, 1, &ALminor);
+		if (alcIsExtensionPresent(device, "ALC_EXT_EFX"))
 		{
-			index = 0;
-			// go through device list (each device terminated with a single nullptr, list terminated with double nullptr)
-			for (size_t Iter = 0; Iter < DeviceOALNameList.size(); Iter++)
-			{
-				const char* Device = DeviceOALNameList[Iter];
-				ALCdevice* device = alcOpenDevice(Device);
-				if (device)
-				{
-					if ((Device != nullptr) && xr_strlen(Device) > 0) {
-						alcGetIntegerv(device, ALC_MAJOR_VERSION, sizeof(int), &ALmajor);
-						alcGetIntegerv(device, ALC_MINOR_VERSION, sizeof(int), &ALminor);
-						alcGetIntegerv(device, ALC_EFX_MAJOR_VERSION, sizeof(int), &EFXmajor);
-						alcGetIntegerv(device, ALC_EFX_MINOR_VERSION, sizeof(int), &EFXminor);
-
-						m_devices.push_back(ALDeviceDesc(DeviceNameList[Iter].c_str(), Device, ALminor, ALmajor, EFXminor, EFXmajor));
-						++index;
-					}
-					alcCloseDevice(device);
-				}
-			}
+			alcGetIntegerv(device, ALC_EFX_MAJOR_VERSION, 1, &EFXmajor);
+			alcGetIntegerv(device, ALC_EFX_MINOR_VERSION, 1, &EFXminor);
 		}
+		if (!name || !*name)
+			name = alcGetString(device, ALC_DEVICE_SPECIFIER);
+		if (name && *name)
+			m_devices.emplace_back(DeviceNameList[i].c_str(), name, ALminor, ALmajor, EFXminor, EFXmajor);
+		alcCloseDevice(device);
 	}
-	else
-		Msg("SOUND: OpenAL: EnumerationExtension NOT Present");
 
 	//make token
 	u32 _cnt = GetNumDevices();

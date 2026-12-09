@@ -7,7 +7,8 @@ namespace BodycamReference
 {
 ActionSemantics::ActionSemantics(
 	const std::vector<std::uint8_t>& bytes, std::map<std::uint64_t, unsigned> bindings, std::function<double()> random)
-	: bindings_(std::move(bindings)), random_(std::move(random))
+	: bindings_(std::move(bindings)),
+	  random_(std::move(random))
 {
 	ReferenceAssetReader r(bytes);
 	r.ExpectHeader("BCRACTS1", 1);
@@ -50,7 +51,8 @@ ActionSemantics::ActionSemantics(
 }
 bool ActionSemantics::SameKind(std::uint64_t a, std::uint64_t b) const
 {
-	const auto x = bindings_.find(a), y = bindings_.find(b);
+	const auto x = bindings_.find(a);
+	const auto y = bindings_.find(b);
 	return x != bindings_.end() && y != bindings_.end() && x->second == y->second;
 }
 float ActionSemantics::ReloadSampleWeight() const
@@ -60,20 +62,13 @@ float ActionSemantics::ReloadSampleWeight() const
 		total += sample.weight;
 	return std::min(total, 1.f);
 }
-bool ActionSemantics::Admit(std::uint64_t motion, std::uint64_t generation, bool crouched, bool empty, bool aimed,
-	bool suppressSharedLookDown, std::optional<unsigned> sourceClip)
+bool ActionSemantics::Admit(std::uint64_t motion, unsigned selected, bool crouched, bool aimed, bool suppressSharedLookDown)
 {
-	const auto found = bindings_.find(motion);
-	if (found == bindings_.end())
+	if (!HasMotion(motion))
 		return false;
-	if (lifecycle_.AlreadyAdmitted(motion, generation))
-		return false;
-	unsigned selected = sourceClip.value_or(found->second);
 	if (selected >= clips_.size())
 		throw std::invalid_argument("Action clip index past the end of the package");
-	if (!sourceClip && empty && !clips_[selected].reload && selected + 1 < clips_.size() && !clips_[selected + 1].reload)
-		++selected;
-	const auto admission = lifecycle_.Admit(motion, generation, clips_[selected].reload, selected, suppressSharedLookDown);
+	const auto admission = lifecycle_.Admit(motion, clips_[selected].reload, selected, suppressSharedLookDown);
 	if (admission.continuation)
 	{
 		admitted_[motion] = { admission.clip, true, admission.suppressLookDown };
@@ -96,7 +91,8 @@ bool ActionSemantics::Admit(std::uint64_t motion, std::uint64_t generation, bool
 }
 double ActionSemantics::EnginePlacementWeight() const
 {
-	double total = 0, preserved = 0;
+	double total = 0;
+	double preserved = 0;
 	for (const auto& sample : samples_)
 	{
 		if (!HasMotion(sample.motion) || sample.weight <= 0)
@@ -127,6 +123,8 @@ float ActionSemantics::SharedLookDownWeight(double sourceSeconds, double sourceD
 }
 AnimationCurves ActionSemantics::Apply(const AnimationCurves& base) const
 {
+	if (std::none_of(samples_.begin(), samples_.end(), [&](const ActionSample& s) { return s.weight != 0 && HasMotion(s.motion); }))
+		return base;
 	AnimationCurves weighted;
 	double total = 0;
 	for (const auto& sample : samples_)
@@ -174,8 +172,6 @@ AnimationCurves ActionSemantics::Apply(const AnimationCurves& base) const
 				weighted[curve.first] += value * sample.weight;
 		}
 	}
-	if (total == 0)
-		return base;
 	for (auto& value : weighted)
 		value.second = float(value.second / total);
 	return BlendAnimationCurves(base, weighted, float(std::min(total, 1.)));

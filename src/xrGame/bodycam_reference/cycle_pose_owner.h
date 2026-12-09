@@ -55,6 +55,7 @@ private:
 	const PoseAssetBank& poses_;
 	std::map<unsigned, LocomotionPlayer> blend_;
 	std::map<unsigned, SprintPlayerState> sprint_;
+	std::map<unsigned, std::string> sprintPoseNames_;
 	std::unique_ptr<LocomotionPlayerGroup> group_;
 	std::unique_ptr<CycleDirectionalGraph> graph_;
 	LocomotionPropertyState properties_;

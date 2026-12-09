@@ -181,6 +181,7 @@ void CParticlesObject::Stop(BOOL bDefferedStop)
 
 void CParticlesObject::Update(u32 _dt)
 {
+	PROF_EVENT("CParticlesObject::shedule_Update", PROF_CAT(VFX));
 	inherited::shedule_Update(_dt);
 
 	if (g_dedicated_server)
@@ -236,7 +237,7 @@ float CParticlesObject::shedule_Scale()
 {
 	if (g_dedicated_server) return 5.0f;
 
-	return Device.vCameraPosition.distance_to(Position()) / 200.f;
+	return Device.frame_camera.position.distance_to(Position()) / 200.f;
 }
 
 void CParticlesObject::renderable_Render(IDSGraphManager* DM)

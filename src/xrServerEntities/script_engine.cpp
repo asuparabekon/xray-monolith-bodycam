@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "../xrCore/perf_slow_event.h"
 #include "script_engine.h"
 #include "ai_space.h"
 #include "object_factory.h"
@@ -380,6 +381,8 @@ extern bool unlocalizerPassed;
 
 void CScriptEngine::init()
 {
+    PERF_SCOPE("load_component", "script engine init");
+    PERF_SCOPE("script_init", "CScriptEngine::init");
 #ifdef USE_LUA_STUDIO
     bool lua_studio_connected = !!m_lua_studio_world;
     if (lua_studio_connected)
@@ -412,7 +415,10 @@ void CScriptEngine::init()
 	::luabind::open(lua());
 	::luabind::bind_class_info(lua());
 	setup_callbacks();
-	export_classes(lua());
+    {
+        PERF_SCOPE("lua_exports", "export_classes");
+        export_classes(lua());
+    }
 	setup_auto_load();
 
 #ifdef DEBUG
@@ -541,6 +547,7 @@ void CScriptEngine::process_file(LPCSTR file_name)
 
 void CScriptEngine::process_file(LPCSTR file_name, bool reload_modules)
 {
+	PROF_EVENT("CScriptEngine::process_file", PROF_CAT(Script));
 	m_reload_modules = reload_modules;
 	process_file_if_exists(file_name, true);
 	m_reload_modules = false;

@@ -6,7 +6,8 @@
 #include "HOM.h"
 #include "occRasterizer.h"
 #include "occ_engine.h"
-#include "svp_console.h"
+#include "render_counters.h"
+#include "render_settings.h"
 #include "../../xrEngine/GameFont.h"
 #include "../../xrEngine/GameMtlLib.h"
 
@@ -18,7 +19,7 @@ float psOSSR = .001f;
 
 void __stdcall CHOM::MT_RENDER()
 {
-	PROF_EVENT("Render HOM");
+	PROF_EVENT("Render HOM", PROF_CAT(Visibility));
 
 	xrCriticalSectionGuard guard(m_mt_render_guard);
 	const u32 current_frame = Device.dwFrame;
@@ -326,7 +327,7 @@ void CHOM::Load()
 	S->close();
 	FS.r_close(fs);
 
-	m_terr_attempted = false;
+	m_terr_attempted = true;
 	terrain_load();
 
 	if (ps_r2_ls_flags.test(R2FLAG_EXP_MT_CALC))
@@ -395,20 +396,24 @@ void CHOM::terrain_emit(CFrustum& base, const Fvector& COP)
 	m_terr_hit.clear();
 
 	// the view hull is the camera apex plus the far rectangle, walk only the cells its xz box reaches
-	u32 gi_lo = 0, gi_hi = side - 1, gj_lo = 0, gj_hi = side - 1;
+	u32 gi_lo = 0;
+	u32 gi_hi = side - 1;
+	u32 gj_lo = 0;
+	u32 gj_hi = side - 1;
 	if (cw > EPS_S && ch > EPS_S)
 	{
 		// clip cube corners with d3d z in zero to one, unprojected to world
-		static const Fvector3 clip_corner[8] = {
-			{ -1.f, -1.f, 0.f }, { 1.f, -1.f, 0.f }, { -1.f, 1.f, 0.f }, { 1.f, 1.f, 0.f },
-			{ -1.f, -1.f, 1.f }, { 1.f, -1.f, 1.f }, { -1.f, 1.f, 1.f }, { 1.f, 1.f, 1.f }
-		};
+		static const Fvector3 clip_corner[8] = { { -1.f, -1.f, 0.f }, { 1.f, -1.f, 0.f }, { -1.f, 1.f, 0.f }, { 1.f, 1.f, 0.f },
+			{ -1.f, -1.f, 1.f }, { 1.f, -1.f, 1.f }, { -1.f, 1.f, 1.f }, { 1.f, 1.f, 1.f } };
 		Fmatrix inv;
 		inv.identity();
 		const bool inv_ok = (0 != D3DXMatrixInverse((D3DXMATRIX*)&inv, 0, (D3DXMATRIX*)&Device.mFullTransform));
 		if (inv_ok && _valid(inv))
 		{
-			float x_lo = COP.x, x_hi = COP.x, z_lo = COP.z, z_hi = COP.z;
+			float x_lo = COP.x;
+			float x_hi = COP.x;
+			float z_lo = COP.z;
+			float z_hi = COP.z;
 			for (u32 c = 0; c < 8; ++c)
 			{
 				const Fvector3& q = clip_corner[c];
@@ -418,8 +423,10 @@ void CHOM::terrain_emit(CFrustum& base, const Fvector& COP)
 				const float iw = 1.f / qw;
 				const float wx = (q.x * inv._11 + q.y * inv._21 + q.z * inv._31 + inv._41) * iw;
 				const float wz = (q.x * inv._13 + q.y * inv._23 + q.z * inv._33 + inv._43) * iw;
-				x_lo = _min(x_lo, wx); x_hi = _max(x_hi, wx);
-				z_lo = _min(z_lo, wz); z_hi = _max(z_hi, wz);
+				x_lo = _min(x_lo, wx);
+				x_hi = _max(x_hi, wx);
+				z_lo = _min(z_lo, wz);
+				z_hi = _max(z_hi, wz);
 			}
 			// one cell of slack on each side absorbs the grid quantization
 			const int i0 = _max(0, iFloor((x_lo - m_terr_bounds.min.x) / cw) - 1);
@@ -428,8 +435,10 @@ void CHOM::terrain_emit(CFrustum& base, const Fvector& COP)
 			const int j1 = _min(int(side) - 1, iFloor((z_hi - m_terr_bounds.min.z) / ch) + 1);
 			if (i0 > i1 || j0 > j1)
 				return; // the view box misses the terrain grid outright
-			gi_lo = u32(i0); gi_hi = u32(i1);
-			gj_lo = u32(j0); gj_hi = u32(j1);
+			gi_lo = u32(i0);
+			gi_hi = u32(i1);
+			gj_lo = u32(j0);
+			gj_hi = u32(j1);
 		}
 	}
 
@@ -462,8 +471,7 @@ void CHOM::terrain_emit(CFrustum& base, const Fvector& COP)
 	if (m_terr_hit.empty())
 		return;
 
-	std::sort(m_terr_hit.begin(), m_terr_hit.end(),
-		[](const terr_hit& a, const terr_hit& b) { return a.d2 < b.d2; });
+	std::sort(m_terr_hit.begin(), m_terr_hit.end(), [](const terr_hit& a, const terr_hit& b) { return a.d2 < b.d2; });
 
 	// the masked engine ignores the occTri, terrain never builds one
 	occTri unused;
@@ -569,16 +577,17 @@ void CHOM::Render_DB(CFrustum& base)
 // picks this frame's engines once, no query ever reads the request
 void CHOM::latch_engine(float near_w)
 {
-	const int mode = (ps_r__hom_engine < 0) ? 0 : ((ps_r__hom_engine > 2) ? 2 : ps_r__hom_engine);
+	const int mode = (ps_r__hom_engine <= 0) ? 0 : 1;
 	const int res = (ps_r__hom_moc_res < 0) ? 0 : ((ps_r__hom_moc_res > 3) ? 3 : ps_r__hom_moc_res);
 
 	m_occ_mode = mode;
 	m_occ_time_queries = (ps_r__svp_stats >= 2);
 	m_occ_raster = (1 == mode) ? nullptr : &occ_engine_legacy();
 	m_occ_masked = (0 == mode) ? nullptr : &occ_engine_moc();
-	m_occ_query = (1 == mode) ? m_occ_masked : m_occ_raster;
+	m_occ_query = m_occ_masked ? m_occ_masked : m_occ_raster;
 
-	u32 rw = 0, rh = 0;
+	u32 rw = 0;
+	u32 rh = 0;
 	if (m_occ_masked)
 	{
 		occ_engine_moc_set_res(res);
@@ -603,6 +612,7 @@ void CHOM::latch_engine(float near_w)
 void CHOM::Render(CFrustum& base)
 {
 	if (!bEnabled) return;
+	PROF_EVENT("CHOM::Render", PROF_CAT(Visibility));
 
 	// clip space near from the projection, w carries view z under it
 	const float pz = -Device.mProject._33;
@@ -621,7 +631,7 @@ void CHOM::Render(CFrustum& base)
 	svp_stats_hom_tris_in = 0;
 	svp_stats_hom_tris_emitted = 0;
 	svp_stats_hom_render_us = 0;
-	svp_stats_hom_test_ticks = 0;
+	svp_stats_hom_test_ticks.store(0, std::memory_order_relaxed);
 	svp_stats_hom_terr_cells = 0;
 	svp_stats_hom_terr_emitted = 0;
 	svp_stats_hom_terr_capped = 0;
@@ -641,27 +651,12 @@ void CHOM::Render(CFrustum& base)
 	Device.Statistic->RenderCALC_HOM.End();
 }
 
-// shadow compare bookkeeping, legacy answers and the masked result only feeds the divergence tally
-ICF void hom_shadow_note(BOOL primary, BOOL other)
-{
-	++svp_stats_hom_shadow_queries;
-	if (!!primary != !!other)
-	{
-		++svp_stats_hom_disagree;
-		// legacy culling what the masked engine keeps is the blur artifact direction
-		if (!primary)
-			++svp_stats_hom_dis_keep;
-	}
-}
-
 BOOL CHOM::query_box(const Fbox& B)
 {
 	const u64 t0 = m_occ_time_queries ? CPU::QPC() : 0;
 	BOOL result = m_occ_query->test_box(B);
-	if (2 == m_occ_mode)
-		hom_shadow_note(result, m_occ_masked->test_box(B));
 	if (m_occ_time_queries)
-		svp_stats_hom_test_ticks += CPU::QPC() - t0;
+		svp_stats_hom_test_ticks.fetch_add(CPU::QPC() - t0, std::memory_order_relaxed);
 	return result;
 }
 
@@ -669,10 +664,8 @@ BOOL CHOM::query_poly(const Fvector* v, u32 n)
 {
 	const u64 t0 = m_occ_time_queries ? CPU::QPC() : 0;
 	BOOL result = m_occ_query->test_poly(v, n);
-	if (2 == m_occ_mode)
-		hom_shadow_note(result, m_occ_masked->test_poly(v, n));
 	if (m_occ_time_queries)
-		svp_stats_hom_test_ticks += CPU::QPC() - t0;
+		svp_stats_hom_test_ticks.fetch_add(CPU::QPC() - t0, std::memory_order_relaxed);
 	return result;
 }
 
@@ -719,8 +712,10 @@ BOOL CHOM::visible(vis_data& vis)
 	{
 		// visible	- delay next test, hashed per object and frame so worker and main queries never share a draw
 		u32 h = u32(uintptr_t(&vis) >> 4) ^ (frame_current * 2654435761u);
-		h ^= h >> 15; h *= 2246822519u;
-		h ^= h >> 13; h *= 3266489917u;
+		h ^= h >> 15;
+		h *= 2246822519u;
+		h ^= h >> 13;
+		h *= 3266489917u;
 		h ^= h >> 16;
 		delay = 10 + (h % 15);
 	}

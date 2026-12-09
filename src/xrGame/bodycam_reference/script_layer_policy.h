@@ -9,6 +9,16 @@ namespace BodycamReference
 struct ScriptLayerPolicy
 {
 	std::vector<std::string> referenceSkipped;
+	// Lean layers Classic turns about the camera while aiming (player_hud ClassicAdsLean).
+	std::vector<std::string> classicAdsLean;
+
+	bool ClassicAdsLean(std::string_view name) const
+	{
+		for (const auto& lean : classicAdsLean)
+			if (name == lean)
+				return true;
+		return false;
+	}
 
 	bool Apply(bool reference, std::string_view name) const
 	{

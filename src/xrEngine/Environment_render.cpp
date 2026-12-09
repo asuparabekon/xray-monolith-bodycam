@@ -224,24 +224,10 @@ void CEnvironment::OnDeviceCreate()
 	clouds_geom.create (v_clouds_fvf,RCache.Vertex.Buffer(), RCache.Index.Buffer());
 	*/
 
-	// weathers
-	{
-		EnvsMapIt _I, _E;
-		_I = WeatherCycles.begin();
-		_E = WeatherCycles.end();
-		for (; _I != _E; _I++)
-			for (EnvIt it = _I->second.begin(); it != _I->second.end(); it++)
-				(*it)->on_device_create();
-	}
-	// effects
-	{
-		EnvsMapIt _I, _E;
-		_I = WeatherFXs.begin();
-		_E = WeatherFXs.end();
-		for (; _I != _E; _I++)
-			for (EnvIt it = _I->second.begin(); it != _I->second.end(); it++)
-				(*it)->on_device_create();
-	}
+	// sky and cloud textures: only the descriptors in use (UpdateResidency)
+	for (CEnvDescriptor* d : m_resident)
+		if (d)
+			d->on_device_create();
 
 
 	Invalidate();

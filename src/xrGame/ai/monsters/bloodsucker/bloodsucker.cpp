@@ -24,6 +24,8 @@
 
 #include "../../../PHDestroyable.h"
 #include "../../../CharacterPhysicsSupport.h"
+#include "pch_script.h"
+#include "../../../script_game_object.h"
 
 #ifdef DEBUG
 #	include <dinput.h>
@@ -318,6 +320,8 @@ void CAI_Bloodsucker::reinit()
 	m_visual_default = cNameVisual();
 
 	m_vampire_want_value = 0.f;
+	m_force_vampire = false;
+	m_veto_vampire = false;
 	m_predator = false;
 	m_vis_state = 0;
 
@@ -453,6 +457,12 @@ void CAI_Bloodsucker::SatisfyVampire()
 
 	health = _min(health, conditions().GetMaxHealth());
 	conditions().SetHealth(health);
+
+	// The grab bypasses actor_on_before_hit, so the drain is invisible to every Lua hit seam. Fire a
+	// callback so a mod can attribute the drain to this bloodsucker. The victim is always the actor.
+	::luabind::functor<void> funct;
+	if (ai().script_engine().functor("_G.CBloodsuckerOnVampire", funct))
+		funct(lua_game_object());
 }
 
 void CAI_Bloodsucker::CheckSpecParams(u32 spec_params)
@@ -558,12 +568,6 @@ void CAI_Bloodsucker::set_visibility_state(visibility_t new_state)
 	{
 		start_invisible_predator();
 	}
-	//--DSR-- HeatVision_start
-	/*else if (m_visibility_state == no_visibility)
-	{
-		start_invisible_predator();
-	}*/
-	//--DSR-- HeatVision_end
 	else
 	{
 		sound().play(CAI_Bloodsucker::eChangeVisibility);
@@ -884,13 +888,6 @@ void CAI_Bloodsucker::manual_deactivate()
 extern int ps_r2_heatvision;
 void CAI_Bloodsucker::renderable_Render(IDSGraphManager* DM)
 {
-	//--DSR-- HeatVision_start
-	
-	//if (m_visibility_state != no_visibility)
-	//{
-	//	inherited::renderable_Render();  
-	//}
-
 	if (m_visibility_state != no_visibility || ps_r2_heatvision > 0)
 		inherited::renderable_Render(DM);
 	//--DSR-- HeatVision_end

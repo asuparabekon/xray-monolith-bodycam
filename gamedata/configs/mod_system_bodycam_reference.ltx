@@ -1,4 +1,4 @@
-; Bodycam Reference mode: character assets and the scope effects profile.
+; Bodycam Reference mode: character assets, host tuning and the scope effects profile.
 ; Paths are relative to gamedata. The character assets are installed separately.
 [bodycam_reference_character]
 native_action_semantics = bodycam_reference\character\action-semantics.bin
@@ -31,6 +31,8 @@ recoil_budget_sniper = 0.05
 ; Script layers skipped while Reference drives the hands. The crouch additive also lowers the gun when looking up;
 ; Reference poses pitch and stance itself.
 reference_skipped_script_layers = liz\liz_hands_crouch_additive.anm, liz/liz_hands_crouch_additive.anm
+; Lean layers Classic keeps turning about the camera while aiming (Weapon Inertia Expanded's lean additives).
+classic_ads_lean_script_layers = liz\liz_hands_lean_l_additive.anm, liz\liz_hands_lean_r_additive.anm
 
 [bodycam_reference_effects]
 source_baseline_eye_m = 9.999999994736442e-12, 5.999999999062311e-9, -0.04286755

@@ -1,15 +1,8 @@
-#if defined(SVP_TEST_CLIENT)
-#include "../xrCore/xrCore.h"
-#ifndef ENGINE_API
-#define ENGINE_API
-#endif
-#include "svp_state.h"
-#else
 #include "stdafx.h"
-#endif
 
 #include "svp_reference_optics.h"
 #include "svp_gameplay_cvars.h"
+#include "svp_optic_fields.h"
 namespace
 {
 xrCriticalSection referenceOpticsLock;
@@ -26,8 +19,7 @@ bool svp_reference_optics_read(SvpReferenceOpticsFrame& output)
 bool svp_reference_optics_publish(const SvpReferenceOpticsFrame& input)
 {
 	xrCriticalSectionGuard lock(&referenceOpticsLock);
-	if (referenceOptics.enabled && referenceOptics.frame == input.frame &&
-		referenceOptics.session == input.session)
+	if (referenceOptics.enabled && referenceOptics.frame == input.frame && referenceOptics.session == input.session)
 		return false;
 	referenceOptics = input;
 	return true;
@@ -37,39 +29,6 @@ void svp_reference_optics_clear()
 {
 	xrCriticalSectionGuard lock(&referenceOpticsLock);
 	referenceOptics = {};
-}
-
-bool CSecondVPParams::MatchesOpticConfig(const WeaponPoseSnapshot& pose,
-	const OpticConfig& config)
-{
-	if (pose.optic_typed != config.typed_route)
-		return false;
-	return !pose.optic_typed || (pose.optic_config_valid && config.valid &&
-		pose.optic_context_token == config.context_token &&
-		pose.optic_config_generation == config.generation &&
-		pose.optic_route_epoch == config.route_epoch);
-}
-
-bool CSecondVPParams::MatchesOpticConfig(const SightSnapshot& sight,
-	const OpticConfig& config)
-{
-	if (sight.optic_typed != config.typed_route)
-		return false;
-	return !sight.optic_typed || (sight.optic_config_valid && config.valid &&
-		sight.optic_context_token == config.context_token &&
-		sight.optic_config_generation == config.generation &&
-		sight.optic_route_epoch == config.route_epoch);
-}
-
-bool CSecondVPParams::SameOpticConfig(const WeaponPoseSnapshot& pose,
-	const SightSnapshot& sight)
-{
-	if (pose.optic_typed != sight.optic_typed)
-		return false;
-	return !pose.optic_typed || (pose.optic_config_valid && sight.optic_config_valid &&
-		pose.optic_context_token == sight.optic_context_token &&
-		pose.optic_config_generation == sight.optic_config_generation &&
-		pose.optic_route_epoch == sight.optic_route_epoch);
 }
 
 void CSecondVPParams::PublishWeaponPose(const WeaponPoseSnapshot& pose)
@@ -126,130 +85,54 @@ void CSecondVPParams::ReadFireTraces(FireTrace (&traces)[16]) const
 
 namespace
 {
-using EFieldType = CSecondVPParams::EOpticFieldType;
-using EFieldId = CSecondVPParams::EOpticFieldId;
-using SObjectMemberDescriptor = CSecondVPParams::OpticObjectMemberDescriptor;
-using SFieldDescriptor = CSecondVPParams::OpticFieldDescriptor;
+using namespace svp_optic_schema;
 
-constexpr auto field_integer = CSecondVPParams::optic_type_integer;
-constexpr auto field_number = CSecondVPParams::optic_type_number;
-constexpr auto field_boolean = CSecondVPParams::optic_type_boolean;
-constexpr auto field_string = CSecondVPParams::optic_type_string;
-constexpr auto field_objective = CSecondVPParams::optic_type_objective;
-constexpr auto field_mode = CSecondVPParams::optic_type_mode;
-constexpr auto type_magnifications = CSecondVPParams::optic_type_magnifications;
-constexpr auto field_lane = CSecondVPParams::optic_type_lane;
-constexpr auto type_sources = CSecondVPParams::optic_type_sources;
+constexpr SObjectMemberDescriptor s_objective_members[] = { { "x", true, true, -8.0, 64.0, false, false },
+	{ "y", true, true, -8.0, 64.0, false, false }, { "z", true, true, 0.0, 64.0, true, false },
+	{ "radius", true, true, 0.0, 64.0, true, false } };
 
-constexpr auto field_schema_version = CSecondVPParams::optic_field_schema_version;
-constexpr auto field_context_token = CSecondVPParams::optic_field_context_token;
-constexpr auto field_context = CSecondVPParams::optic_field_context;
-constexpr auto field_weapon = CSecondVPParams::optic_field_weapon;
-constexpr auto field_weapon_id = CSecondVPParams::optic_field_weapon_id;
-constexpr auto field_scope = CSecondVPParams::optic_field_scope;
-constexpr auto field_diagnostic_scope = CSecondVPParams::optic_field_diagnostic_scope;
-constexpr auto field_identity_source = CSecondVPParams::optic_field_identity_source;
-constexpr auto field_zoom_type = CSecondVPParams::optic_field_zoom_type;
-constexpr auto field_profile_id = CSecondVPParams::optic_field_profile_id;
-constexpr auto field_spec_section = CSecondVPParams::optic_field_spec_section;
-constexpr auto field_model = CSecondVPParams::optic_field_model;
-constexpr auto field_binding = CSecondVPParams::optic_field_binding;
-constexpr auto field_binding_section = CSecondVPParams::optic_field_binding_section;
-constexpr auto field_reticle_type = CSecondVPParams::optic_field_reticle_type;
-constexpr auto field_hybrid_reflex = CSecondVPParams::optic_field_hybrid_reflex;
-constexpr auto field_objective_offset = CSecondVPParams::optic_field_objective_offset;
-constexpr auto field_objective_mm = CSecondVPParams::optic_field_objective_mm;
-constexpr auto field_middle_grey = CSecondVPParams::optic_field_middle_grey;
-constexpr auto field_adapt_speed = CSecondVPParams::optic_field_adapt_speed;
-constexpr auto field_convergence_limit_m = CSecondVPParams::optic_field_convergence_limit_m;
-constexpr auto field_tunneling_parallax = CSecondVPParams::optic_field_tunneling_parallax;
-constexpr auto field_tunneling_min = CSecondVPParams::optic_field_tunneling_min;
-constexpr auto field_tunneling_max = CSecondVPParams::optic_field_tunneling_max;
-constexpr auto field_tunneling_softness = CSecondVPParams::optic_field_tunneling_softness;
-constexpr auto field_tracking_speed = CSecondVPParams::optic_field_tracking_speed;
-constexpr auto field_tracking_accel = CSecondVPParams::optic_field_tracking_accel;
-constexpr auto field_tracking_limit = CSecondVPParams::optic_field_tracking_limit;
-constexpr auto field_eye_relief_low = CSecondVPParams::optic_field_eye_relief_low;
-constexpr auto field_eye_relief_high = CSecondVPParams::optic_field_eye_relief_high;
-constexpr auto field_exit_pupil_low = CSecondVPParams::optic_field_exit_pupil_low;
-constexpr auto field_exit_pupil_high = CSecondVPParams::optic_field_exit_pupil_high;
-constexpr auto field_pupil_parity = CSecondVPParams::optic_field_pupil_parity;
-constexpr auto field_pupil_field_low = CSecondVPParams::optic_field_pupil_field_low;
-constexpr auto field_pupil_field_high = CSecondVPParams::optic_field_pupil_field_high;
-constexpr auto field_transmission = CSecondVPParams::optic_field_transmission;
-constexpr auto field_twilight_strength = CSecondVPParams::optic_field_twilight_strength;
-constexpr auto field_physical_min = CSecondVPParams::optic_field_physical_min;
-constexpr auto field_physical_max = CSecondVPParams::optic_field_physical_max;
-constexpr auto field_eye_coupling = CSecondVPParams::optic_field_eye_coupling;
-constexpr auto field_reticle_illum = CSecondVPParams::optic_field_reticle_illum;
-constexpr auto field_magnification_mode = CSecondVPParams::optic_field_magnification_mode;
-constexpr auto field_magnifications = CSecondVPParams::optic_field_magnifications;
-constexpr auto field_mod_lane = CSecondVPParams::optic_field_mod_lane;
-constexpr auto field_sources = CSecondVPParams::optic_field_sources;
-constexpr auto field_count = CSecondVPParams::optic_field_count;
-
-constexpr SObjectMemberDescriptor s_objective_members[] =
-{
-	{ "x", true, true, -8.0, 64.0, false, false },
-	{ "y", true, true, -8.0, 64.0, false, false },
-	{ "z", true, true, 0.0, 64.0, true, false },
-	{ "radius", true, true, 0.0, 64.0, true, false }
-};
-
-constexpr SObjectMemberDescriptor s_lane_members[] =
-{
-	{ "x", true, false, 0.0, 0.0, false, false },
-	{ "y", true, false, 0.0, 0.0, false, false },
-	{ "z", true, false, 0.0, 0.0, false, false },
-	{ "w", true, false, 0.0, 0.0, false, false }
-};
+constexpr SObjectMemberDescriptor s_lane_members[] = { { "x", true, false, 0.0, 0.0, false, false },
+	{ "y", true, false, 0.0, 0.0, false, false }, { "z", true, false, 0.0, 0.0, false, false },
+	{ "w", true, false, 0.0, 0.0, false, false } };
 
 constexpr LPCSTR s_magnification_modes[] = { "fixed", "continuous", "detent" };
 
 #define SVP_INT(id, name, req, reg, src, low, high) \
-	{ id, name, field_integer, req, reg, src, low, high, 0, 0, 0, true, false, false, \
-		false, false, false, nullptr, 0, nullptr, 0, nullptr, false, 0, "" }
+	{ id, name, type_integer, req, reg, src, low, high, 0, 0, 0, true, false, false, false, false, false, nullptr, 0, nullptr, 0, nullptr, \
+		false, 0, "" }
 #define SVP_NUM(id, name, req, reg, src, low, high, zero, exclusive, rule) \
-	{ id, name, field_number, req, reg, src, low, high, 0, 0, 0, true, false, zero, \
-		exclusive, false, false, nullptr, 0, nullptr, 0, nullptr, false, 0, rule }
+	{ id, name, type_number, req, reg, src, low, high, 0, 0, 0, true, false, zero, exclusive, false, false, nullptr, 0, nullptr, 0, \
+		nullptr, false, 0, rule }
 #define SVP_BOOL(id, name, req, reg, src) \
-	{ id, name, field_boolean, req, reg, src, 0, 0, 0, 0, 0, false, false, false, \
-		false, false, false, nullptr, 0, nullptr, 0, nullptr, false, 0, "" }
+	{ id, name, type_boolean, req, reg, src, 0, 0, 0, 0, 0, false, false, false, false, false, false, nullptr, 0, nullptr, 0, nullptr, \
+		false, 0, "" }
 #define SVP_STR(id, name, req, cap) \
-	{ id, name, field_string, req, false, false, 0, 0, cap, 0, 0, false, false, false, \
-		false, false, true, nullptr, 0, nullptr, 0, nullptr, false, 0, "" }
+	{ id, name, type_string, req, false, false, 0, 0, cap, 0, 0, false, false, false, false, false, true, nullptr, 0, nullptr, 0, nullptr, \
+		false, 0, "" }
 #define SVP_OBJECT(id, name, req, reg, src, fields) \
-	{ id, name, field_objective, req, reg, src, 0, 0, 0, 0, 0, true, false, false, \
-		false, false, false, fields, _countof(fields), nullptr, 0, nullptr, false, 0, "" }
+	{ id, name, type_objective, req, reg, src, 0, 0, 0, 0, 0, true, false, false, false, false, false, fields, _countof(fields), nullptr, \
+		0, nullptr, false, 0, "" }
 #define SVP_LANE(id, name, req, reg, src, fields) \
-	{ id, name, field_lane, req, reg, src, 0, 0, 0, 0, 0, true, false, false, \
-		false, false, false, fields, _countof(fields), nullptr, 0, nullptr, false, 0, "" }
+	{ id, name, type_lane, req, reg, src, 0, 0, 0, 0, 0, true, false, false, false, false, false, fields, _countof(fields), nullptr, 0, \
+		nullptr, false, 0, "" }
 #define SVP_ENUM(id, name, req, reg, src, values, rule) \
-	{ id, name, field_mode, req, reg, src, 0, 0, 0, 0, 0, false, false, false, \
-		false, false, false, nullptr, 0, values, _countof(values), nullptr, false, 0, rule }
+	{ id, name, type_mode, req, reg, src, 0, 0, 0, 0, 0, false, false, false, false, false, false, nullptr, 0, values, _countof(values), \
+		nullptr, false, 0, rule }
 #define SVP_ARRAY(id, name, req, reg, src, amin, amax, low, high, rule) \
-	{ id, name, type_magnifications, req, reg, src, low, high, 0, amin, amax, true, true, false, \
-		true, false, false, nullptr, 0, nullptr, 0, "number", false, 0, rule }
+	{ id, name, type_magnifications, req, reg, src, low, high, 0, amin, amax, true, true, false, true, false, false, nullptr, 0, nullptr, \
+		0, "number", false, 0, rule }
 #define SVP_MAP(id, name, req, value_type, value_non_empty, value_capacity, rule) \
-	{ id, name, type_sources, req, false, false, 0, 0, 0, 0, 0, false, false, false, \
-		false, false, false, nullptr, 0, nullptr, 0, value_type, value_non_empty, value_capacity, rule }
+	{ id, name, type_sources, req, false, false, 0, 0, 0, 0, 0, false, false, false, false, false, false, nullptr, 0, nullptr, 0, \
+		value_type, value_non_empty, value_capacity, rule }
 
-constexpr SFieldDescriptor s_optic_fields[] =
-{
-	SVP_INT(field_schema_version, "schema_version", true, false, false, 3, 3),
-	SVP_INT(field_context_token, "context_token", true, false, false, 1, u32(-1)),
-	SVP_STR(field_context, "context", true, sizeof(string256)),
-	SVP_STR(field_weapon, "weapon", true, sizeof(string128)),
-	SVP_INT(field_weapon_id, "weapon_id", true, false, false, 0, u16(-1)),
-	SVP_STR(field_scope, "scope", false, sizeof(string128)),
+constexpr SFieldDescriptor s_optic_fields[] = { SVP_INT(field_context_token, "context_token", true, false, false, 1, u32(-1)),
+	SVP_STR(field_context, "context", true, sizeof(string256)), SVP_STR(field_weapon, "weapon", true, sizeof(string128)),
+	SVP_INT(field_weapon_id, "weapon_id", true, false, false, 0, u16(-1)), SVP_STR(field_scope, "scope", false, sizeof(string128)),
 	SVP_STR(field_diagnostic_scope, "diagnostic_scope", false, sizeof(string128)),
 	SVP_STR(field_identity_source, "identity_source", true, sizeof(string64)),
-	SVP_INT(field_zoom_type, "zoom_type", true, false, false, 0, u8(-1)),
-	SVP_STR(field_profile_id, "profile_id", true, sizeof(string128)),
-	SVP_STR(field_spec_section, "spec_section", false, sizeof(string128)),
-	SVP_STR(field_model, "model", false, sizeof(string32)),
-	SVP_STR(field_binding, "binding", false, sizeof(string32)),
-	SVP_STR(field_binding_section, "binding_section", false, sizeof(string128)),
+	SVP_INT(field_zoom_type, "zoom_type", true, false, false, 0, u8(-1)), SVP_STR(field_profile_id, "profile_id", true, sizeof(string128)),
+	SVP_STR(field_spec_section, "spec_section", false, sizeof(string128)), SVP_STR(field_model, "model", false, sizeof(string32)),
+	SVP_STR(field_binding, "binding", false, sizeof(string32)), SVP_STR(field_binding_section, "binding_section", false, sizeof(string128)),
 	SVP_INT(field_reticle_type, "reticle_type", true, true, true, 0, u8(-1)),
 	SVP_BOOL(field_hybrid_reflex, "hybrid_reflex", false, true, true),
 	SVP_OBJECT(field_objective_offset, "objective_offset", false, true, true, s_objective_members),
@@ -273,18 +156,23 @@ constexpr SFieldDescriptor s_optic_fields[] =
 	SVP_NUM(field_pupil_field_high, "pupil_field_high", true, true, true, 0, 6, true, false, ""),
 	SVP_NUM(field_transmission, "transmission", true, true, true, 0, 1, true, false, ""),
 	SVP_NUM(field_twilight_strength, "twilight_strength", true, true, true, 0, 1, true, false, ""),
+	SVP_NUM(field_glass_tint_r, "glass_tint_r", false, true, true, 0, 1, true, false, ""),
+	SVP_NUM(field_glass_tint_g, "glass_tint_g", false, true, true, 0, 1, true, false, ""),
+	SVP_NUM(field_glass_tint_b, "glass_tint_b", false, true, true, 0, 1, true, false, ""),
+	SVP_NUM(field_glass_tint_strength, "glass_tint_strength", false, true, true, 0, 1, true, false, ""),
+	SVP_INT(field_lens_coating, "lens_coating", false, true, true, 0, 2),
+	SVP_NUM(field_apparent_field_tangent, "apparent_field_tangent", false, true, true, .001, 4, false, false, ""),
+	SVP_NUM(field_bitmap_field_tangent, "bitmap_field_tangent", false, true, true, .001, 4, false, false, ""),
 	SVP_NUM(field_physical_min, "physical_min", false, true, true, 0, 200, false, true, "optional_pair_order:physical_max"),
 	SVP_NUM(field_physical_max, "physical_max", false, true, true, 0, 200, false, true, "optional_pair_order:physical_min"),
 	SVP_BOOL(field_eye_coupling, "eye_coupling", true, true, true),
 	SVP_NUM(field_reticle_illum, "reticle_illum", true, true, true, 0, 1, true, false, ""),
-	SVP_ENUM(field_magnification_mode, "magnification_mode", false, true, true,
-		s_magnification_modes, "optional_pair_mode_length:magnifications"),
-	SVP_ARRAY(field_magnifications, "magnifications", false, true, true, 1, 16, 0, SVP_MAG_LIMIT,
-		"optional_pair_mode_length:magnification_mode"),
+	SVP_ENUM(field_magnification_mode, "magnification_mode", false, true, true, s_magnification_modes,
+		"optional_pair_mode_length:magnifications"),
+	SVP_ARRAY(
+		field_magnifications, "magnifications", false, true, true, 1, 16, 0, SVP_MAG_LIMIT, "optional_pair_mode_length:magnification_mode"),
 	SVP_LANE(field_mod_lane, "mod_lane", false, true, true, s_lane_members),
-	SVP_MAP(field_sources, "sources", true, "string", true, sizeof(string256),
-		"exact_present_source_required_fields")
-};
+	SVP_MAP(field_sources, "sources", true, "string", true, sizeof(string256), "exact_present_source_required_fields") };
 
 #undef SVP_INT
 #undef SVP_NUM
@@ -322,8 +210,7 @@ constexpr bool svp_source_layout_valid()
 	{
 		if (field.source_required)
 		{
-			if (field.id < field_reticle_type || field.id > field_mod_lane ||
-				static_cast<u32>(field.id - field_reticle_type) != source)
+			if (field.id < field_reticle_type || field.id > field_mod_lane || static_cast<u32>(field.id - field_reticle_type) != source)
 				return false;
 			++source;
 		}
@@ -336,6 +223,32 @@ constexpr bool svp_source_layout_valid()
 static_assert(svp_field_order_valid());
 static_assert(svp_source_count() == CSecondVPParams::optic_value_count);
 static_assert(svp_source_layout_valid());
+
+constexpr bool svp_same_text(LPCSTR left, LPCSTR right)
+{
+	while (*left && *left == *right)
+		++left, ++right;
+	return *left == *right;
+}
+
+// The Lua transport parses each field straight into its native OpticConfig storage.
+using SOpticConfig = CSecondVPParams::OpticConfig;
+static_assert(s_optic_fields[field_context].string_capacity == sizeof(SOpticConfig::context));
+static_assert(s_optic_fields[field_weapon].string_capacity == sizeof(SOpticConfig::weapon));
+static_assert(s_optic_fields[field_scope].string_capacity == sizeof(SOpticConfig::scope));
+static_assert(s_optic_fields[field_diagnostic_scope].string_capacity == sizeof(SOpticConfig::diagnostic_scope));
+static_assert(s_optic_fields[field_identity_source].string_capacity == sizeof(SOpticConfig::identity_source));
+static_assert(s_optic_fields[field_profile_id].string_capacity == sizeof(SOpticConfig::profile_id));
+static_assert(s_optic_fields[field_spec_section].string_capacity == sizeof(SOpticConfig::spec_section));
+static_assert(s_optic_fields[field_model].string_capacity == sizeof(SOpticConfig::model));
+static_assert(s_optic_fields[field_binding].string_capacity == sizeof(SOpticConfig::binding));
+static_assert(s_optic_fields[field_binding_section].string_capacity == sizeof(SOpticConfig::binding_section));
+static_assert(s_optic_fields[field_objective_offset].members && s_optic_fields[field_objective_offset].member_count == 4);
+static_assert(s_optic_fields[field_mod_lane].members && s_optic_fields[field_mod_lane].member_count == 4);
+static_assert(s_optic_fields[field_magnification_mode].enum_values && s_optic_fields[field_magnification_mode].enum_value_count == 3);
+static_assert(s_optic_fields[field_magnifications].array_max <= sizeof(CSecondVPParams::OpticMagnifications::values) / sizeof(float));
+static_assert(svp_same_text(s_optic_fields[field_sources].element_type, "string") &&
+	s_optic_fields[field_sources].element_string_capacity == sizeof(SOpticConfig::source) / CSecondVPParams::optic_value_count);
 static_assert(field_reticle_type - field_reticle_type == CSecondVPParams::optic_reticle_type);
 static_assert(field_hybrid_reflex - field_reticle_type == CSecondVPParams::optic_hybrid_reflex);
 static_assert(field_objective_offset - field_reticle_type == CSecondVPParams::optic_objective_offset);
@@ -359,6 +272,11 @@ static_assert(field_pupil_field_low - field_reticle_type == CSecondVPParams::opt
 static_assert(field_pupil_field_high - field_reticle_type == CSecondVPParams::optic_pupil_field_high);
 static_assert(field_transmission - field_reticle_type == CSecondVPParams::optic_transmission);
 static_assert(field_twilight_strength - field_reticle_type == CSecondVPParams::optic_twilight_strength);
+static_assert(field_glass_tint_r - field_reticle_type == CSecondVPParams::optic_glass_tint_r);
+static_assert(field_glass_tint_g - field_reticle_type == CSecondVPParams::optic_glass_tint_g);
+static_assert(field_glass_tint_b - field_reticle_type == CSecondVPParams::optic_glass_tint_b);
+static_assert(field_glass_tint_strength - field_reticle_type == CSecondVPParams::optic_glass_tint_strength);
+static_assert(field_lens_coating - field_reticle_type == CSecondVPParams::optic_lens_coating);
 static_assert(field_physical_min - field_reticle_type == CSecondVPParams::optic_physical_min);
 static_assert(field_physical_max - field_reticle_type == CSecondVPParams::optic_physical_max);
 static_assert(field_eye_coupling - field_reticle_type == CSecondVPParams::optic_eye_coupling);
@@ -367,7 +285,7 @@ static_assert(field_magnification_mode - field_reticle_type == CSecondVPParams::
 static_assert(field_magnifications - field_reticle_type == CSecondVPParams::optic_magnifications);
 static_assert(field_mod_lane - field_reticle_type == CSecondVPParams::optic_mod_lane);
 
-u64 svp_schema_hash_append(u64 hash, const void* data, size_t size)
+u64 svp_hash_append(u64 hash, const void* data, size_t size)
 {
 	const u8* bytes = static_cast<const u8*>(data);
 	for (size_t i = 0; i < size; ++i)
@@ -376,105 +294,6 @@ u64 svp_schema_hash_append(u64 hash, const void* data, size_t size)
 		hash *= 1099511628211ull;
 	}
 	return hash;
-}
-
-u64 svp_schema_hash_u8(u64 hash, u8 value)
-{
-	return svp_schema_hash_append(hash, &value, sizeof(value));
-}
-
-u64 svp_schema_hash_u16(u64 hash, u16 value)
-{
-	const u8 bytes[] = { static_cast<u8>(value), static_cast<u8>(value >> 8) };
-	return svp_schema_hash_append(hash, bytes, sizeof(bytes));
-}
-
-u64 svp_schema_hash_u32(u64 hash, u32 value)
-{
-	u8 bytes[4] = {};
-	for (u32 i = 0; i < _countof(bytes); ++i)
-		bytes[i] = static_cast<u8>(value >> (i * 8));
-	return svp_schema_hash_append(hash, bytes, sizeof(bytes));
-}
-
-u64 svp_schema_hash_u64(u64 hash, u64 value)
-{
-	u8 bytes[8] = {};
-	for (u32 i = 0; i < _countof(bytes); ++i)
-		bytes[i] = static_cast<u8>(value >> (i * 8));
-	return svp_schema_hash_append(hash, bytes, sizeof(bytes));
-}
-
-u64 svp_schema_hash_double(u64 hash, double value)
-{
-	u64 bits = 0;
-	static_assert(sizeof(bits) == sizeof(value));
-	CopyMemory(&bits, &value, sizeof(bits));
-	return svp_schema_hash_u64(hash, bits);
-}
-
-u64 svp_schema_hash_bool(u64 hash, bool value)
-{
-	return svp_schema_hash_u8(hash, value ? 1 : 0);
-}
-
-u64 svp_schema_hash_text(u64 hash, LPCSTR text)
-{
-	const LPCSTR value = text ? text : "";
-	return svp_schema_hash_append(hash, value, xr_strlen(value) + 1);
-}
-
-LPCSTR svp_native_schema_hash()
-{
-	static string32 value = {};
-	if (value[0])
-		return value;
-
-	u64 hash = 14695981039346656037ull;
-	hash = svp_schema_hash_u32(hash, CSecondVPParams::optic_schema_version);
-	hash = svp_schema_hash_u32(hash, _countof(s_optic_fields));
-	for (const SFieldDescriptor& field : s_optic_fields)
-	{
-		hash = svp_schema_hash_u8(hash, static_cast<u8>(field.id));
-		hash = svp_schema_hash_text(hash, field.name);
-		hash = svp_schema_hash_text(hash, CSecondVPParams::OpticFieldTypeName(field.type));
-		hash = svp_schema_hash_bool(hash, field.required);
-		hash = svp_schema_hash_bool(hash, field.registrable);
-		hash = svp_schema_hash_bool(hash, field.source_required);
-		hash = svp_schema_hash_double(hash, field.minimum);
-		hash = svp_schema_hash_double(hash, field.maximum);
-		hash = svp_schema_hash_u16(hash, field.string_capacity);
-		hash = svp_schema_hash_u8(hash, field.array_min);
-		hash = svp_schema_hash_u8(hash, field.array_max);
-		hash = svp_schema_hash_bool(hash, field.finite);
-		hash = svp_schema_hash_bool(hash, field.ordered);
-		hash = svp_schema_hash_bool(hash, field.allow_zero);
-		hash = svp_schema_hash_bool(hash, field.minimum_exclusive);
-		hash = svp_schema_hash_bool(hash, field.maximum_exclusive);
-		hash = svp_schema_hash_bool(hash, field.non_empty);
-		hash = svp_schema_hash_u8(hash, field.member_count);
-		for (u32 i = 0; i < field.member_count; ++i)
-		{
-			const SObjectMemberDescriptor& member = field.members[i];
-			hash = svp_schema_hash_text(hash, member.name);
-			hash = svp_schema_hash_text(hash, "number");
-			hash = svp_schema_hash_bool(hash, member.finite);
-			hash = svp_schema_hash_bool(hash, member.has_range);
-			hash = svp_schema_hash_double(hash, member.minimum);
-			hash = svp_schema_hash_double(hash, member.maximum);
-			hash = svp_schema_hash_bool(hash, member.minimum_exclusive);
-			hash = svp_schema_hash_bool(hash, member.maximum_exclusive);
-		}
-		hash = svp_schema_hash_u8(hash, field.enum_value_count);
-		for (u32 i = 0; i < field.enum_value_count; ++i)
-			hash = svp_schema_hash_text(hash, field.enum_values[i]);
-		hash = svp_schema_hash_text(hash, field.element_type);
-		hash = svp_schema_hash_bool(hash, field.element_non_empty);
-		hash = svp_schema_hash_u16(hash, field.element_string_capacity);
-		hash = svp_schema_hash_text(hash, field.constraint);
-	}
-	xr_sprintf(value, "%016llx", hash);
-	return value;
 }
 }
 
@@ -487,82 +306,89 @@ LPCSTR CSecondVPParams::OpticFieldTypeName(EOpticFieldType type)
 {
 	switch (type)
 	{
-	case optic_type_integer: return "integer";
-	case optic_type_number: return "number";
-	case optic_type_boolean: return "boolean";
-	case optic_type_string: return "string";
-	case optic_type_objective: return "object";
-	case optic_type_mode: return "enum";
-	case optic_type_magnifications: return "array";
-	case optic_type_lane: return "object";
-	case optic_type_sources: return "map";
-	default: return "unknown";
+	case optic_type_integer:
+		return "integer";
+	case optic_type_number:
+		return "number";
+	case optic_type_boolean:
+		return "boolean";
+	case optic_type_string:
+		return "string";
+	case optic_type_objective:
+		return "object";
+	case optic_type_mode:
+		return "enum";
+	case optic_type_magnifications:
+		return "array";
+	case optic_type_lane:
+		return "object";
+	case optic_type_sources:
+		return "map";
+	default:
+		return "unknown";
 	}
-}
-
-LPCSTR CSecondVPParams::OpticSchemaHash()
-{
-	return svp_native_schema_hash();
-}
-
-static void svp_hash_bytes(u64& hash, const void* data, size_t size)
-{
-	hash = svp_schema_hash_append(hash, data, size);
 }
 
 static u64 svp_hash_optic_config(const CSecondVPParams::OpticConfig& config)
 {
 	u64 hash = 14695981039346656037ull;
-	svp_hash_bytes(hash, &config.has_objective_offset, sizeof(config.has_objective_offset));
-	svp_hash_bytes(hash, &config.has_objective_mm, sizeof(config.has_objective_mm));
-	svp_hash_bytes(hash, &config.has_hybrid_reflex, sizeof(config.has_hybrid_reflex));
-	svp_hash_bytes(hash, &config.hybrid_reflex, sizeof(config.hybrid_reflex));
-	svp_hash_bytes(hash, &config.has_physical_range, sizeof(config.has_physical_range));
-	svp_hash_bytes(hash, &config.has_mod_lane, sizeof(config.has_mod_lane));
-	svp_hash_bytes(hash, &config.zoom_type, sizeof(config.zoom_type));
-	svp_hash_bytes(hash, &config.reticle_type, sizeof(config.reticle_type));
-	svp_hash_bytes(hash, &config.weapon_id, sizeof(config.weapon_id));
-	svp_hash_bytes(hash, &config.objective_offset, sizeof(config.objective_offset));
-	svp_hash_bytes(hash, &config.objective_mm, sizeof(config.objective_mm));
-	svp_hash_bytes(hash, &config.middle_grey, sizeof(config.middle_grey));
-	svp_hash_bytes(hash, &config.adapt_speed, sizeof(config.adapt_speed));
-	svp_hash_bytes(hash, &config.convergence_limit_m, sizeof(config.convergence_limit_m));
-	svp_hash_bytes(hash, &config.tunneling_parallax, sizeof(config.tunneling_parallax));
-	svp_hash_bytes(hash, &config.tunneling_min, sizeof(config.tunneling_min));
-	svp_hash_bytes(hash, &config.tunneling_max, sizeof(config.tunneling_max));
-	svp_hash_bytes(hash, &config.tunneling_softness, sizeof(config.tunneling_softness));
-	svp_hash_bytes(hash, &config.tracking_speed, sizeof(config.tracking_speed));
-	svp_hash_bytes(hash, &config.tracking_accel_mm_s2, sizeof(config.tracking_accel_mm_s2));
-	svp_hash_bytes(hash, &config.tracking_limit_mm, sizeof(config.tracking_limit_mm));
-	svp_hash_bytes(hash, &config.eye_relief_low_mm, sizeof(config.eye_relief_low_mm));
-	svp_hash_bytes(hash, &config.eye_relief_high_mm, sizeof(config.eye_relief_high_mm));
-	svp_hash_bytes(hash, &config.exit_pupil_low_mm, sizeof(config.exit_pupil_low_mm));
-	svp_hash_bytes(hash, &config.exit_pupil_high_mm, sizeof(config.exit_pupil_high_mm));
-	svp_hash_bytes(hash, &config.pupil_parity, sizeof(config.pupil_parity));
-	svp_hash_bytes(hash, &config.pupil_field_low, sizeof(config.pupil_field_low));
-	svp_hash_bytes(hash, &config.pupil_field_high, sizeof(config.pupil_field_high));
-	svp_hash_bytes(hash, &config.transmission, sizeof(config.transmission));
-	svp_hash_bytes(hash, &config.twilight_strength, sizeof(config.twilight_strength));
-	svp_hash_bytes(hash, &config.physical_min, sizeof(config.physical_min));
-	svp_hash_bytes(hash, &config.physical_max, sizeof(config.physical_max));
-	svp_hash_bytes(hash, &config.eye_coupling, sizeof(config.eye_coupling));
-	svp_hash_bytes(hash, &config.reticle_illum, sizeof(config.reticle_illum));
-	svp_hash_bytes(hash, &config.mod_lane, sizeof(config.mod_lane));
-	svp_hash_bytes(hash, &config.magnifications.mode, sizeof(config.magnifications.mode));
-	svp_hash_bytes(hash, &config.magnifications.count, sizeof(config.magnifications.count));
-	svp_hash_bytes(hash, config.magnifications.values,
-		sizeof(config.magnifications.values[0]) * config.magnifications.count);
-	svp_hash_bytes(hash, config.context, sizeof(config.context));
-	svp_hash_bytes(hash, config.weapon, sizeof(config.weapon));
-	svp_hash_bytes(hash, config.scope, sizeof(config.scope));
-	svp_hash_bytes(hash, config.diagnostic_scope, sizeof(config.diagnostic_scope));
-	svp_hash_bytes(hash, config.identity_source, sizeof(config.identity_source));
-	svp_hash_bytes(hash, config.profile_id, sizeof(config.profile_id));
-	svp_hash_bytes(hash, config.spec_section, sizeof(config.spec_section));
-	svp_hash_bytes(hash, config.model, sizeof(config.model));
-	svp_hash_bytes(hash, config.binding, sizeof(config.binding));
-	svp_hash_bytes(hash, config.binding_section, sizeof(config.binding_section));
-	svp_hash_bytes(hash, config.source, sizeof(config.source));
+	auto add = [&hash](const auto& value) { hash = svp_hash_append(hash, &value, sizeof(value)); };
+	add(config.has_objective_offset);
+	add(config.has_objective_mm);
+	add(config.has_hybrid_reflex);
+	add(config.hybrid_reflex);
+	add(config.has_physical_range);
+	add(config.has_mod_lane);
+	add(config.zoom_type);
+	add(config.reticle_type);
+	add(config.weapon_id);
+	add(config.objective_offset);
+	add(config.objective_mm);
+	add(config.middle_grey);
+	add(config.adapt_speed);
+	add(config.convergence_limit_m);
+	add(config.tunneling_parallax);
+	add(config.tunneling_min);
+	add(config.tunneling_max);
+	add(config.tunneling_softness);
+	add(config.tracking_speed);
+	add(config.tracking_accel_mm_s2);
+	add(config.tracking_limit_mm);
+	add(config.eye_relief_low_mm);
+	add(config.eye_relief_high_mm);
+	add(config.exit_pupil_low_mm);
+	add(config.exit_pupil_high_mm);
+	add(config.pupil_parity);
+	add(config.pupil_field_low);
+	add(config.pupil_field_high);
+	add(config.transmission);
+	add(config.twilight_strength);
+	add(config.glass_tint_r);
+	add(config.glass_tint_g);
+	add(config.glass_tint_b);
+	add(config.glass_tint_strength);
+	add(config.lens_coating);
+	add(config.apparent_field_tangent);
+	add(config.bitmap_field_tangent);
+	add(config.physical_min);
+	add(config.physical_max);
+	add(config.eye_coupling);
+	add(config.reticle_illum);
+	add(config.mod_lane);
+	add(config.magnifications.mode);
+	add(config.magnifications.count);
+	hash = svp_hash_append(hash, config.magnifications.values, sizeof(config.magnifications.values[0]) * config.magnifications.count);
+	add(config.context);
+	add(config.weapon);
+	add(config.scope);
+	add(config.diagnostic_scope);
+	add(config.identity_source);
+	add(config.profile_id);
+	add(config.spec_section);
+	add(config.model);
+	add(config.binding);
+	add(config.binding_section);
+	add(config.source);
 	return hash;
 }
 
@@ -574,63 +400,42 @@ static u32 svp_next_nonzero(u32& value)
 	return value;
 }
 
-static u32 svp_peek_next_nonzero(u32 value)
+// the generation after current, skipping zero (the never published record)
+static u32 svp_next_generation(u32 current)
 {
-	return svp_next_nonzero(value);
+	return svp_next_nonzero(current);
 }
 
-static bool svp_optic_identity_matches(u32 context_token,
-	const CSecondVPParams::OpticConfig& config,
-	const CSecondVPParams::OpticConfig& current)
+static bool svp_optic_identity_matches(
+	u32 context_token, const CSecondVPParams::OpticConfig& config, const CSecondVPParams::OpticConfig& current)
 {
-	return context_token && context_token == current.context_token &&
-		!xr_strcmp(config.context, current.context) &&
-		!xr_strcmp(config.weapon, current.weapon) &&
-		config.weapon_id == current.weapon_id &&
-		!xr_strcmp(config.scope, current.scope) &&
-		!xr_strcmp(config.identity_source, current.identity_source) &&
-		!xr_strcmp(config.diagnostic_scope, current.diagnostic_scope) &&
+	return context_token && context_token == current.context_token && !xr_strcmp(config.context, current.context) &&
+		!xr_strcmp(config.weapon, current.weapon) && config.weapon_id == current.weapon_id && !xr_strcmp(config.scope, current.scope) &&
+		!xr_strcmp(config.identity_source, current.identity_source) && !xr_strcmp(config.diagnostic_scope, current.diagnostic_scope) &&
 		config.zoom_type == current.zoom_type;
 }
 
-bool CSecondVPParams::ConnectOpticApi(u32 api, u32 schema)
-{
-	if (api != optic_api_version || schema != optic_schema_version)
-		return false;
-
-	m_optic_api_connected.store(true, std::memory_order_release);
-	return true;
-}
-
+// a scope mode change drops the published optic
 void CSecondVPParams::SetOpticScopeMode(u8 mode)
 {
-	const u8 previous = m_optic_scope_mode.load(std::memory_order_acquire);
-	if (previous == mode)
+	if (m_optic_scope_mode == mode)
 		return;
-	if (!mode)
-		m_optic_scope_mode.store(0, std::memory_order_release);
-
+	m_optic_scope_mode = mode;
 	xrCriticalSectionGuard guard(m_snapshot_lock);
 	ResetOpticConfigLocked();
-	if (mode)
-		m_optic_scope_mode.store(mode, std::memory_order_release);
 }
 
-u32 CSecondVPParams::BeginOpticContext(LPCSTR context, LPCSTR weapon, u32 weapon_id,
-	LPCSTR scope, u8 zoom_type,
-	LPCSTR identity_source, LPCSTR diagnostic_scope)
+u32 CSecondVPParams::BeginOpticContext(
+	LPCSTR context, LPCSTR weapon, u32 weapon_id, LPCSTR scope, u8 zoom_type, LPCSTR identity_source, LPCSTR diagnostic_scope)
 {
-	if (!IsOpticApiEnabled())
+	if (!IsOpticApiConnected())
 		return 0;
 
 	xrCriticalSectionGuard guard(m_snapshot_lock);
-	if (!IsOpticApiEnabled())
-		return 0;
 	OpticConfig next;
 	next.typed_route = true;
 	next.context_token = svp_next_nonzero(m_optic_token_counter);
-	next.generation = svp_next_nonzero(m_optic_generation_counter);
-	next.route_epoch = m_optic_route_epoch.load(std::memory_order_relaxed);
+	next.generation = svp_next_generation(m_optic_accepted.generation);
 	next.session = GetSVPSession();
 	next.zoom_type = zoom_type;
 	next.weapon_id = weapon_id;
@@ -644,13 +449,11 @@ u32 CSecondVPParams::BeginOpticContext(LPCSTR context, LPCSTR weapon, u32 weapon
 	return next.context_token;
 }
 
-bool CSecondVPParams::PrepareOpticConfig(u32 context_token, const OpticConfig& config,
-	OpticPublication& publication)
+bool CSecondVPParams::PrepareOpticConfig(u32 context_token, const OpticConfig& config, OpticPublication& publication)
 {
 	xrCriticalSectionGuard guard(m_snapshot_lock);
 	const u32 session = GetSVPSession();
-	if (!IsOpticApiEnabled() || !m_optic_accepted.typed_route ||
-		m_optic_accepted.session != session ||
+	if (!IsOpticApiConnected() || !m_optic_accepted.typed_route || m_optic_accepted.session != session ||
 		!svp_optic_identity_matches(context_token, config, m_optic_accepted))
 		return false;
 
@@ -658,44 +461,37 @@ bool CSecondVPParams::PrepareOpticConfig(u32 context_token, const OpticConfig& c
 	next.valid = true;
 	next.typed_route = true;
 	next.context_token = context_token;
-	next.route_epoch = m_optic_route_epoch.load(std::memory_order_relaxed);
 	next.frame = u32(-1);
 	next.session = session;
 	next.fingerprint = svp_hash_optic_config(next);
 	publication.base_generation = m_optic_accepted.generation;
-	publication.base_fingerprint = m_optic_accepted.fingerprint;
 	if (m_optic_accepted.valid && next.fingerprint == m_optic_accepted.fingerprint)
 	{
 		publication.accepted = m_optic_accepted;
 		return true;
 	}
 
-	next.generation = svp_peek_next_nonzero(m_optic_generation_counter);
+	next.generation = svp_next_generation(m_optic_accepted.generation);
 	publication.accepted = next;
 	return true;
 }
 
-bool CSecondVPParams::PublishOpticConfig(u32 context_token,
-	const OpticPublication& publication)
+bool CSecondVPParams::PublishOpticConfig(u32 context_token, const OpticPublication& publication)
 {
 	xrCriticalSectionGuard guard(m_snapshot_lock);
 	const u32 session = GetSVPSession();
 	const OpticConfig& next = publication.accepted;
-	if (!IsOpticApiEnabled() || !m_optic_accepted.typed_route ||
-		m_optic_accepted.session != session ||
+	// the base generation names the record this publication was prepared against
+	if (!IsOpticApiConnected() || !m_optic_accepted.typed_route || m_optic_accepted.session != session ||
 		m_optic_accepted.generation != publication.base_generation ||
-		m_optic_accepted.fingerprint != publication.base_fingerprint ||
-		!svp_optic_identity_matches(context_token, next, m_optic_accepted) ||
-		next.route_epoch != m_optic_route_epoch.load(std::memory_order_relaxed) ||
-		next.session != session)
+		!svp_optic_identity_matches(context_token, next, m_optic_accepted) || next.session != session)
 		return false;
 
 	if (m_optic_accepted.valid && next.fingerprint == m_optic_accepted.fingerprint)
 		return next.generation == m_optic_accepted.generation;
-	if (next.generation != svp_peek_next_nonzero(m_optic_generation_counter))
+	if (next.generation != svp_next_generation(m_optic_accepted.generation))
 		return false;
 
-	m_optic_generation_counter = next.generation;
 	m_optic_accepted = next;
 	return true;
 }
@@ -707,8 +503,7 @@ bool CSecondVPParams::ClearOpticConfig(u32 context_token)
 		return false;
 
 	OpticConfig next;
-	next.generation = svp_next_nonzero(m_optic_generation_counter);
-	next.route_epoch = m_optic_route_epoch.load(std::memory_order_relaxed);
+	next.generation = svp_next_generation(m_optic_accepted.generation);
 	next.fingerprint = svp_hash_optic_config(next);
 	m_optic_accepted = next;
 	return true;
@@ -722,14 +517,8 @@ void CSecondVPParams::InvalidateOpticConfig()
 
 void CSecondVPParams::ResetOpticConfigLocked()
 {
-	u32 route_epoch = m_optic_route_epoch.load(std::memory_order_relaxed) + 1;
-	if (!route_epoch)
-		route_epoch = 1;
-	m_optic_route_epoch.store(route_epoch, std::memory_order_release);
-
 	OpticConfig next;
-	next.generation = svp_next_nonzero(m_optic_generation_counter);
-	next.route_epoch = route_epoch;
+	next.generation = svp_next_generation(m_optic_accepted.generation);
 	next.fingerprint = svp_hash_optic_config(next);
 	m_optic_accepted = next;
 }
@@ -744,10 +533,9 @@ bool CSecondVPParams::ReadOpticConfig(OpticConfig& config) const
 void CSecondVPParams::LatchOpticConfig(u32 frame, u32 session)
 {
 	xrCriticalSectionGuard guard(m_snapshot_lock);
-	const u32 route_epoch = m_optic_route_epoch.load(std::memory_order_relaxed);
 	if (m_optic_active.frame == frame)
 		return;
-	const bool enabled = IsOpticApiEnabled();
+	const bool enabled = IsOpticApiConnected();
 	const OpticConfig& source = enabled ? m_optic_accepted : m_optic_neutral;
 	// Published configuration and provenance are immutable within a generation.
 	// Only the frame stamps change while the same optic remains active.
@@ -756,7 +544,6 @@ void CSecondVPParams::LatchOpticConfig(u32 frame, u32 session)
 	m_optic_active.typed_route = enabled;
 	m_optic_active.frame = frame;
 	m_optic_active.session = session;
-	m_optic_active.route_epoch = route_epoch;
 }
 
 const CSecondVPParams::OpticConfig& CSecondVPParams::RenderOpticConfig() const
@@ -764,10 +551,9 @@ const CSecondVPParams::OpticConfig& CSecondVPParams::RenderOpticConfig() const
 	return m_optic_active;
 }
 
-void CSecondVPParams::ReadOpticConfigState(OpticConfig& accepted, OpticConfig& active, u32& route_epoch) const
+void CSecondVPParams::ReadOpticConfigState(OpticConfig& accepted, OpticConfig& active) const
 {
 	xrCriticalSectionGuard guard(m_snapshot_lock);
 	accepted = m_optic_accepted;
 	active = m_optic_active;
-	route_epoch = m_optic_route_epoch.load(std::memory_order_relaxed);
 }

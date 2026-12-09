@@ -153,8 +153,8 @@ void CRenderTarget::phase_luminance()
 		// adaptation so a bright sky or NVG source does not blow the disc, main view is untouched
 		const bool svp_tm = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp;
 		const auto& optic_config = Device.m_SecondViewport.RenderOpticConfig();
-		const float optic_adapt = optic_config.typed_route ? optic_config.adapt_speed : ps_s3ds_adapt_speed;
-		const float optic_mgrey = optic_config.typed_route ? optic_config.middle_grey : ps_s3ds_middle_grey;
+		const float optic_adapt = optic_config.adapt_speed;
+		const float optic_mgrey = optic_config.middle_grey;
 		const float tm_adapt = (svp_tm && optic_adapt > 0.f) ? optic_adapt : ps_r2_tonemap_adaptation;
 		const float tm_mgrey = (svp_tm && optic_mgrey > 0.f) ? optic_mgrey : ps_r2_tonemap_middlegray;
 		f_luminance_adapt = .9f * f_luminance_adapt + .1f * Device.fTimeDelta * tm_adapt;

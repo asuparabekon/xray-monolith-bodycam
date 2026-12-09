@@ -18,6 +18,7 @@ const float JUMP_INCREASE_VELOCITY_RATE = 1.2f;
 CPHActorCharacter::CPHActorCharacter(bool single_game): b_single_game(single_game)
 {
 	SetRestrictionType(rtActor);
+	m_bodycam_physics.scope = true; // Bodycam Movement Physics applies to the actor
 
 	//std::fill(m_restrictors_index,m_restrictors_index+CPHCharacter::rtNone,end(m_restrictors));
 	//m_restrictors_index[CPHCharacter::rtStalker]		=begin(m_restrictors)+0;

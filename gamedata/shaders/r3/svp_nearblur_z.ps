@@ -1,0 +1,11 @@
+// PIP_COMPAT_PATCH svp_nearblur 20261115
+
+// SVP position z into R16F for the near-blur passes, exact since rt_Position is fp16
+#include "common.h"
+
+Texture2D s_nb_pos;
+
+float4 main(p_screen I, float4 pos2d : SV_POSITION) : SV_Target
+{
+	return s_nb_pos.Load(int3(pos2d.xy, 0)).zzzz;
+}

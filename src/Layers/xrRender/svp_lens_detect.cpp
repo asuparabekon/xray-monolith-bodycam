@@ -19,13 +19,14 @@ static void svp_lens_detection_reset(SLensDetection& out, int source)
 	out.eye_center.set(0.f, 0.f, 0.f);
 	out.eye_normal.set(0.f, 0.f, 1.f);
 	out.eye_radius = 0.f;
+	out.eye_recess = 0.f;
 	out.obj_center.set(0.f, 0.f, 0.f);
 	out.obj_radius = 0.f;
 }
 
 // pure pipeline stage, compiles in every renderer, only ever reached from the DX11 query below
-bool svp_lens_fit(const std::vector<svp_v3>& candidates, const svp_v3& axis_seed, int source,
-                  const std::vector<svp_v3>& all_verts, SLensDetection& out)
+bool svp_lens_fit(
+	const std::vector<svp_v3>& candidates, const svp_v3& axis_seed, int source, const std::vector<svp_v3>& all_verts, SLensDetection& out)
 {
 	svp_lens_detection_reset(out, source);
 
@@ -36,6 +37,7 @@ bool svp_lens_fit(const std::vector<svp_v3>& candidates, const svp_v3& axis_seed
 	out.eye_center.set(r.eyepiece.center.x, r.eyepiece.center.y, r.eyepiece.center.z);
 	out.eye_normal.set(r.eyepiece.normal.x, r.eyepiece.normal.y, r.eyepiece.normal.z);
 	out.eye_radius = r.eyepiece.radius;
+	out.eye_recess = svp_tube_march_recess(all_verts, r.eyepiece.center, r.eyepiece.normal, r.eyepiece.radius);
 	out.ok = true;
 
 	SDiscFit obj = r.objective;
@@ -81,7 +83,10 @@ static bool svp_name_is_lens(LPCSTR n)
 	return (strstr(low, "lens") != nullptr) || (strstr(low, "glass") != nullptr);
 }
 
-static inline svp_v3 svp_from(const Fvector& v) { return { v.x, v.y, v.z }; }
+static inline svp_v3 svp_from(const Fvector& v)
+{
+	return { v.x, v.y, v.z };
+}
 
 // append each dedup vertex as its bind-pose model position with the global dominant bone id
 // the stored bone id is a global skeleton id, no palette remap (skinning indexes LL_GetTransform_R by it)
@@ -114,8 +119,15 @@ void CSkeletonX::SVP_GatherVerts(xr_vector<Fvector>& positions, xr_vector<u16>& 
 			const float w2 = 1.f - v[i].w[0] - v[i].w[1];
 			u16 b = v[i].m[0];
 			float best = v[i].w[0];
-			if (v[i].w[1] > best) { best = v[i].w[1]; b = v[i].m[1]; }
-			if (w2 > best) { b = v[i].m[2]; }
+			if (v[i].w[1] > best)
+			{
+				best = v[i].w[1];
+				b = v[i].m[1];
+			}
+			if (w2 > best)
+			{
+				b = v[i].m[2];
+			}
 			bones.push_back(b);
 		}
 	}
@@ -128,9 +140,20 @@ void CSkeletonX::SVP_GatherVerts(xr_vector<Fvector>& positions, xr_vector<u16>& 
 			const float w3 = 1.f - v[i].w[0] - v[i].w[1] - v[i].w[2];
 			u16 b = v[i].m[0];
 			float best = v[i].w[0];
-			if (v[i].w[1] > best) { best = v[i].w[1]; b = v[i].m[1]; }
-			if (v[i].w[2] > best) { best = v[i].w[2]; b = v[i].m[2]; }
-			if (w3 > best) { b = v[i].m[3]; }
+			if (v[i].w[1] > best)
+			{
+				best = v[i].w[1];
+				b = v[i].m[1];
+			}
+			if (v[i].w[2] > best)
+			{
+				best = v[i].w[2];
+				b = v[i].m[2];
+			}
+			if (w3 > best)
+			{
+				b = v[i].m[3];
+			}
 			bones.push_back(b);
 		}
 	}

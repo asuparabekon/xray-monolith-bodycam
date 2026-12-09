@@ -25,7 +25,10 @@ std::array<float, 4> AuthoredChannel::Sample(double time) const
 	const auto end = std::upper_bound(data_.times.begin(), data_.times.end(), time);
 	const auto next = std::size_t(end - data_.times.begin());
 	std::array<float, 4> result{};
-	const auto copy = [&](std::size_t key) { std::copy_n(data_.values.begin() + key * data_.width, data_.width, result.begin()); };
+	const auto copy = [&](std::size_t key)
+	{
+		std::copy_n(data_.values.begin() + key * data_.width, data_.width, result.begin());
+	};
 	if (next == 0)
 	{
 		copy(0);
@@ -37,14 +40,16 @@ std::array<float, 4> AuthoredChannel::Sample(double time) const
 		return result;
 	}
 	const double alpha = (time - data_.times[next - 1]) / (double(data_.times[next]) - data_.times[next - 1]);
-	const auto left = (next - 1) * data_.width, right = next * data_.width;
+	const auto left = (next - 1) * data_.width;
+	const auto right = next * data_.width;
 	if (!data_.quaternion)
 	{
 		for (unsigned i = 0; i < data_.width; ++i)
 			result[i] = float(data_.values[left + i] * (1 - alpha) + data_.values[right + i] * alpha);
 		return result;
 	}
-	std::array<double, 4> a{}, b{};
+	std::array<double, 4> a{};
+	std::array<double, 4> b{};
 	bool different = false;
 	for (unsigned i = 0; i < 4; ++i)
 	{
@@ -61,10 +66,12 @@ std::array<float, 4> AuthoredChannel::Sample(double time) const
 				v = -v;
 			dot = -dot;
 		}
-		double s = 1 - alpha, t = alpha;
+		double s = 1 - alpha;
+		double t = alpha;
 		if (dot < kSlerpLinearDot)
 		{
-			const double angle = std::acos(dot), sine = std::sin(angle);
+			const double angle = std::acos(dot);
+			const double sine = std::sin(angle);
 			s = std::sin(s * angle) / sine;
 			t = std::sin(t * angle) / sine;
 			for (unsigned i = 0; i < 4; ++i)

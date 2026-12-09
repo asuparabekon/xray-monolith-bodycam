@@ -5,6 +5,7 @@
 #include "level.h"
 #include "../xrEngine/CameraBase.h"
 #include "bodycam_diagnostics.h"
+#include <cmath>
 
 namespace Bodycam
 {
@@ -77,11 +78,15 @@ void CBodycam::Reset(const CCameraBase* camera, float ads_blend)
 // heading and pitch of the camera direction.
 void CBodycam::AddMouseLookDelta(float yaw_delta, float pitch_delta)
 {
+	if (!std::isfinite(yaw_delta) || !std::isfinite(pitch_delta))
+		return;
 	AddMouseAimDelta(m_mouse_aim, -yaw_delta, -pitch_delta);
 }
 
 void CBodycam::RebaseLookDelta(float yaw_delta, float pitch_delta)
 {
+	if (!std::isfinite(yaw_delta) || !std::isfinite(pitch_delta))
+		return;
 	RebaseMouseAim(m_mouse_aim, -yaw_delta, -pitch_delta);
 	RebaseSimulationLook(m_state, -yaw_delta, -pitch_delta);
 	m_camera_rig.Rebase(-yaw_delta, -pitch_delta);
@@ -123,7 +128,11 @@ void CBodycam::ApplySprintBob(BodycamReference::SprintBobInput input)
 		return;
 	}
 	if (!input.starting && !m_sprint_bob.Output().active)
+	{
+		// Idle: the next start begins afresh.
+		m_sprint_bob.Reset();
 		return;
+	}
 	input.scale = config.sprint_start.gun_bob;
 	const BodycamReference::SprintBobOutput& bob = m_sprint_bob.Update(input);
 	if (!bob.active)
@@ -140,7 +149,8 @@ void CBodycam::ApplySprintBob(BodycamReference::SprintBobInput input)
 	m_viewmodel_pos.add(kSprintBobPivot).sub(turned);
 	m_viewmodel_rot.add(rotation);
 	if (DiagnosticsEnabled(2))
-		Msg("[BODYCAM-SPRINT-BOB] frame=%u time=%u starting=%u weight=%.4f phase=%.4f footPhase=%.4f stride=%.4f speed=%.3f x=%.5f y=%.5f z=%.5f pitch=%.3f yaw=%.3f roll=%.3f",
+		Msg("[BODYCAM-SPRINT-BOB] frame=%u time=%u starting=%u weight=%.4f phase=%.4f footPhase=%.4f "
+			"stride=%.4f speed=%.3f x=%.5f y=%.5f z=%.5f pitch=%.3f yaw=%.3f roll=%.3f",
 			Device.dwFrame, Device.dwTimeGlobal, unsigned(input.starting), bob.weight, bob.phase, input.footPhase ? *input.footPhase : -1.,
 			input.strideSeconds, input.speed, bob.offset[0], bob.offset[1], bob.offset[2], bob.rotation[0], bob.rotation[1],
 			bob.rotation[2]);
@@ -174,6 +184,8 @@ const CameraComposition& CBodycam::Update(const ActorFrame& frame, CameraRigHost
 	input.sprint_camera_owned_elsewhere = config.footstep.enable;
 	input.mouse_aim_yaw = mouse_aim.yaw;
 	input.mouse_aim_pitch = mouse_aim.pitch;
+	input.weapon_mass = frame.weapon_mass;
+	input.stamina = frame.stamina;
 
 	SimulationOutput sim_output;
 	UpdateSimulation(config.sim, m_state, input, sim_output);
@@ -193,18 +205,20 @@ const CameraComposition& CBodycam::Update(const ActorFrame& frame, CameraRigHost
 	ApplyViewmodelProfile(input.dt, input.ads_blend);
 	ApplySprintBob(frame.sprint_bob);
 
-	m_arm_pose.active = sim_output.stalker2_arm_active;
-	m_arm_pose.wrist_rot = ToFvector(sim_output.stalker2_wrist_rot);
-	m_arm_pose.arm_follow_rot = ToFvector(sim_output.stalker2_arm_follow_rot);
-	m_arm_pose.movement_weight = sim_output.stalker2_movement_weight;
-	m_arm_pose.movement_response = sim_output.stalker2_movement_response;
+	m_arm_pose.active = sim_output.arm_ik_active;
+	m_arm_pose.wrist_rot = ToFvector(sim_output.arm_ik_wrist_rot);
+	m_arm_pose.arm_follow_rot = ToFvector(sim_output.arm_ik_follow_rot);
+	m_arm_pose.movement_weight = sim_output.arm_ik_movement_weight;
+	m_arm_pose.movement_response = sim_output.arm_ik_movement_response;
+	m_arm_pose.tension = sim_output.arm_ik_tension;
 
 	const CameraComposition& composition = m_camera_rig.Compose(camera_settings, camera, m_state.signals, sim_output.sprint_sway, host);
 	const VisualOutput& output = composition.lag;
 
 	if (DiagnosticsEnabled(2))
 	{
-		Msg("[BODYCAM-CAMERA] frame=%u time=%u yaw=%.8f pitch=%.8f outYaw=%.8f outPitch=%.8f posX=%.9f posY=%.9f posZ=%.9f sprintPitch=%.8f follow=%u",
+		Msg("[BODYCAM-CAMERA] frame=%u time=%u yaw=%.8f pitch=%.8f outYaw=%.8f outPitch=%.8f posX=%.9f "
+			"posY=%.9f posZ=%.9f sprintPitch=%.8f follow=%u",
 			Device.dwFrame, Device.dwTimeGlobal, camera.aim_yaw, camera.aim_pitch, output.yaw, output.pitch, output.pos.x, output.pos.y,
 			output.pos.z, output.sprint_pitch, unsigned(follow_lag));
 		Msg("[BODYCAM-VIEWMODEL] frame=%u time=%u active=%u lower=%.6f kick=%.6f", Device.dwFrame, Device.dwTimeGlobal,
@@ -232,7 +246,8 @@ void CBodycam::Dump(bool ads, u32 mstate) const
 		camera.pos.y, camera.pos.z);
 	Msg("* bodycam signals mouse[%0.3f %0.3f] move[%0.3f %0.3f %0.3f]", RadToDeg(state.signals.mouse_speed.x),
 		RadToDeg(state.signals.mouse_speed.y), state.signals.move_intent.x, state.signals.move_intent.y, state.signals.move_intent.z);
-	Msg("* bodycam fire impulse enabled=%d target pos[%0.4f %0.4f %0.4f] rot[%0.3f %0.3f %0.3f] offset pos[%0.4f %0.4f %0.4f] rot[%0.3f %0.3f %0.3f]",
+	Msg("* bodycam fire impulse enabled=%d target pos[%0.4f %0.4f %0.4f] rot[%0.3f %0.3f %0.3f] offset "
+		"pos[%0.4f %0.4f %0.4f] rot[%0.3f %0.3f %0.3f]",
 		config.sim.fire.enable, state.fire.impulse_pos.x, state.fire.impulse_pos.y, state.fire.impulse_pos.z, state.fire.impulse_rot.x,
 		state.fire.impulse_rot.y, state.fire.impulse_rot.z, state.fire.pos.x, state.fire.pos.y, state.fire.pos.z, state.fire.rot.x,
 		state.fire.rot.y, state.fire.rot.z);
@@ -243,12 +258,14 @@ void CBodycam::Dump(bool ads, u32 mstate) const
 	Msg("* bodycam movement target=%0.3f filtered=%0.3f fraction=%0.3f inertia=%d ads_disable=%d accel=%0.3f decel=%0.3f",
 		m_movement_target_speed, m_movement_filtered_speed, m_movement_speed_fraction, config.movement_inertia.enable,
 		config.movement_inertia.disable_ads, config.movement_inertia.accel_time, config.movement_inertia.decel_time);
-	Msg("* bodycam lowering enabled=%d target=%0.3f amount=%0.3f holster=%0.3f timers fire=%0.3f ads=%0.3f combat=%0.3f pos[%0.4f %0.4f %0.4f] rot[%0.3f %0.3f %0.3f]",
+	Msg("* bodycam lowering enabled=%d target=%0.3f amount=%0.3f holster=%0.3f timers fire=%0.3f "
+		"ads=%0.3f combat=%0.3f pos[%0.4f %0.4f %0.4f] rot[%0.3f %0.3f %0.3f]",
 		config.sim.lowering.enable, state.lowering.target, state.lowering.amount, state.lowering.holster, state.lowering.fire_recovery,
 		state.lowering.ads_recovery, state.lowering.combat_timer, state.lowering.pos.x, state.lowering.pos.y, state.lowering.pos.z,
 		state.lowering.rot.x, state.lowering.rot.y, state.lowering.rot.z);
-	Msg("* bodycam stalker2 arm enabled=%d active=%d wrist_deg[%0.3f %0.3f %0.3f] arm_follow_deg[%0.3f %0.3f %0.3f] walk[%0.3f response=%0.2f]",
-		config.sim.stalker2_arm.enable, m_arm_pose.active, RadToDeg(m_arm_pose.wrist_rot.x), RadToDeg(m_arm_pose.wrist_rot.y),
+	Msg("* bodycam arm ik enabled=%d active=%d wrist_deg[%0.3f %0.3f %0.3f] arm_follow_deg[%0.3f "
+		"%0.3f %0.3f] walk[%0.3f response=%0.2f]",
+		config.sim.arm_ik.enable, m_arm_pose.active, RadToDeg(m_arm_pose.wrist_rot.x), RadToDeg(m_arm_pose.wrist_rot.y),
 		RadToDeg(m_arm_pose.wrist_rot.z), RadToDeg(m_arm_pose.arm_follow_rot.x), RadToDeg(m_arm_pose.arm_follow_rot.y),
 		RadToDeg(m_arm_pose.arm_follow_rot.z), m_arm_pose.movement_weight, m_arm_pose.movement_response);
 	DumpConfigBindings();

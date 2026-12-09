@@ -19,7 +19,21 @@ void ColorMapManager::SetTextures(const shared_str& tex0, const shared_str& tex1
 
 void ColorMapManager::UpdateTexture(const shared_str& strTexName, int iTex)
 {
-	if (strTexName == m_strCMap[iTex]) return;
+	if (strTexName == m_strCMap[iTex])
+	{
+#ifdef USE_DX11
+		const auto source = m_TexCache.find(strTexName);
+		if (source != m_TexCache.end() && source->second->streamAccountedBytes)
+		{
+			// Refresh upgraded mips without recreating an unchanged alias view.
+			ID3DBaseTexture* updated = source->second->surface_get();
+			if (!m_CMap[iTex]->surface_is(updated))
+				m_CMap[iTex]->surface_set(updated);
+			_RELEASE(updated);
+		}
+#endif
+		return;
+	}
 
 	m_strCMap[iTex] = strTexName;
 
@@ -36,6 +50,8 @@ void ColorMapManager::UpdateTexture(const shared_str& strTexName, int iTex)
 		{
 			ref_texture tmp;
 			tmp.create(strTexName.c_str());
+			// The cache copies this map with surface_get on later uses and never applies it
+			tmp->bNoEvict = true;
 
 			m_TexCache.insert(mk_pair(strTexName, tmp));
 

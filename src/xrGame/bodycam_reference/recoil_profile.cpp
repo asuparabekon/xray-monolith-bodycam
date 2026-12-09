@@ -26,7 +26,8 @@ RecoilRandomProfile BuildRecoilProfile(const RecoilSourceProfile& source, bool a
 		p.location.y[i] = pose.right[i];
 		p.location.z[i] = pose.up[i] * up;
 	}
-	const float maxKick = static_cast<float>(source.maxKick), maxUp = static_cast<float>(source.maxUp);
+	const float maxKick = static_cast<float>(source.maxKick);
+	const float maxUp = static_cast<float>(source.maxUp);
 	p.location.maxX = magnified ? static_cast<float>(double(maxKick) * a.magnifiedMaxKick) : maxKick;
 	p.location.maxZ = magnified ? static_cast<float>(double(maxUp) * a.magnifiedMaxUp) : maxUp;
 	return p;

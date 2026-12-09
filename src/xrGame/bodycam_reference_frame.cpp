@@ -12,6 +12,7 @@
 #include "WeaponKnife.h"
 #include "WeaponBinoculars.h"
 #include "player_hud.h"
+#include "bodycam_reference_hud_state.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "../Include/xrRender/KinematicsAnimated.h"
 #include "characterphysicssupport.h"
@@ -35,9 +36,9 @@ namespace BodycamReference
 {
 namespace
 {
-// GetHudFov is in the engine's HUD FOV unit; this many degrees make one.
 // The camera trace runs this many metres along the aim direction and this many up.
-constexpr float kCameraTraceForward = 15.f, kCameraTraceUp = .5f;
+constexpr float kCameraTraceForward = 15.f;
+constexpr float kCameraTraceUp = .5f;
 
 Fmatrix BlendTransforms(const Fmatrix& from, const Fmatrix& to, double weight)
 {
@@ -72,8 +73,15 @@ PlanarVector PlanarCentimetres(const Vector& metres)
 CharacterRandomSource RandomSource(unsigned seed)
 {
 	auto state = std::make_shared<std::uint32_t>(seed);
-	const auto next = [state] { return *state = *state * 1664525u + 1013904223u; };
-	return { [next] { return next() >> 17; }, [next] { return double(next()) / 4294967296.; } };
+	const auto next = [state]
+	{
+		return *state = *state * 1664525u + 1013904223u;
+	};
+	return { [next] { return next() >> 17; },
+		[next]
+		{
+			return double(next()) / 4294967296.;
+		} };
 }
 // Throws when the character profile or one of its assets is missing or invalid.
 std::unique_ptr<EngineCharacterHost> CreateHost(const CCameraBase& eye)
@@ -83,7 +91,8 @@ std::unique_ptr<EngineCharacterHost> CreateHost(const CCameraBase& eye)
 	// The adapter exchanges world coordinates with the engine assuming a
 	// shared up axis and opposite handedness.
 	const auto up = basis.DirectionToEngine({ 0, 1, 0 });
-	const auto x = basis.DirectionToEngine({ 1, 0, 0 }), z = basis.DirectionToEngine({ 0, 0, 1 });
+	const auto x = basis.DirectionToEngine({ 1, 0, 0 });
+	const auto z = basis.DirectionToEngine({ 0, 0, 1 });
 	if (up != Vector{ 0, 1, 0 } || x[0] * z[2] - x[2] * z[0] > 0)
 		throw std::invalid_argument("Reference character basis must be Y-up and opposite-handed to the engine");
 	auto session =
@@ -96,14 +105,18 @@ ReloadPhase WeaponReloadPhase(CWeapon& weapon)
 		return ReloadPhase::None;
 	switch (weapon.GetReloadState())
 	{
-	case CWeapon::eSubstateReloadBegin: return ReloadPhase::Open;
-	case CWeapon::eSubstateReloadInProcess: return ReloadPhase::Insert;
-	default: return ReloadPhase::Close;
+	case CWeapon::eSubstateReloadBegin:
+		return ReloadPhase::Open;
+	case CWeapon::eSubstateReloadInProcess:
+		return ReloadPhase::Insert;
+	default:
+		return ReloadPhase::Close;
 	}
 }
 struct HudFov
 {
-	float actual = psHUD_FOV_def, withoutNearwall = psHUD_FOV_def;
+	float actual = psHUD_FOV_def;
+	float withoutNearwall = psHUD_FOV_def;
 };
 // As cam_Prepare selects it: the smaller HUD FOV of the active item and the
 // detector, each minimum taken on its own.
@@ -136,8 +149,10 @@ struct EngineFrameAdapter::Frame
 	player_hud& hud;
 	// Both arm models exist.
 	bool hudReady;
-	// How far each stage got, for Update and FinishWithoutReference.
-	bool hostReady = false, cameraPrepared = false, handsPrepared = false, cameraFinalized = false, handsFinalized = false;
+	// The engine's camera was prepared for this frame.
+	bool cameraPrepared = false;
+	// The engine's HUD pose was prepared and is carried to the solved camera.
+	bool handsPrepared = false;
 	CActor::PreparedCamera camera;
 	Fmatrix preparedCamera;
 	// The Reference aim direction the engine's camera was pointed along.
@@ -172,8 +187,30 @@ bool EngineFrameAdapter::Update(CActor& actor, CWeapon* weapon)
 		return false;
 	}
 
-	if (!hud.m_reference_host && hud.m_reference_failed_request == selection.Requests())
+	if (!hud.m_reference->host && hud.m_reference->failedRequest == selection.Requests())
 		return false;
+
+	if (hud.m_reference->host && (hud.m_reference->actor != &actor || hud.m_reference->actor_id != actor.ID()))
+		hud.ResetReferenceHost();
+	if (!hud.m_reference->host)
+	{
+		// The asset and profile load boundary: a missing or invalid character
+		// keeps Classic until the next mode request. Nothing of the frame ran yet.
+		try
+		{
+			hud.m_reference->host = CreateHost(*actor.cam_FirstEye());
+			hud.m_reference->actor = &actor;
+			hud.m_reference->actor_id = actor.ID();
+		}
+		catch (const std::exception& failure)
+		{
+			Msg("! Reference character unavailable, Classic until the next mode request: section=%s reason=%s", kCharacterSection,
+				failure.what());
+			Leave(actor, hud);
+			hud.m_reference->failedRequest = selection.Requests();
+			return false;
+		}
+	}
 
 	Frame frame{ actor, weapon, hud, hud.m_model && hud.m_model_2 };
 	try
@@ -182,33 +219,28 @@ bool EngineFrameAdapter::Update(CActor& actor, CWeapon* weapon)
 	}
 	catch (const std::exception& failure)
 	{
-		Msg("! Reference frame disabled: %s", failure.what());
+		// Fall back cleanly to Classic instead of letting an exception escape UpdateCL into std::terminate.
+		Msg("! Reference frame failed, falling back to Classic: frame=%u weapon=%s hands_prepared=%u reason=%s", Device.dwFrame,
+			weapon ? weapon->cNameSect().c_str() : "none", unsigned(frame.handsPrepared), failure.what());
+		if (frame.cameraPrepared)
+		{
+			actor.cam_FinalizeReference(frame.camera, frame.preparedCamera);
+			if (frame.handsPrepared)
+				hud.finalize_hud_pose(frame.hands);
+		}
+		Leave(actor, hud);
+		hud.m_reference->failedRequest = selection.Requests();
+		return frame.cameraPrepared;
 	}
-	Leave(actor, hud);
-	// Classic until the next mode request; the weapon is not bound again until
-	// it is equipped again.
-	if (frame.hostReady)
-		hud.m_reference_profile_attempted = true;
-	hud.m_reference_failed_request = selection.Requests();
-	return FinishWithoutReference(frame);
 }
 
-// False when the frame is not a Reference frame. Throws when it fails; the
-// stages it completed are recorded in the frame.
+// False when the frame is not a Reference frame. Throws when it fails.
 bool EngineFrameAdapter::Run(Frame& frame, bool hadWeaponProjection)
 {
 	auto& actor = frame.actor;
 	auto* weapon = frame.weapon;
 	auto& hud = frame.hud;
-	if (hud.m_reference_host && hud.m_reference_actor != &actor)
-		hud.ResetReferenceHost();
-	if (!hud.m_reference_host)
-	{
-		hud.m_reference_host = CreateHost(*actor.cam_FirstEye()).release();
-		hud.m_reference_actor = &actor;
-	}
-	frame.hostReady = true;
-	auto* host = hud.m_reference_host;
+	auto* host = hud.m_reference->host.get();
 
 	// A request to leave Reference waits for the weapon action in progress.
 	auto& selection = Bodycam::GetMotionSelection();
@@ -240,11 +272,13 @@ bool EngineFrameAdapter::Run(Frame& frame, bool hadWeaponProjection)
 		AdmitAction(frame, *host);
 
 	const auto movement = ObserveMovement(actor, weapon, *host);
-	const bool aiming = weapon && weapon->IsZoomed(), primarySight = !weapon || weapon->GetZoomType() == 0;
+	const bool aiming = weapon && weapon->IsZoomed();
+	const bool primarySight = !weapon || weapon->GetZoomType() == 0;
 	ApplyScriptCameraDeltas(actor, *host);
 	host->BeginFrame(Device.dwFrame, Device.ApplicationDelta(), aiming, primarySight, movement);
 
 	PrepareCameraAndHud(frame, *host, weaponPose, aiming);
+	frame.cameraPrepared = true;
 	EngineCharacterView view;
 	ObserveFrame(frame, *host, weaponPose, aiming && primarySight, view);
 	host->Solve(view, [host](const AnimationCurves& curves) { return host->ActionCurves(curves); });
@@ -255,7 +289,6 @@ bool EngineFrameAdapter::Run(Frame& frame, bool hadWeaponProjection)
 	// camera; the arms and the optic follow because they hang on it.
 	Fmatrix world = Bodycam::FromRows(
 		ApplyLean(pose.cameraWorld, actor.r_torso.roll, preparedCamera.c.x - actor.Position().x, preparedCamera.c.z - actor.Position().z));
-	frame.cameraFinalized = true;
 	actor.cam_FinalizeReference(frame.camera, world);
 	PublishHud(frame, *host, world, weaponPose, float(view.horizontalFov));
 	if (Bodycam::DiagnosticsEnabled(2))
@@ -275,10 +308,12 @@ void EngineFrameAdapter::ObserveFrame(
 	if (weaponPose)
 	{
 		ObserveHands(frame, view);
-		std::vector<ActionSample> samples;
+		// Kept between frames for its capacity; the adapter runs on the main thread only.
+		static std::vector<ActionSample> samples;
+		samples.clear();
 		for (const auto& playback : frame.hud.ReferenceActionPlaybacks())
 			samples.push_back({ HandMotionKey(playback.model, playback.motion.val), playback.seconds, playback.duration, playback.weight });
-		host.SetActionSamples(std::move(samples));
+		host.SetActionSamples(samples);
 		const auto section = weapon->cNameSect().c_str();
 		if (Bodycam::HasReferenceWeaponPositionBaseline(section))
 		{
@@ -326,43 +361,6 @@ void EngineFrameAdapter::Leave(CActor& actor, player_hud& hud)
 		actor.cam_BodycamVisualReset(actor.cam_FirstEye());
 }
 
-// Completes the camera and the HUD the way the engine does, from wherever the
-// failed frame stopped, without advancing the animations a second time. False
-// when the frame had not prepared the camera and the caller has to update it.
-bool EngineFrameAdapter::FinishWithoutReference(Frame& frame)
-{
-	auto& actor = frame.actor;
-	auto& hud = frame.hud;
-	frame.hands.reference = false;
-	frame.hands.reference_weapon_pose = false;
-	if (!frame.cameraPrepared)
-		return false;
-	if (!frame.cameraFinalized)
-	{
-		collide_camera(*frame.camera.camera, frame.camera.viewport_near, &actor);
-		actor.cam_Finalize(frame.camera);
-	}
-	if (frame.handsFinalized)
-		return true;
-	if (frame.handsPrepared)
-	{
-		Fmatrix world, inversePrepared, delta;
-		actor.Cameras().hud_camera_Matrix(world);
-		inversePrepared.invert(frame.preparedCamera);
-		delta.mul_43(world, inversePrepared);
-		hud.m_transform.mulA_43(delta);
-		hud.m_transform_2.mulA_43(delta);
-		hud.finalize_hud_pose(frame.hands);
-	}
-	else if (frame.hudReady)
-	{
-		Fmatrix world;
-		actor.Cameras().hud_camera_Matrix(world);
-		hud.update(world);
-	}
-	return true;
-}
-
 // Keeps the binding in step with the item in the hands. True when the frame poses a bound weapon.
 bool EngineFrameAdapter::BindWeapon(Frame& frame, EngineCharacterHost& host)
 {
@@ -375,7 +373,7 @@ bool EngineFrameAdapter::BindWeapon(Frame& frame, EngineCharacterHost& host)
 		frame.hudReady && weapon && !tool && hud.m_attached_items[0] && hud.m_attached_items[0]->m_parent_hud_item == weapon;
 	if (!primaryWeapon && host.HasWeaponBinding())
 		hud.UnbindReferenceWeapon();
-	if (primaryWeapon && !host.HasWeaponBinding() && !hud.m_reference_profile_attempted)
+	if (primaryWeapon && !host.HasWeaponBinding() && !hud.m_reference->profileAttempted)
 		hud.BindReferenceWeapon(*weapon);
 	hud.RefreshReferenceEquipment();
 	return primaryWeapon && host.HasWeaponBinding();
@@ -389,8 +387,7 @@ void EngineFrameAdapter::AdmitAction(Frame& frame, EngineCharacterHost& host)
 	if (!frame.hud.HandPlaybackSnapshot(playback))
 		return;
 	const auto motion = HandMotionKey(playback.model, playback.motion.val);
-	if (!host.AdmitAction(
-			motion, playback.generation, !!(frame.actor.mstate_real & mcCrouch), weapon->GetAmmoElapsed() == 0, weapon->IsZoomed()))
+	if (!host.AdmitAction(motion, playback.generation, !!(frame.actor.mstate_real & mcCrouch), weapon->IsZoomed()))
 		return;
 	if (!host.ActionPreservesAim(motion))
 		weapon->CancelReferenceActionAim();
@@ -404,7 +401,6 @@ CharacterMovementInput EngineFrameAdapter::ObserveMovement(CActor& actor, CWeapo
 	Fvector velocity;
 	actor.character_physics_support()->movement()->GetCharacterVelocity(velocity);
 	const auto observed = basis.DirectionToReference({ velocity.x, velocity.y, velocity.z });
-	host.ObserveVelocity(ph_world->m_steps_num, observed[0], observed[2]);
 	const auto position = basis.DirectionToReference({ actor.Position().x, actor.Position().y, actor.Position().z });
 	CharacterMovementInput movement;
 	const auto& features = Bodycam::GetConfig().reference;
@@ -431,7 +427,7 @@ CharacterMovementInput EngineFrameAdapter::ObserveMovement(CActor& actor, CWeapo
 // A script's queued camera turn becomes the aim direction.
 void EngineFrameAdapter::ApplyScriptCameraDeltas(CActor& actor, EngineCharacterHost& host)
 {
-	if (!actor.m_script_camera_delta_pending_count)
+	if (actor.m_script_look.Empty())
 		return;
 	actor.cam_ApplyScriptCameraDeltas(actor.cam_FirstEye());
 	const auto* eye = actor.cam_FirstEye();
@@ -463,7 +459,6 @@ void EngineFrameAdapter::PrepareCameraAndHud(Frame& frame, const EngineCharacter
 	actor.cam_FirstEye()->pitch = -frame.aimDirection.getP();
 	if (!actor.cam_Prepare(float(Device.dwTimeDelta) / 1000.f, weaponPose ? g_fov : actor.currentFOV(), frame.camera, true))
 		throw std::runtime_error("Reference camera preparation failed");
-	frame.cameraPrepared = true;
 	frame.motionInfluence = frame.hudReady ? std::clamp(double(hud.BodycamLoweringInfluence()), 0., 1.) : 1.;
 	frame.hands.reference = true;
 	frame.hands.reference_motion_influence = float(frame.motionInfluence);
@@ -471,7 +466,7 @@ void EngineFrameAdapter::PrepareCameraAndHud(Frame& frame, const EngineCharacter
 	frame.preparedCamera = CameraMatrix(*frame.camera.camera);
 	if (frame.hudReady)
 	{
-		hud.prepare_hud_pose(frame.preparedCamera, frame.hands);
+		hud.prepare_hud_pose(hud.begin_hud_frame(frame.preparedCamera), frame.hands);
 		frame.handsPrepared = true;
 	}
 	frame.hudFov = AttachedHudFov(actor);
@@ -510,16 +505,18 @@ void EngineFrameAdapter::ObserveHands(Frame& frame, EngineCharacterView& view)
 }
 
 // Places both arm model roots on the solved camera and finishes the engine's HUD update.
-void EngineFrameAdapter::PublishHud(Frame& frame, const EngineCharacterHost& host, const Fmatrix& world, bool weaponPose, float sceneFov)
+void EngineFrameAdapter::PublishHud(Frame& frame, const EngineCharacterHost& host, const Fmatrix& worldCamera, bool weaponPose, float sceneFov)
 {
 	auto& hud = frame.hud;
+	// F8: the HUD roots are in the HUD frame the prepared camera set, so the cameras are rebased to it.
+	const Fmatrix world = Device.world_to_hud_frame(worldCamera);
 	const auto& pose = *host.Pose();
 	const double influence = frame.motionInfluence;
 	if (frame.handsPrepared)
 	{
 		// The roots the engine prepared, carried from the prepared camera to the solved one.
 		Fmatrix inversePrepared, cameraDelta, engineRight, engineLeft;
-		inversePrepared.invert(frame.preparedCamera);
+		inversePrepared.invert(Device.world_to_hud_frame(frame.preparedCamera));
 		cameraDelta.mul_43(world, inversePrepared);
 		engineRight.mul_43(cameraDelta, hud.m_transform);
 		engineLeft.mul_43(cameraDelta, hud.m_transform_2);
@@ -564,9 +561,11 @@ void EngineFrameAdapter::PublishHud(Frame& frame, const EngineCharacterHost& hos
 	const float hudFovDegrees = (g_nearwall == NW_FOV ? frame.hudFov.withoutNearwall : frame.hudFov.actual) * kHudFovDegrees;
 	Device.reference_hud_clip_scale =
 		weaponPose ? 1.f + float(influence) * (AdsClipScale(sceneFov, hudFovDegrees, host.Motion().adsAlpha) - 1.f) : 1.f;
-	frame.handsFinalized = true;
 	if (frame.handsPrepared)
+	{
+		frame.hands.camera = world;
 		hud.finalize_hud_pose(frame.hands);
+	}
 }
 
 // Sets the actor's leg animation to the Reference foot phase, so that the
@@ -581,6 +580,8 @@ void EngineFrameAdapter::SyncLegs(CActor& actor, const EngineCharacterHost& host
 	if (!phase)
 		return;
 	auto* animated = smart_cast<IKinematicsAnimated*>(actor.Visual());
+	if (!animated)
+		return;
 	// Advance the tracks now: a later bone calculation must not move past this phase.
 	animated->UpdateTracks();
 	if (!actor.m_current_legs.valid() || !actor.synchronize_locomotion(float(*phase)))

@@ -43,17 +43,27 @@ std::unique_ptr<CharacterGraph> CharacterSession::MakeGraph(CharacterRandomSourc
 }
 std::unique_ptr<CharacterGraph> CharacterSession::MakeNeutralGraph(bool aiming) const
 {
-	auto neutral = MakeGraph({ [] { return kNeutralDraw15; }, [] { return kNeutralUnitDraw; } }, {}, kNeutralFov);
+	auto neutral = MakeGraph({ [] { return kNeutralDraw15; },
+								 []
+								 {
+									 return kNeutralUnitDraw;
+								 } },
+		{}, kNeutralFov);
 	neutral->motion.SeedControl({}, aiming);
 	neutral->movement.SeedControl({}, 0, 0);
 	return neutral;
 }
 CharacterSession::CharacterSession(const CharacterAssetPackets& data, CharacterRandomSource random, Rotation control, double fov,
 	std::optional<EquipmentTransforms> equipped)
-	: poses_(PoseAssetBank::Load(data.upper)), locomotion_(LocomotionAssetBank::Load(data.locomotion)),
-	  rifle_(RifleAssetBank::Load(data.rifle)), recoil_(LoadRecoilSetup(data.recoil)), movement_(LoadMovementSampler(data.movement)),
-	  equipment_(ResolveEquipment(data.equipment, equipped)), idle_(LoadIdlePose(data.idle)),
-	  regrip_(RegripAssetBank::Load(data.regrip, PhysicalNames(rifle_))), randomSource_(std::move(random)),
+	: poses_(PoseAssetBank::Load(data.upper)),
+	  locomotion_(LocomotionAssetBank::Load(data.locomotion)),
+	  rifle_(RifleAssetBank::Load(data.rifle)),
+	  recoil_(LoadRecoilSetup(data.recoil)),
+	  movement_(LoadMovementSampler(data.movement)),
+	  equipment_(ResolveEquipment(data.equipment, equipped)),
+	  idle_(LoadIdlePose(data.idle)),
+	  regrip_(RegripAssetBank::Load(data.regrip, PhysicalNames(rifle_))),
+	  randomSource_(std::move(random)),
 	  graph_(MakeGraph(randomSource_, control, fov))
 {
 }

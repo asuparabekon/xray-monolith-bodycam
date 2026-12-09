@@ -1,8 +1,20 @@
 #include "stdafx.h"
 #include "dxRenderDeviceRender.h"
+#include "../../xrCore/perf_slow_event.h"
 
 #include "ResourceManager.h"
+#include "render_recorder.h"
+#include "audio_test_textures.h"
 #include "../../xrEngine/shader_bus.h"
+#if defined(USE_DX11)
+#include "../xrRenderDX10/dx10GpuTimeline.h"
+#endif
+
+// the $user$ name of a bus lane's texture or target, or of its float or uint buffer view
+void bus_alias(LPSTR out, u32 size, LPCSTR id, bool buffer, bool uint_rows)
+{
+	xr_sprintf(out, size, !buffer ? "$user$bus_%s" : uint_rows ? "$user$busbufu_%s" : "$user$busbuf_%s", id);
+}
 
 // a shader bus texture lane's $user$bus_ alias and the texture it shows
 struct bus_texture_slot
@@ -11,6 +23,8 @@ struct bus_texture_slot
 	ref_texture target;
 	ID3DBaseTexture* applied;
 };
+
+extern xr_task_group textures_load_tasks;
 
 static xr_vector<bus_texture_slot> bus_texture_slots;
 static u32 bus_texture_serial = 0;
@@ -43,13 +57,21 @@ static void bus_textures_update()
 			if (!name.size())
 				continue;
 
+			const bool known = DEV->_FindTexture(name.c_str()) != nullptr;
 			bus_texture_slot slot;
 			slot.target.create(name.c_str());
 			if (!slot.target)
 				continue;
 
+			// create loads only a new texture, so one that eviction already dropped is queued here
+			if (known && !slot.target->flags.bLoaded && !slot.target->IsLoading())
+			{
+				ref_texture target = slot.target;
+				textures_load_tasks.run([target]() { target->Load(); });
+			}
+
 			string_path alias;
-			xr_sprintf(alias, "$user$bus_%s", id.c_str());
+			bus_alias(alias, sizeof(alias), id.c_str(), false, false);
 			slot.alias.create(alias);
 			slot.applied = nullptr;
 			bus_texture_slots.push_back(slot);
@@ -62,6 +84,8 @@ static void bus_textures_update()
 	for (u32 i = 0; i < bus_texture_slots.size(); ++i)
 	{
 		bus_texture_slot& slot = bus_texture_slots[i];
+		// the lane never applies its texture, so it marks it used to keep eviction off it
+		slot.target->dwLastUsedFrame = Device.dwFrame;
 		ID3DBaseTexture* surface = slot.target->surface_get();
 		if (surface != slot.applied)
 		{
@@ -71,6 +95,15 @@ static void bus_textures_update()
 		_RELEASE(surface);
 	}
 }
+
+#if defined(USE_DX10) || defined(USE_DX11)
+void bus_device_destroy();
+void bus_device_reset();
+void bus_frame_begin();
+#endif
+#if defined(USE_DX11)
+void bus_readback_poll();
+#endif
 
 dxRenderDeviceRender::dxRenderDeviceRender()
 	: Resources(0), m_device_state_poll_countdown(0), m_device_state_cached(dsOK)
@@ -109,9 +142,15 @@ void dxRenderDeviceRender::OnDeviceDestroy(BOOL bKeepTextures)
 	m_SelectionShader.destroy();
 
 	bus_textures_release();
+#if defined(USE_DX10) || defined(USE_DX11)
+	bus_device_destroy();
+#endif
 	bus_texture_slots.clear();
 	bus_texture_serial = 0;
 	Resources->OnDeviceDestroy(bKeepTextures);
+#ifdef USE_DX11
+	g_render_recorder.destroy();
+#endif
 	RCache.OnDeviceDestroy();
 }
 
@@ -123,6 +162,9 @@ void dxRenderDeviceRender::ValidateHW()
 void dxRenderDeviceRender::DestroyHW()
 {
 	xr_delete(Resources);
+#ifdef USE_DX11
+	AudioTestTextures::Destroy(); // release shared diagnostic textures before the device
+#endif
 	HW.DestroyDevice();
 }
 
@@ -136,6 +178,9 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
 	m_device_state_poll_countdown = 0;
 
 	bus_textures_release();
+#if defined(USE_DX10) || defined(USE_DX11)
+	bus_device_reset();
+#endif
 	Resources->reset_begin();
 	Memory.mem_compact();
 
@@ -228,11 +273,38 @@ void dxRenderDeviceRender::SetupStates()
 void dxRenderDeviceRender::OnDeviceCreate(LPCSTR shName)
 {
 	// Signal everyone - device created
-	RCache.OnDeviceCreate();
-	m_Gamma.Update();
-	Resources->OnDeviceCreate(shName);
-	::Render->create();
-	Device.Statistic->OnDeviceCreate();
+	{
+		PERF_SCOPE("boot_render_cache", "OnDeviceCreate");
+		RCache.OnDeviceCreate();
+#ifdef USE_DX11
+		g_render_recorder.create();
+#endif
+	}
+	{
+		PERF_SCOPE("boot_render_gamma", "OnDeviceCreate");
+		m_Gamma.Update();
+	}
+	{
+		PERF_SCOPE("boot_resource_database", "OnDeviceCreate");
+		Resources->OnDeviceCreate(shName);
+	}
+	{
+		PERF_SCOPE("boot_renderer_create", "OnDeviceCreate");
+		::Render->create();
+	}
+	{
+		PERF_SCOPE("boot_render_statistics", "OnDeviceCreate");
+		Device.Statistic->OnDeviceCreate();
+	}
+#if defined(USE_DX11)
+	ShaderBus::enable_gpu_lanes();
+#endif
+#if defined(USE_DX10) || defined(USE_DX11)
+	ShaderBus::enable_buffers();
+	ShaderBus::enable_mask();
+	ShaderBus::set_mask_msaa(RImplementation.o.dx10_msaa);
+	ShaderBus::set_enable_targets(true);
+#endif
 
 	//#ifndef DEDICATED_SERVER
 	if (!g_dedicated_server)
@@ -240,7 +312,10 @@ void dxRenderDeviceRender::OnDeviceCreate(LPCSTR shName)
 		m_WireShader.create("editor\\wire");
 		m_SelectionShader.create("editor\\selection");
 
-		DUImpl.OnDeviceCreate();
+		{
+			PERF_SCOPE("boot_draw_utilities", "OnDeviceCreate");
+			DUImpl.OnDeviceCreate();
+		}
 	}
 	//#endif
 }
@@ -447,11 +522,19 @@ void dxRenderDeviceRender::Begin()
 	CHK_DX(HW.pDevice->BeginScene());
 #endif	//	USE_DX10
 
+#if defined(USE_DX11)
+	if (ps_r__gpu_timeline)
+		gpu_timeline::frame_start();
+#endif
+
 	RCache.OnFrameBegin();
 	RCache.set_CullMode(CULL_CW);
 	RCache.set_CullMode(CULL_CCW);
 	if (HW.Caps.SceneMode) overdrawBegin();
 	bus_textures_update();
+#if defined(USE_DX10) || defined(USE_DX11)
+	bus_frame_begin();
+#endif
 }
 
 void dxRenderDeviceRender::Clear()
@@ -478,6 +561,7 @@ void dxRenderDeviceRender::Clear()
 void DoAsyncScreenshot();
 #ifdef USE_DX11
 void svp_frame_burst_capture(); // scope renderer debug, xrRenderPC_R4/svp_frame_burst.h
+void shader_compile_screen_fade(); // xrRenderPC_R4/r4_shader_compile_screen.h
 #endif
 
 void dxRenderDeviceRender::End()
@@ -486,11 +570,14 @@ void dxRenderDeviceRender::End()
 
 	if (HW.Caps.SceneMode) overdrawEnd();
 
+	// Draw calls and polys this frame
+	PROF_TAG("draws", RCache.stat.calls);
+	PROF_TAG("polys", RCache.stat.polys);
 	RCache.OnFrameEnd();
 	Memory.dbg_check();
 
 	{
-		PROF_EVENT("Async Screenshot");
+		PROF_EVENT("Async Screenshot", PROF_CAT(IO));
 		DoAsyncScreenshot();
 	}
 
@@ -505,25 +592,47 @@ void dxRenderDeviceRender::End()
 	if (is_windowed && !use_vsync && HW.m_SupportsVRR) {
         present_flags |= DXGI_PRESENT_ALLOW_TEARING;
 	}
+
+	if (ps_r__gpu_timeline)
+		gpu_timeline::frame_end();
 # endif
 
+	CRenderDevice::FrameRecord* const record = Device.frame_record_on ? &Device.frame_record : nullptr;
+	if (record)
+	{
+		record->present[0] = CPU::QPC();
+		record->presented = false;
+	}
 	// true PiP presents every frame, legacy suppresses on the hidden SVP frame
 	if (Device.true_pip_on || (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady)) {
 		extern float svp_stats_present_ms;
 		CTimer present_timer;
 		present_timer.Start();
 #ifdef USE_DX11
+		shader_compile_screen_fade(); // the boot's compile screen fades into the first frames
 		svp_frame_burst_capture(); // r__svp_frame_burst saves this frame
 #endif
-		HW.m_pSwapChain->Present(present_interval, present_flags);
+		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
 		svp_stats_present_ms = present_timer.GetElapsed_ms_f();
+		// Occluded windows or failed Presents show nothing
+		if (record)
+			record->presented = hr == S_OK;
+# if defined(USE_DX11)
+		if (ps_r__gpu_timeline)
+			gpu_timeline::frame_presented();
+# endif
 	}
+	if (record)
+		record->present[1] = CPU::QPC();
 #else //!USE_DX10 || USE_DX11
 	CHK_DX(HW.pDevice->EndScene());
 
 	if (Device.true_pip_on || (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady))
 		HW.pDevice->Present(NULL, NULL, NULL, NULL);
 #endif //-USE_DX10
+#if defined(USE_DX11)
+	bus_readback_poll();
+#endif
 	//HRESULT _hr		= HW.pDevice->Present( NULL, NULL, NULL, NULL );
 	//if				(D3DERR_DEVICELOST==_hr)	return;			// we will handle this later
 }

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "../xrCore/perf_slow_event.h"
 #include "script_storage.h"
 #include "script_thread.h"
 #include "../xrCore/mezz_stringbuffer.h"
@@ -397,6 +398,8 @@ void CScriptStorage::reinit()
 #else
 	m_virtual_machine = luaL_newstate();
 #endif //-USE_GSC_MEM_ALLOC
+	if (m_virtual_machine)
+		luaJIT_gc_udhint(m_virtual_machine); // GC userdata walk hints go to the game state
 
 	if (!m_virtual_machine)
 	{
@@ -818,6 +821,7 @@ static bool unlocalRegex(xr_set<xr_string>& unlocals, xr_string& s, const std::r
 
 bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 {
+    PERF_SCOPE("script_load", caNameSpaceName);
 	if (!unlocalizerPassed) {
 		auto file_list = FS.file_list_open("$game_config$", "unlocalizers\\", FS_RootOnly | FS_ListFiles);
 		if (!file_list) {
@@ -886,10 +890,15 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 	auto scriptContents = static_cast<LPCSTR>(l_tpFileReader->pointer());
 	auto scriptLength = (size_t)l_tpFileReader->length();
 	bool unlocalPerformed = false;
+    float perf_unlocal_ms = 0.f;
 	xr_string unlocalizerResult;
 	xr_string loweredNameSpaceName = caNameSpaceName;
 	loweredNameSpaceName = loweredNameSpaceName.ToLowerCase();
 	if (unlocalizers.find(loweredNameSpaceName) != unlocalizers.end()) {
+        PERF_SCOPE("lua_unlocalize", caNameSpaceName);
+        CTimer perf_unlocal_timer;
+        if (perf_capture::enabled()) perf_unlocal_timer.Start();
+        { // Include destruction of transformation temporaries in the timing.
 		Msg("found script %s in unlocalizers data", caNameSpaceName);
 
 		// Get contents of the script file and split by lines
@@ -915,6 +924,13 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 			Msg("%s", u);
 		}*/
 
+		// Patterns are immutable throughout this script; compiling them for each
+		// source line adds work without changing the transformation.
+		const std::regex function_pattern(R"((^local)([\t ]+)(function)([\t ]+)([_a-zA-Z].*)([\t ]*)(\(.*$))");
+		const std::regex variable_pattern(R"((^local)([\t ]+)(.*))");
+		const std::regex comment_pattern(R"((.*)--.*)");
+		const std::regex declaration_comment_pattern(R"((.*)(--.*))");
+
 		for (auto& s : tokens) {
 
 			//Msg("%s", s.c_str());
@@ -924,11 +940,8 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 				continue;
 			}
 
-			std::regex pattern;
-
 			//local function x(a,b,c)
-			pattern = std::regex(R"((^local)([\t ]+)(function)([\t ]+)([_a-zA-Z].*)([\t ]*)(\(.*$))");
-			if (unlocalRegex(unlocals, s, pattern, 5, "$3$4$5$6$7")) {
+			if (unlocalRegex(unlocals, s, function_pattern, 5, "$3$4$5$6$7")) {
 				unlocalPerformed = true;
 				continue;
 			}
@@ -937,18 +950,17 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 			//local a
 			//local a,b,c = ... (if one of a,b,c is in unlocalizers list - all of them will be unlocalized)
 			//local x; local y; - unsupported yet
-			pattern = std::regex(R"((^local)([\t ]+)(.*))");
-			if (std::regex_match(s, pattern)) {
+			if (std::regex_match(s, variable_pattern)) {
 				std::smatch match;
-				std::regex_search(s, match, pattern);
+				std::regex_search(s, match, variable_pattern);
 				xr_string m = std::string(match[3]).c_str();
 
 				// strip comments
-				std::regex r = std::regex(R"((.*)--.*)");
-				if (std::regex_match(m, r)) {
+
+				if (std::regex_match(m, comment_pattern)) {
 					//Msg("found comments\n");
 					std::smatch noncomments;
-					std::regex_search(m, noncomments, r);
+					std::regex_search(m, noncomments, comment_pattern);
 					m = std::string(noncomments[1]).c_str();
 				}
 
@@ -961,15 +973,15 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 					if (unlocals.find(v) != unlocals.end()) {
 						unlocalPerformed = true;
 						Msg("found variable %s to unlocal", v.c_str());
-						s = std::regex_replace(s, pattern, "$3");
+						s = std::regex_replace(s, variable_pattern, "$3");
 						if (!hasValue) {
 
 							// strip comments
-							std::regex r = std::regex(R"((.*)(--.*))");
-							if (std::regex_match(s, r)) {
+
+							if (std::regex_match(s, declaration_comment_pattern)) {
 								//Msg("found comments\n");
 								std::smatch noncomments;
-								std::regex_search(s, noncomments, r);
+								std::regex_search(s, noncomments, declaration_comment_pattern);
 								s = xr_string((std::string(noncomments[1]) + "= nil " + std::string(noncomments[2])).c_str());
 							} else {
 								s += " = nil";
@@ -989,10 +1001,23 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 		unlocalizerResult = join_list(tokens);
 		scriptContents = unlocalizerResult.c_str();
 		scriptLength = strlen(scriptContents);
+        }
+        if (perf_capture::enabled()) perf_unlocal_ms = perf_unlocal_timer.GetElapsed_ms_f();
 	}
 
 	strconcat(sizeof(l_caLuaFileName), l_caLuaFileName, "@", caScriptName);
 
+	if (perf_capture::enabled())
+	{
+		// pointer() follows the reader cursor; unchanged inspected scripts are at EOF.
+		if (!unlocalPerformed)
+			l_tpFileReader->rewind();
+		const void* effective = unlocalPerformed ? static_cast<const void*>(scriptContents) : l_tpFileReader->pointer();
+		const size_t length = unlocalPerformed ? scriptLength : size_t(l_tpFileReader->length());
+		static perf_capture::stream scripts("bodycam_perf_scripts.csv", "namespace,bytes,crc32,unlocalized,unlocal_ms\n");
+		scripts.row(
+			"%s,%zu,%08x,%d,%.6f\n", caNameSpaceName, length, crc32(effective, u32(length)), int(unlocalPerformed), perf_unlocal_ms);
+	}
 	bool bufferLoaded = false;
 	if (unlocalPerformed) {
 		bufferLoaded = load_buffer(lua(), scriptContents, scriptLength, l_caLuaFileName, caNameSpaceName);
@@ -1027,7 +1052,11 @@ bool CScriptStorage::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 
 	// because that's the first and the only call of the main chunk - there is no point to compile it
 	//	luaJIT_setmode	(lua(),0,LUAJIT_MODE_ENGINE|LUAJIT_MODE_OFF);						// Oles
-	int l_iErrorCode = lua_pcall(lua(), 0, 0, (-1 == errFuncId) ? 0 : errFuncId); // new_Andy
+	int l_iErrorCode;
+    {
+        PERF_SCOPE("lua_main_chunk", caNameSpaceName);
+        l_iErrorCode = lua_pcall(lua(), 0, 0, (-1 == errFuncId) ? 0 : errFuncId);
+    }
 	//	luaJIT_setmode	(lua(),0,LUAJIT_MODE_ENGINE|LUAJIT_MODE_ON);						// Oles
 
 #ifdef USE_DEBUGGER
@@ -1129,10 +1158,25 @@ bool CScriptStorage::object(LPCSTR identifier, int type)
    	{
    		lua_pushstring(lua(), identifier);
    		lua_rawget(lua(), -2);
-   		const bool found = (lua_type(lua(), -1) == type);
-   		lua_pop(lua(), 2);
-   		VERIFY(lua_gettop(lua()) == start - 1);
-   		return (found);
+        if (type != LUA_TNIL && lua_type(lua(), -1) == type)
+        {
+            lua_pop(lua(), 2);
+            VERIFY(lua_gettop(lua()) == start - 1);
+            return true;
+        }
+        lua_pop(lua(), 1);
+
+        // The scan below can only match where the direct lookup missed through a number key whose text equals the
+        // identifier (lua_tostring converts keys); a nil value is never stored. Other names cannot match: skip the
+        // walk over the whole table, which a missed lookup paid on every call.
+        char* end = nullptr;
+        strtod(identifier, &end);
+        if (end == identifier || *end)
+        {
+            lua_pop(lua(), 1);
+            VERIFY(lua_gettop(lua()) == start - 1);
+            return false;
+        }
    	}    
 
     //Original behavior

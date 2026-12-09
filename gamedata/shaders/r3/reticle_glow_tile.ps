@@ -1,0 +1,24 @@
+// 3DSS reticle glow: per 16 px tile, 1 where either glow source (cores or fibre) holds light or coverage
+// (r4_rendertarget_phase_3dss_reticle.cpp); reticle_glow_dilate.ps grows it by each lobe's reach
+#include "common.h"
+
+Texture2D s_glow_cores;
+Texture2D s_glow_fibre;
+
+float4 main(p_screen I, float4 pos2d : SV_POSITION) : SV_TARGET
+{
+	uint w, h;
+	s_glow_cores.GetDimensions(w, h);
+	const int2 o = int2(pos2d.xy) * 16;
+	const int2 e = min(o + 16, int2(w, h));
+	float m = 0;
+	for (int y = o.y; y < e.y; y++)
+		for (int x = o.x; x < e.x; x++)
+		{
+			const float4 a = s_glow_cores.Load(int3(x, y, 0));
+			const float4 b = s_glow_fibre.Load(int3(x, y, 0));
+			m = max(m, max(max(max(a.r, a.g), max(a.b, a.a)), max(max(b.r, b.g), max(b.b, b.a))));
+		}
+	const float f = m > 0.0 ? 1.0 : 0.0;
+	return float4(f, f, f, 1);
+}

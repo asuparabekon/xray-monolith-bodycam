@@ -11,7 +11,8 @@ inline EngineRowMatrix ApplyLean(EngineRowMatrix camera, float torsoRoll, float 
 	if (!std::isfinite(torsoRoll) || !std::isfinite(worldX) || !std::isfinite(worldZ))
 		throw std::invalid_argument("Lean roll or displacement is not finite");
 	const float angle = -torsoRoll * .25f;
-	const float c = std::cos(angle), s = std::sin(angle);
+	const float c = std::cos(angle);
+	const float s = std::sin(angle);
 	const auto original = camera;
 	for (unsigned i = 0; i < 3; ++i)
 	{

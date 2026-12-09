@@ -30,10 +30,16 @@ public:
 	double MagnifiedWeight() const { return magnifiedWeight_; }
 
 private:
-	Matrix magnified_, canted_, current_, from_{}, to_{};
+	Matrix magnified_;
+	Matrix canted_;
+	Matrix current_;
+	Matrix from_{};
+	Matrix to_{};
 	bool magnifiedMode_;
-	bool initialized_ = false, equipmentChanged_ = false;
+	bool initialized_ = false;
+	bool equipmentChanged_ = false;
 	double playback_ = 1;
-	double magnifiedWeight_ = 1, fromMagnifiedWeight_ = 1;
+	double magnifiedWeight_ = 1;
+	double fromMagnifiedWeight_ = 1;
 };
 }

@@ -13,7 +13,8 @@ MarkerState RangeTime(float length, const float* times, int previous, int next, 
 	if (p >= n)
 		p -= length;
 	float time = (n - p) * fraction + p;
-	const float po = p - time, no = n - time;
+	const float po = p - time;
+	const float no = n - time;
 	if (time < 0)
 		time += length;
 	time = time <= length ? time : length;
@@ -22,7 +23,9 @@ MarkerState RangeTime(float length, const float* times, int previous, int next, 
 }
 }
 PositiveMarkerClock::PositiveMarkerClock(float length, std::array<std::string, 2> names, std::array<float, 2> times)
-	: length_(length), names_(std::move(names)), times_(times)
+	: length_(length),
+	  names_(std::move(names)),
+	  times_(times)
 {
 	if (!(length > 0) || !std::isfinite(length) || names_[0] == names_[1] || !std::isfinite(times[0]) || !std::isfinite(times[1]) ||
 		times[0] < 0 || !(times[0] < times[1]) || !(times[1] < length))
@@ -58,7 +61,9 @@ MarkerState PositiveMarkerClock::Lookup(float t) const
 }
 MarkerPosition PositiveMarkerClock::Position(MarkerState s) const
 {
-	float p = times_[s.previous.index], n = times_[s.next.index], t = s.time;
+	float p = times_[s.previous.index];
+	float n = times_[s.next.index];
+	float t = s.time;
 	if (p > n)
 	{
 		if (p > t)

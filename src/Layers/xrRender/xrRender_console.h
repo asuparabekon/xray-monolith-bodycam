@@ -78,6 +78,7 @@ extern ECORE_API float ps_r__Detail_height;
 extern ECORE_API int ps_r__detail_shadow_cull;
 extern ECORE_API int ps_r__detail_rows;
 extern ECORE_API int ps_r__detail_inst;
+extern ECORE_API int ps_r__tree_inst;
 extern ECORE_API int ps_r__detail_inst_res;
 extern ECORE_API int ps_r__detail_merge;
 extern ECORE_API int ps_r__detail_occ;
@@ -201,8 +202,9 @@ extern ECORE_API Fvector ps_r2_drops_control; // r2-only
 extern ECORE_API int ps_r2_nightvision;
 extern ECORE_API int scope_fake_enabled; //crookr
 extern ECORE_API int scope_3D_fake_enabled; // Redotix99: for 3D Shader Based Scopes
+#include "render_counters.h"
+#include "render_settings.h"
 #include "svp_console.h" // true PiP svp cvars, the complete extern set
-extern ECORE_API Fvector4 scope_objective_lens_offset;
 extern ECORE_API int r__gpu_markers; // RenderDoc: per-batch GPU debug events + resource naming
 extern ECORE_API int r__shader_debug; // RenderDoc: compile shaders with D3DCOMPILE_DEBUG | SKIP_OPTIMIZATION
 extern ECORE_API int ps_r2_heatvision;			//--DSR-- HeatVision
@@ -214,6 +216,7 @@ extern ECORE_API float ps_r2_ss_sunshafts_radius;
 extern u32 ps_sunshafts_mode;
 
 extern ECORE_API float hud_fov_aim_factor;
+extern ECORE_API int interpolation_based_scope_zoom;
 
 //--DSR-- SilencerOverheat_start
 extern ECORE_API float sil_glow_max_temp;
@@ -290,6 +293,11 @@ extern ECORE_API float ps_r2_img_exposure; // r2-only
 extern ECORE_API float ps_r2_img_gamma; // r2-only
 extern ECORE_API float ps_r2_img_saturation; // r2-only
 extern ECORE_API Fvector ps_r2_img_cg; // r2-only
+extern ECORE_API float ps_r4_atlas_resolution; // r4-only
+extern ECORE_API int ps_r4_atlas;
+extern ECORE_API int ps_r4_atlas_width;
+extern ECORE_API int ps_r4_atlas_height;
+extern ECORE_API u32 ps_r4_atlas_msaa;
 
 ////
 
@@ -307,6 +315,8 @@ extern ECORE_API int opt_dynamic;
 extern ECORE_API int ps_pfx_volumetric_mode;
 extern ECORE_API int ps_pfx_volumetric_debug;
 extern ECORE_API int ps_r__portal_traverse_stats;
+// r__gpu_timeline, GPU timestamps around every PIX_EVENT scope for the gpu_timeline window
+extern ECORE_API int ps_r__gpu_timeline;
 
 enum : u64
 {
@@ -406,6 +416,8 @@ extern ECORE_API int ps_r__tex_evict_enabled;
 extern ECORE_API int ps_r__tex_evict_age_frames;
 extern ECORE_API int ps_r__tex_evict_batch_size;
 extern ECORE_API int ps_r__tex_evict_interval;
+extern ECORE_API int ps_r__tex_stream_vram_pct;
+extern ECORE_API int ps_r__tex_stream;
 
 // dxgi swapchain depth, needs vid_restart to apply, flip-discard requires >= 2
 extern ECORE_API int ps_r__swapchain_buffers;

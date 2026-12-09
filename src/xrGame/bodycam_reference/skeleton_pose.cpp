@@ -6,7 +6,9 @@
 namespace BodycamReference
 {
 SkeletonPose::SkeletonPose(std::vector<int> parents, std::vector<LocalPose> locals)
-	: parents_(std::move(parents)), locals_(std::move(locals)), components_(locals_.size())
+	: parents_(std::move(parents)),
+	  locals_(std::move(locals)),
+	  components_(locals_.size())
 {
 	if (parents_.size() != locals_.size())
 		throw std::invalid_argument("Skeleton parent/local count mismatch");
@@ -90,10 +92,14 @@ Vector TransformPoint(const Matrix& m, const Vector& p)
 }
 ArmSolution ApplyArmIK(SkeletonPose& pose, const ArmChain& chain, const Matrix& targetHand, const Matrix& targetPole)
 {
-	const auto target = Decompose(targetHand), pole = Decompose(targetPole);
-	const auto upper = Decompose(pose.Component(chain.upper)), lower = Decompose(pose.Component(chain.lower));
+	const auto target = Decompose(targetHand);
+	const auto pole = Decompose(targetPole);
+	const auto upper = Decompose(pose.Component(chain.upper));
+	const auto lower = Decompose(pose.Component(chain.lower));
 	const auto hand = Decompose(pose.Component(chain.hand));
-	const auto root = ReferenceToSource(upper.position), joint = ReferenceToSource(lower.position), end = ReferenceToSource(hand.position);
+	const auto root = ReferenceToSource(upper.position);
+	const auto joint = ReferenceToSource(lower.position);
+	const auto end = ReferenceToSource(hand.position);
 	const auto solved = SolveArm(root, ReferenceToSource(target.position), ReferenceToSource(pole.position), ArmSegmentLength(root, joint),
 		ArmSegmentLength(joint, end));
 	const auto upperDelta = SourceToReference(BetweenNormals(Direction(root, joint), Direction(root, solved.joint)));

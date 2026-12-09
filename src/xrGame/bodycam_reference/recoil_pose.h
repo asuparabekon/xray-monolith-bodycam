@@ -17,7 +17,8 @@ RecoilPose ComposeRecoilSway(const Rotation& base, const Rotation& sway, const V
 struct RecoilPoseSnapshot
 {
 	RecoilPose pose;
-	std::uint64_t publication = 0, captures = 0;
+	std::uint64_t publication = 0;
+	std::uint64_t captures = 0;
 };
 class RecoilPoseCache
 {
@@ -28,6 +29,7 @@ public:
 private:
 	Quaternion rotation_{ 0, 0, 0, 1 };
 	Vector location_{};
-	std::uint64_t publication_ = 0, captures_ = 0;
+	std::uint64_t publication_ = 0;
+	std::uint64_t captures_ = 0;
 };
 }

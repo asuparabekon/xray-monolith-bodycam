@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include <algorithm>
+#include <cmath>
+#include "../xrEngine/LightAnimLibrary.h"
 #include "level.h"
 #include "actor.h"
 #include "script_game_object.h"
@@ -382,6 +385,12 @@ float rain_factor()
 float rain_wetness()
 {
 	return (g_pGamePersistent->Environment().wetness_factor);
+}
+
+void set_rain_wetness(float val)
+{
+	clamp(val, 0.f, 1.f);
+	g_pGamePersistent->Environment().wetness_factor = val;
 }
 
 float rain_hemi()
@@ -1042,7 +1051,8 @@ void remove_cam_position_direction(float smoothing)
 	if (!actor->m_FPCam)
 		return;
 
-	actor->m_FPCam->m_customSmoothing = _max(1, (unsigned int)smoothing);
+	// Script input: NaN, negative or huge values would cast to an endless release.
+	actor->m_FPCam->m_customSmoothing = std::isfinite(smoothing) ? unsigned(std::clamp(smoothing, 1.f, 1e6f)) : 1u;
 	actor->m_FPCam->m_releasing = true;
 }
 
@@ -1167,39 +1177,6 @@ float get_cam_effector_fov(int id)
 	return e ? e->m_fov : 0.0f;
 }
 
-u32 queue_actor_camera_delta(float yaw_delta, float pitch_delta)
-{
-	CActor* actor = Actor();
-	return actor ? actor->cam_QueueScriptCameraDelta(yaw_delta, pitch_delta) : 0;
-}
-
-// Angular mouse look for script-only motion tests; shares queue/ack/cancellation.
-u32 queue_actor_mouse_look(float yaw_delta, float pitch_delta)
-{
-	CActor* actor = Actor();
-	return actor ? actor->cam_QueueScriptCameraDelta(yaw_delta, pitch_delta, true) : 0;
-}
-
-u32 poll_actor_camera_delta(u32 request_id, float& yaw, float& pitch)
-{
-	CActor* actor = Actor();
-	CActor::EScriptCameraDeltaStatus status;
-	Fvector2 applied = { 0.f, 0.f };
-	yaw = 0.f;
-	pitch = 0.f;
-	if (!actor || !actor->cam_PollScriptCameraDelta(request_id, status, applied))
-		return 0;
-
-	yaw = applied.x;
-	pitch = applied.y;
-	return status + 1;
-}
-
-bool cancel_actor_camera_delta(u32 request_id)
-{
-	CActor* actor = Actor();
-	return actor && actor->cam_CancelScriptCameraDelta(request_id);
-}
 
 
 bool check_cam_effector(int id)
@@ -1217,6 +1194,11 @@ void remove_hud_motion_cam_effectors()
 	CActor* actor = Actor();
 	if (actor)
 		actor->Cameras().RemoveHudMotionEffectors();
+}
+
+bool is_demo_record()
+{
+    return g_pGameLevel->Cameras().GetCamEffector(ECamEffectorType::cefDemo);
 }
 
 float get_snd_volume()
@@ -1243,6 +1225,13 @@ float get_music_volume() {
 void set_music_volume(float v) {
 	psSoundVMusicFactor = v;
 	clamp(psSoundVMusicFactor, 0.0f, 1.0f);
+}
+
+// EBU R128 loudness of the final mix. Lua: local ok, momentary, short_term, peak = level.get_output_loudness()
+bool get_output_loudness(float& momentary, float& short_term, float& peak)
+{
+	momentary = short_term = peak = -70.0f;
+	return ::Sound && ::Sound->get_output_loudness(momentary, short_term, peak);
 }
 
 #include "actor_statistic_mgr.h"
@@ -1623,7 +1612,7 @@ void set_weather_value_numric(LPCSTR name, float val)
 	else if (0 == xr_strcmp(name, "bloom_sky_intensity"))
 		E.bloom_sky_intensity = val;
 	else
-		Msg("~xrGame\level_script.cpp (set_weather_value_numric) | [%s] is not a valid numric weather parameter to set", name);
+		Msg("~xrGame\\level_script.cpp (set_weather_value_numric) | [%s] is not a valid numric weather parameter to set", name);
 }
 
 Fvector3 get_weather_value_vector(LPCSTR name)
@@ -1679,7 +1668,7 @@ void set_weather_value_vector(LPCSTR name, float x, float y, float z, float w = 
 	else if (0 == xr_strcmp(name, "hemisphere_color"))
 		E.hemi_color.set(x, y, z, w);
 	else
-		Msg("~xrGame\level_script.cpp (set_weather_value_vector) | [%s] is not a valid vector weather parameter to set", name);
+		Msg("~xrGame\\level_script.cpp (set_weather_value_vector) | [%s] is not a valid vector weather parameter to set", name);
 }
 
 LPCSTR get_weather_value_string(LPCSTR name)
@@ -1738,7 +1727,7 @@ void set_weather_value_string(LPCSTR name, LPCSTR newval)
 		E.env_ambient = environment()->AppendEnvAmb(newval);
 	}
 	else
-		Msg("~xrGame\level_script.cpp (set_weather_value_string) | [%s] is not a valid string weather parameter to set", name);
+		Msg("~xrGame\\level_script.cpp (set_weather_value_string) | [%s] is not a valid string weather parameter to set", name);
 }
 
 void pause_weather(bool b_pause)
@@ -1773,7 +1762,7 @@ void boost_weather_value(LPCSTR name, float value)
 	else if (0 == xr_strcmp(name, "sun_color"))
 		environment()->env_boost.sun_color = value;
 	else
-		Msg("~xrGame\level_script.cpp (boost_weather_value)| [%s] is not a valid weather parameter to boost", name);
+		Msg("~xrGame\\level_script.cpp (boost_weather_value)| [%s] is not a valid weather parameter to boost", name);
 }
 
 void boost_weather_reset()
@@ -1826,6 +1815,7 @@ void reload_language()
 }
 
 #include "player_hud.h"
+#include "../xrEngine/CameraBase.h"
 
 void hud_adj_offs(int off, int idx, float x, float y, float z)
 {
@@ -1853,6 +1843,23 @@ void hud_adj_offs(int off, int idx, float x, float y, float z)
 	// Hud offsets
 	else
 		g_player_hud->m_adjust_offset[off][idx].set(x, y, z);
+}
+
+void set_hud_offset(int type, int idx, float x, float y, float z)
+{
+	attachable_hud_item * hi = g_player_hud->attached_item(0);
+	if (hi)
+		hi->m_measures.m_hands_offset[type][idx].set(x, y, z);
+}
+
+void set_hud_offset(int type, int idx, const Fvector& offs)
+{
+    set_hud_offset(type, idx, offs.x, offs.y, offs.z);
+}
+
+Fmatrix get_hud_transform()
+{
+	return Device.hud_frame_to_world(g_player_hud->m_transform_2);
 }
 
 #include "Inventory.h"
@@ -1904,14 +1911,79 @@ u32 PlayHudMotion(u8 hand, LPCSTR itm_name, LPCSTR anm_name, bool bMixIn = true,
 	return g_player_hud->script_anim_play(hand, itm_name, anm_name, bMixIn, speed);
 }
 
-u32 PlayHudMotionBodycam(u8 hand, LPCSTR itm_name, LPCSTR anm_name, bool bMixIn, float speed, float lowering_influence)
+// hand 0 is the right, 1 the left, 2 both
+void SetHudMotionFreelook(u8 hand, bool keep)
 {
-	return g_player_hud->script_anim_play(hand, itm_name, anm_name, bMixIn, speed, lowering_influence);
+	if (!g_player_hud)
+		return;
+
+	if (hand > 2)
+	{
+		Msg("!set_hud_motion_freelook called with part %d, must be 0, 1 or 2", hand);
+		return;
+	}
+
+	g_player_hud->SetScriptAnimFreelook(hand, keep);
+}
+
+// weights for the hands hud, held item and own section sway values of a kept hand
+void SetHudSway(u8 hand, float hands, float item, float own)
+{
+	if (!g_player_hud)
+		return;
+
+	if (hand > 2 || hands < 0.f || item < 0.f || own < 0.f || !_valid(hands + item + own))
+	{
+		Msg("!set_hud_sway called with part %d and weights %.3f %.3f %.3f, part must be 0, 1 or 2 and weights finite and not negative", hand, hands, item, own);
+		return;
+	}
+
+	g_player_hud->SetHudSway(hand, hands, item, own);
+}
+
+void SetHudSwaySection(u8 hand, LPCSTR section)
+{
+	if (!g_player_hud)
+		return;
+
+	if (hand > 2)
+	{
+		Msg("!set_hud_sway_section called with part %d, must be 0, 1 or 2", hand);
+		return;
+	}
+
+	if (!section || !section[0] || !pSettings->section_exist(section))
+	{
+		Msg("!set_hud_sway_section called with missing section [%s]", section ? section : "");
+		return;
+	}
+
+	g_player_hud->SetHudSwaySection(hand, section);
+}
+
+void ClearHudSway(u8 hand)
+{
+	if (!g_player_hud)
+		return;
+
+	if (hand > 2)
+	{
+		Msg("!clear_hud_sway called with part %d, must be 0, 1 or 2", hand);
+		return;
+	}
+
+	g_player_hud->ClearHudSway(hand);
 }
 
 void StopHudMotion()
 {
-	g_player_hud->StopScriptAnim();
+	g_player_hud->StopScriptAnim(true);
+}
+
+void SetHudMotionLock(float target, float time)
+{
+	g_player_hud->script_anim_lock_camera_target = clampr(target, 0.f, 1.f);
+	g_player_hud->script_anim_lock_camera_time = time;
 }
 
 float MotionLength(LPCSTR section, LPCSTR name, float speed)
@@ -1922,6 +1994,65 @@ float MotionLength(LPCSTR section, LPCSTR name, float speed)
 bool AllowHudMotion()
 {
 	return g_player_hud->allow_script_anim();
+}
+
+bool HudMotionExists(LPCSTR section, LPCSTR anm_name)
+{
+	if (!g_player_hud || !g_player_hud->m_model)
+		return false;
+
+	if (!section || !section[0] || !anm_name || !anm_name[0])
+	{
+		Msg("!hud_motion_exists called with an empty section or motion name");
+		return false;
+	}
+
+	if (!pSettings->section_exist(section))
+	{
+		Msg("!hud_motion_exists section [%s] does not exist", section);
+		return false;
+	}
+
+	player_hud_motion_container* pm = g_player_hud->get_hand_motions(section);
+	player_hud_motion* phm = pm ? pm->find_motion(anm_name) : nullptr;
+
+	return phm && !phm->m_animations.empty() && g_player_hud->m_model->ID_Cycle_Safe(phm->m_base_name).valid();
+}
+
+int HudMotionBlockedReason()
+{
+	if (!g_player_hud)
+		return 0;
+
+	return g_player_hud->script_anim_blocked_reason();
+}
+
+::luabind::object HudMotionPart()
+{
+	lua_State* L = ai().script_engine().lua();
+
+	if (g_player_hud && g_player_hud->script_anim_part < 3)
+		return ::luabind::object(L, int(g_player_hud->script_anim_part));
+
+	::luabind::object none(L);
+	lua_pushnil(L);
+	none.set();
+
+	return none;
+}
+
+bool HudNeedsBlend(u8 part)
+{
+	if (!g_player_hud)
+		return false;
+
+	if (part > 1)
+	{
+		Msg("!hud_needs_blend called with part %d, must be 0 or 1", part);
+		return false;
+	}
+
+	return g_player_hud->need_blend_anm(part);
 }
 
 bool MotionExists(LPCSTR model_path, LPCSTR motion_name)
@@ -1941,12 +2072,6 @@ void PlayBlendAnm(LPCSTR name, u8 part, float speed, float power, bool bLooped, 
 	g_player_hud->PlayBlendAnm(name, part, speed, power, bLooped, no_restart, pivot_bone);
 }
 
-void PlayBlendAnmBodycam(LPCSTR name, u8 part, float speed, float power, bool bLooped, bool no_restart,
-	LPCSTR pivot_bone, float lowering_influence)
-{
-	g_player_hud->PlayBlendAnm(name, part, speed, power, bLooped, no_restart, pivot_bone, lowering_influence);
-}
-
 void StopBlendAnm(LPCSTR name, bool bForce)
 {
 	g_player_hud->StopBlendAnm(name, bForce);
@@ -1960,6 +2085,164 @@ void StopAllBlendAnms(bool bForce)
 float SetBlendAnmTime(LPCSTR name, float time)
 {
 	return g_player_hud->SetBlendAnmTime(name, time);
+}
+
+void StopBlendAnmFade(LPCSTR name, bool bForce, float fade_ms)
+{
+	if (!g_player_hud)
+		return;
+
+	g_player_hud->StopBlendAnmFade(name, bForce, fade_ms / 1000.f);
+}
+
+bool BlendAnmState(LPCSTR name, bool& active, float& blend)
+{
+	if (!g_player_hud)
+	{
+		active = false;
+		blend = 0.f;
+		return false;
+	}
+
+	return g_player_hud->BlendAnmState(name, active, blend);
+}
+
+bool BlendAnmExists(LPCSTR name)
+{
+	if (!name || !name[0])
+	{
+		Msg("!hud_anm_exists called with an empty name");
+		return false;
+	}
+
+	string_path full_path;
+
+	return !!FS.exist(full_path, "$level$", name) || !!FS.exist(full_path, "$game_anims$", name);
+}
+
+void SetBlendMoveAnimsOverride(const ::luabind::object& mode)
+{
+	if (!mode || mode.type() != LUA_TBOOLEAN)
+		g_blend_move_anims_override = -1;
+	else
+		g_blend_move_anims_override = ::luabind::object_cast<bool>(mode) ? 1 : 0;
+
+	if (g_player_hud)
+		g_player_hud->updateMovementLayerState();
+}
+
+bool GetBlendMoveAnims()
+{
+	return blend_move_anims_enabled();
+}
+
+bool SetBareHands(const ::luabind::object& section)
+{
+	if (!g_player_hud)
+		return false;
+
+	if (!section || section.type() != LUA_TSTRING)
+		return g_player_hud->SetBareHands(nullptr);
+
+	return g_player_hud->SetBareHands(::luabind::object_cast<LPCSTR>(section));
+}
+
+::luabind::object GetBareHands()
+{
+	lua_State* L = ai().script_engine().lua();
+
+	if (g_player_hud && g_player_hud->bare_hands_section().size())
+		return ::luabind::object(L, g_player_hud->bare_hands_section().c_str());
+
+	::luabind::object none(L);
+	lua_pushnil(L);
+	none.set();
+
+	return none;
+}
+
+// part 0 is the right hand, 1 the left hand, 2 both, angles in degrees and position in metres
+void SetHudOffset(u8 part, float x, float y, float z, float pitch, float yaw, float roll, float blend_ms)
+{
+	if (!g_player_hud)
+		return;
+
+	if (part > 2)
+	{
+		Msg("!set_hud_offset called with part %d, must be 0, 1 or 2", part);
+		return;
+	}
+
+	Fvector pos = { x, y, z };
+	Fvector rot = { yaw, pitch, roll };
+
+	g_player_hud->SetHudOffset(part, pos, rot, blend_ms / 1000.f);
+}
+
+void ClearHudOffset(u8 part, float blend_ms)
+{
+	if (!g_player_hud)
+		return;
+
+	if (part > 2)
+	{
+		Msg("!clear_hud_offset called with part %d, must be 0, 1 or 2", part);
+		return;
+	}
+
+	g_player_hud->ClearHudOffset(part, blend_ms / 1000.f);
+}
+
+// 0 = disabled, 1 = enabling, 2 = enabled, 3 = disabling
+int ActorFreelookState()
+{
+	CActor* actor = g_actor;
+	if (!actor)
+		return 0;
+
+	switch (actor->cam_freelook)
+	{
+	case eflEnabling:
+		return 1;
+	case eflEnabled:
+		return 2;
+	case eflDisabling:
+		return 3;
+	default:
+		return 0;
+	}
+}
+
+// signed radians between the body yaw and the camera yaw
+float ActorFreelookYawSplit()
+{
+	CActor* actor = g_actor;
+	if (!actor || !actor->cam_FirstEye())
+		return 0.f;
+
+	float body_yaw = -angle_normalize_signed(actor->old_torso_yaw);
+	float cam_yaw = -angle_normalize_signed(actor->cam_FirstEye()->yaw);
+
+	return angle_difference_signed(body_yaw, cam_yaw);
+}
+
+// slot 0 is the right hand, 1 the left hand, 2 the scope
+CScriptGameObject* HudAttachedItem(u16 slot)
+{
+	if (!g_player_hud)
+		return nullptr;
+
+	if (slot > SCOPE_ATTACH_IDX)
+	{
+		Msg("!hud_attached_item called with slot %d, must be 0, 1 or 2", slot);
+		return nullptr;
+	}
+
+	attachable_hud_item* item = g_player_hud->attached_item(slot);
+	if (!item || !item->m_parent_hud_item || !item->m_parent_hud_item->has_object())
+		return nullptr;
+
+	return item->m_parent_hud_item->object().lua_game_object();
 }
 
 void block_all_except_movement(bool b)
@@ -2056,10 +2339,15 @@ const Fvector3 world2ui_with_depth(Fvector pos, bool hud = false, bool allow_off
 	world.identity();
 	world.c = pos;
 
+	// the frame's main camera (CRenderDevice::frame_camera), not the viewport being drawn
+	const auto& camera = Device.frame_camera;
 	if (hud)
-		res.mul(Device.mFullTransformHud, world);
+	{
+		world.c.sub(camera.hud_origin); // F8: the HUD transform is in the HUD frame of this origin
+		res.mul(camera.full_transform_hud, world);
+	}
 	else
-		res.mul(Device.mFullTransform, world);
+		res.mul(camera.full_transform, world);
 
 	Fvector4 v_res;
 
@@ -2074,11 +2362,11 @@ const Fvector3 world2ui_with_depth(Fvector pos, bool hud = false, bool allow_off
 		if (abs(v_res.x) > 1.f || abs(v_res.y) > 1.f) return { -9999,0 };
 	}
 
-	float x = (1.f + v_res.x) / 2.f * (Device.dwWidth);
-	float y = (1.f - v_res.y) / 2.f * (Device.dwHeight);
+	float x = (1.f + v_res.x) / 2.f * (camera.width);
+	float y = (1.f - v_res.y) / 2.f * (camera.height);
 
-	float width_fk = Device.dwWidth / UI_BASE_WIDTH;
-	float height_fk = Device.dwHeight / UI_BASE_HEIGHT;
+	float width_fk = camera.width / UI_BASE_WIDTH;
+	float height_fk = camera.height / UI_BASE_HEIGHT;
 
 	x /= width_fk;
 	y /= height_fk;
@@ -2115,6 +2403,17 @@ const Fvector2 world2ui(Fvector pos, bool hud = false, bool allow_offscreen = fa
 	return table;
 }
 
+#include "spawn_overlays.h"
+
+::luabind::object game_level_names()
+{
+	::luabind::object table = ::luabind::newtable(ai().script_engine().lua());
+	int index = 0;
+	for (const shared_str& name : spawn_overlays::level_names())
+		table[++index] = *name;
+	return table;
+}
+
 // demonized: unproject ui coordinates (ie mouse cursor coordinates) to world coordinates
 // returns position and underlying object id if found. If there is no object, obj_id will be 65535
 void ui2world(Fvector2 pos, bool allow_offscreen, Fvector& res, u16& obj_id)
@@ -2128,7 +2427,7 @@ void ui2world(Fvector2 pos, bool allow_offscreen, Fvector& res, u16& obj_id)
 	pos.x = 2 * pos.x / UI_BASE_WIDTH - 1;
 	pos.y = 1 - 2 * pos.y / UI_BASE_HEIGHT;
 
-	Fmatrix mProject = Device.mFullTransform;
+	Fmatrix mProject = Device.frame_camera.full_transform;
 
 	// 4x4 invert of camera matrix
 	{
@@ -2182,7 +2481,7 @@ void ui2world(Fvector2 pos, bool allow_offscreen, Fvector& res, u16& obj_id)
 	// perform ray cast to get actual position
 	collide::rq_result R;
 	CObject* ignore = Actor();
-	Fvector start = Device.vCameraPosition;
+	Fvector start = Device.frame_camera.position;
 	Fvector dir;
 	dir.set(res).sub(start).normalize();
 	start.mad(dir, R_VIEWPORT_NEAR);
@@ -2269,7 +2568,7 @@ enum ETraceTarget {
 
 static SPickParam* get_pick(ETraceTarget tt)
 {
-	R_ASSERT(tt >= 0, tt < TT_MAX);
+	R_ASSERT(tt >= 0 && tt < TT_MAX);
 
 	const attachable_hud_item* item = NULL;
 	switch (tt)
@@ -2355,8 +2654,9 @@ Fvector g_get_target_pos(ETraceTarget tt)
 	{
 		CActor* pActor = Actor();
 		Fmatrix mat = pp->barrel_matrix;
+		const auto& c = Device.frame_camera;
 		if (pActor && pActor->HUDview())
-			Device.hud_to_world(mat);
+			Device.hud_to_world(mat, c.project_hud, c.view, c.inv_view, c.inv_project);
 		return Fvector().mad(mat.c, mat.k, pp->result.range);
 	}
 	return Fvector().set(0, 0, 0);
@@ -2411,12 +2711,7 @@ bool actor_safemode()
 
 void actor_set_safemode(bool status)
 {
-	// Classic sprint transition: lowering asked for during the sprint start
-	// waits for full sprint speed; a raise cancels a waiting lowering.
-	if (!status)
-		Actor()->BodycamCancelSprintLowering();
-	else if (Actor()->BodycamDeferSprintLowering())
-		return;
+	if (Actor()->BodycamDeferSafemode(status)) return; // Bodycam sprint transition
 	if (Actor()->is_safemode() != status)
 	{
 		CWeapon* wep = smart_cast<CWeapon*>(Actor()->inventory().ActiveItem());
@@ -2436,6 +2731,11 @@ void prefetch_texture(LPCSTR name)
 void prefetch_model(LPCSTR name)
 {
 	::Render->models_PrefetchOne(name);
+}
+
+bool model_prefetched(LPCSTR name)
+{
+    return ::Render->models_Exists(name, true);
 }
 #endif
 //-Alundaio
@@ -2660,6 +2960,9 @@ DBG_ScriptObject* add_object(LPCSTR s, DebugRenderType type)
 	case eDBGLine:
 		dbg_obj = xr_new<DBG_ScriptLine>();
 		break;
+    case eDBGCylinder:
+        dbg_obj = xr_new<DBG_ScriptCylinder>();
+        break;
 	default:
 		R_ASSERT2(false, "Wrong debug object type used!");
 	}
@@ -2673,6 +2976,50 @@ DBG_ScriptObject* add_object(u32 id, DebugRenderType type)
 {
 	auto s = std::to_string(id);
 	return add_object(s.c_str(), type);
+}
+
+void dbg_draw_line(Fvector& a, Fvector& b, Fcolor& color, bool hud)
+{
+    DBG_ScriptLine* dbg_obj = xr_new<DBG_ScriptLine>();
+    dbg_obj->m_point_a = a;
+    dbg_obj->m_point_b = b;
+    dbg_obj->m_color = color;
+    dbg_obj->m_hud = hud;
+
+    Level().getImmediateScriptRenderQueue()->push_back(dbg_obj->cast_dbg_obj());
+}
+
+void dbg_draw_box(Fmatrix& mat, Fvector& halfsize, Fcolor& color, bool hud)
+{
+    DBG_ScriptBox* dbg_obj = xr_new<DBG_ScriptBox>();
+    dbg_obj->m_mat = mat;
+    dbg_obj->m_size = halfsize;
+    dbg_obj->m_color = color;
+    dbg_obj->m_hud = hud;
+
+    Level().getImmediateScriptRenderQueue()->push_back(dbg_obj->cast_dbg_obj());
+}
+
+void dbg_draw_sphere(Fmatrix& mat, Fcolor& color, bool hud)
+{
+    DBG_ScriptSphere* dbg_obj = xr_new<DBG_ScriptSphere>();
+    dbg_obj->m_mat = mat;
+    dbg_obj->m_color = color;
+    dbg_obj->m_hud = hud;
+
+    Level().getImmediateScriptRenderQueue()->push_back(dbg_obj->cast_dbg_obj());
+}
+
+void dbg_draw_cylinder(Fmatrix& mat, float length, float radius, Fcolor& color, bool hud)
+{
+    DBG_ScriptCylinder* dbg_obj = xr_new<DBG_ScriptCylinder>();
+    dbg_obj->m_mat = mat;
+    dbg_obj->m_length = length;
+    dbg_obj->m_radius = radius;
+    dbg_obj->m_color = color;
+    dbg_obj->m_hud = hud;
+
+    Level().getImmediateScriptRenderQueue()->push_back(dbg_obj->cast_dbg_obj());
 }
 
 u32 get_flags()
@@ -2766,10 +3113,214 @@ void take_screenshot(LPCSTR path, Fvector2 dimensions, IRender_interface::DxEnco
 	Render->TakeScreenshot(path, dimensions, dx_encoding);
 }
 
+bool TopInputReceiver()
+{
+	return CurrentGameUI() && CurrentGameUI()->TopInputReceiver();
+}
 
 #pragma optimize("s",on)
 
 extern void open_originals_link();
+
+// 0 = right hand, 1 = left hand, 2 = both
+void set_hand_pose(u8 hand, LPCSTR sect, LPCSTR anm, float accrue = 0.f, float falloff = 0.f)
+{
+	g_player_hud->set_hand_pose(hand, sect, anm, accrue, falloff);
+}
+
+void force_set_hand_pose(u8 hand, LPCSTR sect, LPCSTR anm)
+{
+	g_player_hud->set_hand_pose(hand, sect, anm, 1, 1, false);
+}
+
+// 0 = right hand, 1 = left hand, 2 = both
+void clear_hand_pose(u8 hand, float accrue = 0.f, float falloff = 0.f)
+{
+	g_player_hud->clear_hand_pose(hand, accrue, falloff);
+}
+
+::luabind::object list_hand_motions(LPCSTR section)
+{
+	const player_hud_motion_container* motions = g_player_hud->get_hand_motions(section);
+	::luabind::object table = ::luabind::newtable(ai().script_engine().lua());
+	if (!motions) return table;
+
+	for (const player_hud_motion& motion : motions->m_anims)
+	{
+		::luabind::object motion_table = ::luabind::newtable(ai().script_engine().lua());
+		motion_table["base"] = *motion.m_base_name;
+		motion_table["item"] = *motion.m_additional_name;
+        motion_table["speed"] = motion.m_anim_speed;
+
+        CMotionDef* md = g_player_hud->m_model->LL_GetMotionDef(motion.m_animations.front().mid);
+		motion_table["base_speed"] = md->Dequantize(md->speed);
+
+		table[*motion.m_alias_name] = motion_table;
+	}
+
+	return table;
+}
+
+::luabind::object get_hand_motion_marks(LPCSTR name)
+{
+	::luabind::object table = ::luabind::newtable(ai().script_engine().lua());
+
+	MotionID mid = g_player_hud->m_model->ID_Cycle_Safe(name);
+
+	if (!mid)
+	{
+		Msg("[get_hand_motion_marks] animation %s does not exist!", name);
+		return table;
+	}
+
+	CMotionDef* md = g_player_hud->m_model->LL_GetMotionDef(mid);
+	const xr_vector<motion_marks>* anm_marks = &md->marks;
+
+	if (!anm_marks || anm_marks->empty()) return table;
+
+	xr_vector<motion_marks>::const_iterator it = anm_marks->begin();
+	xr_vector<motion_marks>::const_iterator it_e = anm_marks->end();
+	for (; it != it_e; ++it)
+	{
+		const motion_marks& M = (*it);
+		if (M.is_empty())
+			continue;
+
+		::luabind::object mark_table = ::luabind::newtable(ai().script_engine().lua());
+		const auto intervals = M.get_intervals();
+
+		int i = 1;
+		for (const motion_marks::interval& interval : intervals)
+		{
+			::luabind::object interval_table = ::luabind::newtable(ai().script_engine().lua());
+			interval_table["begin"] = interval.first;
+			interval_table["end"] = interval.second;
+			mark_table[i] = interval_table;
+			++i;
+		}
+
+		table[*M.name] = mark_table;
+	}
+
+	return table;
+}
+
+void set_hand_motion_marks(LPCSTR name, ::luabind::object table)
+{
+	if (table.type() != LUA_TTABLE) return;
+
+	MotionID mid = g_player_hud->m_model->ID_Cycle_Safe(name);
+
+	if (!mid)
+	{
+		Msg("[set_hand_motion_marks] animation %s does not exist!", name);
+		return;
+	}
+
+	CMotionDef* md = g_player_hud->m_model->LL_GetMotionDef(mid);
+	xr_vector<motion_marks>* anm_marks = &md->marks;
+
+	if (!anm_marks) return;
+
+	anm_marks->clear();
+
+	for (auto i = table.begin(); i != table.end(); ++i)
+	{
+		::luabind::object mark_table = *i;
+		if (mark_table.type() != LUA_TTABLE) continue;
+
+		motion_marks mark;
+		mark.name = ::luabind::object_cast<LPCSTR>(i.key());
+
+		for (auto k = mark_table.begin(); k != mark_table.end(); ++k)
+		{
+			::luabind::object interval_table = *k;
+			if (interval_table.type() != LUA_TTABLE) continue;
+
+			mark.intervals.push_back(motion_marks::interval(::luabind::object_cast<float>(interval_table["begin"]), ::luabind::object_cast<float>(interval_table["end"])));
+		}
+
+		if (mark.intervals.size()) anm_marks->push_back(mark);
+	}
+}
+
+void set_part_cycle_time(u8 part, float time, float set_time)
+{
+	g_player_hud->set_part_cycle_time(part, time, set_time);
+}
+
+// lucy: getters and setters for first person hands IK
+// Bone IDs 0-20 use the left-hand skeleton; higher IDs use the right-hand skeleton.
+Fmatrix hands_bone_anim_pos(u16 bone_id)
+{
+	Fmatrix res;
+	res.identity();
+	if (!g_player_hud) return res;
+
+	IKinematicsAnimated* model = bone_id > 20 ? g_player_hud->m_model : g_player_hud->m_model_2;
+	if (model)
+	{
+		IKinematics* skeleton = model->dcast_PKinematics();
+		if (skeleton && bone_id < skeleton->LL_BoneCount())
+			skeleton->Bone_GetAnimPos(res, bone_id, u8(-1), true);
+	}
+
+	return res;
+}
+
+// 0 = right hand, 1 = left hand
+void set_hand_target_transform(u8 hand, Fmatrix transform)
+{
+	if (!g_player_hud || hand > 1) return;
+	const u8 ik_id = hand == 0 ? 7 : 3;
+
+	g_player_hud->m_ik_transforms[ik_id].first = transform;
+	g_player_hud->m_ik_transforms[ik_id].second = true;
+}
+
+// 0 = right hand, 1 = left hand
+void set_hand_target_enabled(u8 hand, bool state)
+{
+	if (!g_player_hud || hand > 1) return;
+	const u8 ik_id = hand == 0 ? 7 : 3;
+
+	g_player_hud->m_ik_transforms[ik_id].second = state;
+}
+
+// 0 = right hand, 1 = left hand
+bool get_hand_target_enabled(u8 hand)
+{
+	if (!g_player_hud || hand > 1) return false;
+	const u8 ik_id = hand == 0 ? 7 : 3;
+
+	return g_player_hud->m_ik_transforms[ik_id].second;
+}
+
+// 0 = right hand, 1 = left hand, 2 = both
+void set_arm_ik_enabled(u8 hand, bool enabled)
+{
+	if (g_player_hud) g_player_hud->set_arm_ik_enabled(hand, enabled);
+}
+
+// 0 = right hand, 1 = left hand
+bool get_arm_ik_enabled(u8 hand)
+{
+	return g_player_hud && hand < 2 && g_player_hud->m_arm_ik[1 - hand].enabled;
+}
+
+::luabind::object list_lanims()
+{
+	::luabind::object table = ::luabind::newtable(ai().script_engine().lua());
+
+	int i = 1;
+	for (auto& item : LALib.Items)
+	{
+		table[i] = *item->cName;
+		++i;
+	}
+
+	return table;
+}
 
 void CLevel::script_register(lua_State* L)
 {
@@ -2787,10 +3338,12 @@ void CLevel::script_register(lua_State* L)
 		[
 			value("line", (int)DebugRenderType::eDBGLine),
 			value("sphere", (int)DebugRenderType::eDBGSphere),
-			value("box", (int)DebugRenderType::eDBGBox)
+			value("box", (int)DebugRenderType::eDBGBox),
+			value("cylinder", (int)DebugRenderType::eDBGCylinder)
 		]
 	.def("cast_dbg_sphere", &DBG_ScriptObject::cast_dbg_sphere)
 		.def("cast_dbg_box", &DBG_ScriptObject::cast_dbg_box)
+		.def("cast_dbg_cylinder", &DBG_ScriptObject::cast_dbg_cyl)
 		.def("cast_dbg_line", &DBG_ScriptObject::cast_dbg_line)
 		.def_readwrite("color", &DBG_ScriptObject::m_color)
 		.def_readwrite("hud", &DBG_ScriptObject::m_hud)
@@ -2802,6 +3355,11 @@ void CLevel::script_register(lua_State* L)
 		class_<DBG_ScriptBox, DBG_ScriptObject>("DBG_ScriptBox")
 		.def_readwrite("matrix", &DBG_ScriptBox::m_mat)
 		.def_readwrite("size", &DBG_ScriptBox::m_size),
+
+		class_<DBG_ScriptCylinder, DBG_ScriptObject>("DBG_ScriptCylinder")
+		.def_readwrite("matrix", &DBG_ScriptCylinder::m_mat)
+		.def_readwrite("length", &DBG_ScriptCylinder::m_length)
+		.def_readwrite("radius", &DBG_ScriptCylinder::m_radius),
 
 		class_<DBG_ScriptLine, DBG_ScriptObject>("DBG_ScriptLine")
 		.def_readwrite("point_a", &DBG_ScriptLine::m_point_a)
@@ -2817,7 +3375,11 @@ void CLevel::script_register(lua_State* L)
 			def("get_object", ((DBG_ScriptObject * (*)(u32)) & get_object)),
 			def("get_object", ((DBG_ScriptObject * (*)(LPCSTR)) & get_object)),
 			def("get_flags", get_flags),
-			def("set_flags", set_flags)
+			def("set_flags", set_flags),
+			def("draw_line", dbg_draw_line),
+			def("draw_box", dbg_draw_box),
+			def("draw_sphere", dbg_draw_sphere),
+			def("draw_cylinder", dbg_draw_cylinder)
 		];
 
 	module(L)
@@ -2929,6 +3491,7 @@ void CLevel::script_register(lua_State* L)
 			def("vertex_in_direction", vertex_in_direction),
 			def("rain_factor", rain_factor),
 			def("rain_wetness", rain_wetness),
+			def("set_rain_wetness", set_rain_wetness),
 			def("rain_hemi", rain_hemi),
 			def("patrol_path_exists", patrol_path_exists),
 			def("vertex_position", vertex_position),
@@ -2987,6 +3550,7 @@ void CLevel::script_register(lua_State* L)
 			def("set_snd_volume", &set_snd_volume),
 			def("get_music_volume", &get_music_volume),
 			def("set_music_volume", &set_music_volume),
+			def("get_output_loudness", &get_output_loudness, pure_out_value<1>() + pure_out_value<2>() + pure_out_value<3>()),
 
 			// demonized: Set custom camera position and direction with movement smoothing (for cutscenes, etc)
 			def("set_cam_custom_position_direction", ((void (*)(Fvector&, Fvector&, unsigned int, bool, bool))& set_cam_position_direction)),
@@ -3018,11 +3582,6 @@ void CLevel::script_register(lua_State* L)
 			def("get_cam_effector_length", &get_cam_effector_length),
 			def("set_cam_effector_fov", &set_cam_effector_fov),
 			def("get_cam_effector_fov", &get_cam_effector_fov),
-			def("queue_actor_camera_delta", &queue_actor_camera_delta),
-			def("queue_actor_mouse_look", &queue_actor_mouse_look),
-			def("poll_actor_camera_delta", &poll_actor_camera_delta,
-				pure_out_value<2>() + pure_out_value<3>()),
-			def("cancel_actor_camera_delta", &cancel_actor_camera_delta),
 			def("check_cam_effector", &check_cam_effector),
 
 			def("add_pp_effector", &add_pp_effector),
@@ -3032,6 +3591,7 @@ void CLevel::script_register(lua_State* L)
             def("get_pp_effector_factor", &get_pp_effector_factor),
             def("get_pp_effector_length", &get_pp_effector_length),
             def("check_pp_effector", &check_pp_effector),
+			def("is_demo_record", &is_demo_record),
 
 			def("add_complex_effector", &add_complex_effector),
 			def("remove_complex_effector", &remove_complex_effector),
@@ -3047,6 +3607,8 @@ void CLevel::script_register(lua_State* L)
 			def("hold_action", &LevelHoldAction),
 
 			def("actor_moving_state", &ActorMovingState),
+			def("actor_freelook_state", &ActorFreelookState),
+			def("actor_freelook_yaw_split", &ActorFreelookYawSplit),
 			def("get_env_rads", &get_env_rads),
 			def("get_texture_size", &get_texture_size),
 			def("iterate_nearest", &iterate_nearest),
@@ -3153,7 +3715,16 @@ void CLevel::script_register(lua_State* L)
 		def("enabled", hud_adj_state),
 		def("set_vector", hud_adj_offs),
 		def("set_value", hud_adj_value),
-		def("remove_hud_model", remove_hud_model)
+		def("remove_hud_model", remove_hud_model),
+		def("hands_bone_anim_pos", hands_bone_anim_pos),
+		def("set_hand_target_transform", set_hand_target_transform),
+		def("set_hand_target_enabled", set_hand_target_enabled),
+		def("get_hand_target_enabled", get_hand_target_enabled),
+		def("set_arm_ik_enabled", set_arm_ik_enabled),
+		def("get_arm_ik_enabled", get_arm_ik_enabled),
+		def("set_hud_offset", (void (*)(int, int, float, float, float))(set_hud_offset)),
+		def("set_hud_offset", (void (*)(int, int, const Fvector&))(set_hud_offset)),
+		def("get_hud_transform", get_hud_transform)
 	];
 
 	module(L, "relation_registry")
@@ -3218,17 +3789,41 @@ void CLevel::script_register(lua_State* L)
 		def("translate_string", &translate_string),
 		def("reload_language", &reload_language),
 		def("get_resolutions", &vid_modes_string),
+		def("set_hand_pose", set_hand_pose),
+		def("force_set_hand_pose", force_set_hand_pose),
+		def("clear_hand_pose", clear_hand_pose),
+		def("list_hand_motions", list_hand_motions),
+		def("get_hand_motion_marks", get_hand_motion_marks),
+		def("set_hand_motion_marks", set_hand_motion_marks),
+		def("set_part_cycle_time", set_part_cycle_time),
 		def("play_hud_motion", PlayHudMotion),
-		def("play_hud_motion_bodycam", PlayHudMotionBodycam),
+		def("set_hud_motion_freelook", SetHudMotionFreelook),
+		def("set_hud_sway", SetHudSway),
+		def("set_hud_sway_section", SetHudSwaySection),
+		def("clear_hud_sway", ClearHudSway),
 		def("stop_hud_motion", StopHudMotion),
+		def("set_hud_motion_lock", SetHudMotionLock),
 		def("get_motion_length", MotionLength),
 		def("hud_motion_allowed", AllowHudMotion),
 		def("motion_exists", MotionExists),
+		def("hud_motion_exists", HudMotionExists),
+		def("hud_motion_blocked_reason", HudMotionBlockedReason),
+		def("hud_motion_part", HudMotionPart),
+		def("hud_needs_blend", HudNeedsBlend),
 		def("play_hud_anm", PlayBlendAnm),
-		def("play_hud_anm_bodycam", PlayBlendAnmBodycam),
 		def("stop_hud_anm", StopBlendAnm),
+		def("stop_hud_anm_fade", StopBlendAnmFade),
 		def("stop_all_hud_anms", StopAllBlendAnms),
 		def("set_hud_anm_time", SetBlendAnmTime),
+		def("hud_anm_state", BlendAnmState, pure_out_value<2>() + pure_out_value<3>()),
+		def("hud_anm_exists", BlendAnmExists),
+		def("hud_attached_item", HudAttachedItem),
+		def("set_blend_move_anims_override", SetBlendMoveAnimsOverride),
+		def("get_blend_move_anims", GetBlendMoveAnims),
+		def("set_bare_hands", SetBareHands),
+		def("get_bare_hands", GetBareHands),
+		def("set_hud_offset", SetHudOffset),
+		def("clear_hud_offset", ClearHudOffset),
 		def("only_allow_movekeys", block_all_except_movement),
 		def("only_movekeys_allowed", only_movement_allowed),
 		def("set_actor_allow_ladder", set_actor_allow_ladder),
@@ -3238,15 +3833,18 @@ void CLevel::script_register(lua_State* L)
 		def("actor_lower_weapon", actor_set_safemode),
 		def("prefetch_texture", prefetch_texture),
 		def("prefetch_model", prefetch_model),
+		def("model_prefetched", model_prefetched),
 		def("get_visual_userdata", GetVisualUserdata),
+		def("list_lanims", list_lanims),
 		def("world2ui", world2ui),
 		def("world2ui_with_depth", world2ui_with_depth),
 		def("world2ui_many", world2ui_many),
+		def("level_names", game_level_names),
 		def("ui2world", (void (*)(Fvector2, Fvector&, u16&))&ui2world, pure_out_value<2>() + pure_out_value<3>()),
 		def("ui2world", (void (*)(Fvector&, Fvector&, u16&))&ui2world, pure_out_value<2>() + pure_out_value<3>()),
 		def("ui2world_offscreen", (void (*)(Fvector2, Fvector&, u16&))& ui2world_offscreen, pure_out_value<2>() + pure_out_value<3>()),
 		def("ui2world_offscreen", (void (*)(Fvector&, Fvector&, u16&))& ui2world_offscreen, pure_out_value<2>() + pure_out_value<3>()),
-		
+		def("top_input_receiver", TopInputReceiver),
 		// demonized: adjust game news time
 		def("change_game_news_show_time", &change_game_news_show_time),
 		def("update_pda_news_from_uiwindow", &update_pda_news_from_uiwindow),

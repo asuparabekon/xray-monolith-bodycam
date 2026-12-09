@@ -184,10 +184,7 @@ public:
 
 	shared_str c_sbase;
 	shared_str c_lmaterial;
-	bool o_hotness_own = false;
-	float o_hemi;
-	float o_hemi_cube[CROS_impl::NUM_FACES];
-	float o_sun;
+	// apply_object's per-object lighting lives in the render context (o_hemi, o_sun, o_hemi_cube, o_hotness_own)
 
 	bool m_bMakeAsyncSS;
 	bool m_bFirstFrameAfterReset; // Determines weather the frame is the first after resetting device.
@@ -198,11 +195,14 @@ public:
 	Fmatrix rainwet_cull_xform;
 
 	CDSGraphManager GMRainWet = CDSGraphManager(u32(0), u32(STYPE_RENDERABLE), { true,false,false,false,true,false,false });
+	CDSGraphManager GMUI3D = CDSGraphManager(0, 0, { true,true,false,true,false,false,false });
+	virtual IDSGraphManager* GetUI3DGraph() override { return &GMUI3D; }
+
 	CDSGraphManager GMBase = CDSGraphManager(u32(CDSGraphManager::VQ_HOM + CDSGraphManager::VQ_SSA + CDSGraphManager::VQ_FADE),
 		u32(STYPE_RENDERABLE + STYPE_PARTICLE + STYPE_LIGHTSOURCE),
 		{ true,true,true,true,false,false,false });
 
-	xr_task_group												main_task_static, main_task_dynamic, sun_cascades_task, raimwet_task;
+	xr_task_group												main_task_static, main_task_dynamic, sun_cascades_task, lamp_shadows_task, raimwet_task;
 
 	xr_set<light*>												v_all_lights;
 	xr_list<light*>												v_all_lights_dque;
@@ -224,10 +224,17 @@ public:
 	void render_smap_direct(Fmatrix& mCombined);
 	void render_indirect(light* L);
 	void render_lights(light_Package& LP);
+	void lamp_shadows_layout(xr_vector<light*>& source, class light_shadow_stats* stats);
+	void lamp_shadows_record_async(light_Package& LP); // r__lamp_record 1/2: after the light capture
 	void render_menu();
 	void render_rain();
 
 	void render_sun_cascade(u32 cascade_ind);
+	void sun_cascade_prepare(u32 cascade_ind); // frustum and capture
+	void sun_cascade_draw(u32 cascade_ind); // shadow map, grass, forward, accumulate
+	void sun_cascade_smap(u32 cascade_ind);
+	void sun_cascade_casters(u32 cascade_ind, bool clear_graph, class CRenderTarget* recording_target);
+	void sun_cascades_record_async(BOOL bSUN); // r__sun_record 3/4: before the gbuffer
 	void init_cacades();
 	void render_sun_cascades();
 
@@ -252,14 +259,27 @@ public:
 	IC void occq_end(u32& ID) { HWOCC.occq_end(ID); }
 	IC R_occlusion::occq_result occq_get(u32& ID) { return HWOCC.occq_get(ID); }
 
+	// pip lens lighting constant names, interned on first use: a name lookup per draw
+	// takes the global string-container lock (a function static waits for the container).
+	struct SvpLensConstantNames
+	{
+		shared_str light{ "svp_lens_object_light" };
+		shared_str lens_pos{ "svp_lens_probe_positive" };
+		shared_str lens_neg{ "svp_lens_probe_negative" };
+	};
+	static SvpLensConstantNames& svp_lens_constant_names()
+	{
+		static SvpLensConstantNames names;
+		return names;
+	}
+
 	// pip zero the lens lighting constants for an object without lighting
 	ICF void svp_clear_lens_object_light()
 	{
-		RCache.set_c("svp_lens_object_light", 0.f, 0.f, 0.f, 0.f);
-		RCache.set_c("scope_glass_probe_positive", 0.f, 0.f, 0.f, 0.f);
-		RCache.set_c("scope_glass_probe_negative", 0.f, 0.f, 0.f, 0.f);
-		RCache.set_c("svp_lens_probe_positive", 0.f, 0.f, 0.f, 0.f);
-		RCache.set_c("svp_lens_probe_negative", 0.f, 0.f, 0.f, 0.f);
+		SvpLensConstantNames& names = svp_lens_constant_names();
+		RCache.set_c(names.light, 0.f, 0.f, 0.f, 0.f);
+		RCache.set_c(names.lens_pos, 0.f, 0.f, 0.f, 0.f);
+		RCache.set_c(names.lens_neg, 0.f, 0.f, 0.f, 0.f);
 	}
 
 	ICF void apply_object(IRenderable* O)
@@ -272,42 +292,40 @@ public:
 		}
 		CROS_impl& LT = *((CROS_impl*)O->renderable_ROS());
 		LT.update_smooth(O);
-		o_hemi = 0.75f * LT.get_hemi();
-		//o_hemi						= 0.5f*LT.get_hemi			()	;
-		o_sun = 0.75f * LT.get_sun();
+		g_render_ctx->light.o_hemi = 0.75f * LT.get_hemi();
+		//g_render_ctx->light.o_hemi						= 0.5f*LT.get_hemi			()	;
+		g_render_ctx->light.o_sun = 0.75f * LT.get_sun();
+		SvpLensConstantNames& names = svp_lens_constant_names();
 		const float lens_hemi = 0.75f * LT.get_hemi_target();
 		// The smoothed sun: the raw one is a 0/1 ray test that flickers under partial cover.
 		const float lens_sun = 0.75f * LT.get_sun();
-		RCache.set_c("svp_lens_object_light", lens_hemi, lens_sun, 1.f, 0.f);
+		RCache.set_c(names.light, lens_hemi, lens_sun, 1.f, 0.f);
 		const float* lens_cube = LT.get_hemi_cube_target();
-        RCache.set_c("scope_glass_probe_positive",
-            lens_cube[CROS_impl::CUBE_FACE_POS_X],lens_cube[CROS_impl::CUBE_FACE_POS_Y],lens_cube[CROS_impl::CUBE_FACE_POS_Z],0.f);
-        RCache.set_c("scope_glass_probe_negative",
-            lens_cube[CROS_impl::CUBE_FACE_NEG_X],lens_cube[CROS_impl::CUBE_FACE_NEG_Y],lens_cube[CROS_impl::CUBE_FACE_NEG_Z],0.f);
-		RCache.set_c("svp_lens_probe_positive",
+		RCache.set_c(names.lens_pos,
 			lens_cube[CROS_impl::CUBE_FACE_POS_X], lens_cube[CROS_impl::CUBE_FACE_POS_Y],
 			lens_cube[CROS_impl::CUBE_FACE_POS_Z], 0.f);
-		RCache.set_c("svp_lens_probe_negative",
+		RCache.set_c(names.lens_neg,
 			lens_cube[CROS_impl::CUBE_FACE_NEG_X], lens_cube[CROS_impl::CUBE_FACE_NEG_Y],
 			lens_cube[CROS_impl::CUBE_FACE_NEG_Z], 0.f);
 		//--DSR-- HeatVision_start
 		float hotness = O->GetHotness();
-		o_hotness_own = ShaderBus::object_hotness(O->renderable.bus_values, hotness);
+		g_render_ctx->light.o_hotness_own = ShaderBus::object_hotness(O->renderable.bus_values, hotness);
 		RCache.hemi.set_hotness(hotness, O->GetTransparency(), 0.f, 0.f);			//--DSR-- HeatVision
 		RCache.hemi.set_glowing(															//--DSR-- SilencerOverheat
 			sil_glow_color.x, 
 			sil_glow_color.y,
 			sil_glow_color.z, O->GetGlowing());
 		//--DSR-- HeatVision_end
-		CopyMemory(o_hemi_cube, LT.get_hemi_cube(), CROS_impl::NUM_FACES*sizeof(float));
+		static_assert(CROS_impl::NUM_FACES == 6, "render_context::o_hemi_cube");
+		CopyMemory(g_render_ctx->light.o_hemi_cube, LT.get_hemi_cube(), CROS_impl::NUM_FACES*sizeof(float));
 	}
 	
 	IC void apply_lmaterial()
 	{
 		RCache.bus_object.apply_static();
 		// an object's own obj_hotness skips the hot texture check, only for the draw right after apply_object
-		const bool hotness_own = o_hotness_own;
-		o_hotness_own = false;
+		const bool hotness_own = g_render_ctx->light.o_hotness_own;
+		g_render_ctx->light.o_hotness_own = false;
 		R_constant* C = RCache.get_c_sbase(c_sbase); // get sampler
 		if (0 == C) return;
 		VERIFY(RC_dest_sampler == C->destination);
@@ -323,13 +341,13 @@ public:
 		if (!(T && T->m_is_glowing))									//--DSR-- SilencerOverheat
 			RCache.hemi.set_glowing(0.f, 0.f, 0.f, 0.f);
 
-		RCache.hemi.set_material(o_hemi, o_sun, 0, (mtl < 5 ? (mtl + .5f) / 4.f : mtl));
-		RCache.hemi.set_pos_faces(o_hemi_cube[CROS_impl::CUBE_FACE_POS_X],
-		                          o_hemi_cube[CROS_impl::CUBE_FACE_POS_Y],
-		                          o_hemi_cube[CROS_impl::CUBE_FACE_POS_Z]);
-		RCache.hemi.set_neg_faces(o_hemi_cube[CROS_impl::CUBE_FACE_NEG_X],
-		                          o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Y],
-		                          o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Z]);
+		RCache.hemi.set_material(g_render_ctx->light.o_hemi, g_render_ctx->light.o_sun, 0, (mtl < 5 ? (mtl + .5f) / 4.f : mtl));
+		RCache.hemi.set_pos_faces(g_render_ctx->light.o_hemi_cube[CROS_impl::CUBE_FACE_POS_X],
+		                          g_render_ctx->light.o_hemi_cube[CROS_impl::CUBE_FACE_POS_Y],
+		                          g_render_ctx->light.o_hemi_cube[CROS_impl::CUBE_FACE_POS_Z]);
+		RCache.hemi.set_neg_faces(g_render_ctx->light.o_hemi_cube[CROS_impl::CUBE_FACE_NEG_X],
+		                          g_render_ctx->light.o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Y],
+		                          g_render_ctx->light.o_hemi_cube[CROS_impl::CUBE_FACE_NEG_Z]);
 	}
 
 public:
@@ -347,6 +365,8 @@ public:
 
 	virtual void level_Load(IReader*);
 	virtual void level_Unload();
+	void PrepareLevelTransition(LPCSTR destination) override;
+	void FinishLevelTransition() override;
 
 	ID3DBaseTexture* texture_load(LPCSTR fname, u32& msize, bool bStaging = false);
 	// the defines every shader compiles with and the shader cache name they make (shader_compile and the shader
@@ -370,6 +390,7 @@ public:
 		LPCSTR pFunctionName,
 		LPCSTR pTarget,
 		DWORD Flags,
+		int skinning,
 		void*& result);
 
 	// Information
@@ -429,8 +450,9 @@ public:
 	virtual void model_Logging(BOOL bEnable) { Models->Logging(bEnable); }
 	virtual void models_Prefetch();
 	virtual void models_PrefetchOne(LPCSTR name, bool assert = true);
+	virtual void scope_glass_flipped(IRenderVisual* instance, LPCSTR up_visual) override;
 	virtual void models_Clear(BOOL b_complete);
-	virtual bool models_Exists(LPCSTR name);
+	virtual bool models_Exists(LPCSTR name, bool no_prefetch = false);
 	
 	// anglobes: Sun Values
 	virtual Fvector GetSunPosition()
@@ -478,8 +500,16 @@ public:
 	void drainKeptGraph(); // pip drop the graph the main pass kept when the SVP pass is skipped
 	void renderSceneLighting(BOOL bSUN, bool svp); // pip shared lighting, generate shadows once, accumulate per viewport
 	void ResetSVPHistory(); // pip reset temporal resources after an SVP camera domain change
-	void share_main_smaps(); // pip: re-point the shadow atlas textures at the main maps for the SVP accumulate
 	void deriveScopeLens(); // pip extract the eyepiece/objective lens from the captured scope meshes
+	void resetScopeLens();
+	void beginScopeCulls(bool svp_pass, bool svp_cull, Fmatrix& svp_full);
+	void renderMainHud(bool clearGraph);
+	void renderScopeHud();
+	virtual void RenderUI3DDirect();
+	bool GetUI3DIconAtlasInfo(u32& width, u32& height, float& resolution) override;
+	bool BeginUI3DIconAtlas() override;
+	void BeginUI3DIconAtlasItem() override;
+	void EndUI3DIconAtlas() override;
 	virtual void Screenshot(ScreenshotMode mode = SM_NORMAL, LPCSTR name = 0);
 	virtual void Screenshot(ScreenshotMode mode, CMemoryWriter& memory_writer);
 	virtual void ScreenshotAsyncBegin();
@@ -495,7 +525,16 @@ public:
 	virtual void rmFar();
 	virtual void rmNormal();
 	virtual u32 active_phase() { return phase; }; //Swartz: actor shadow
+	// the phase and SVP pass flag the calling thread draws with: a recorder draws its own pass meanwhile
+	ICF u32 draw_phase() const { return g_render_ctx->phase >= 0 ? u32(g_render_ctx->phase) : phase; }
+	static bool svp_pass_now()
+	{
+		return g_render_ctx->index == render_context::IMMEDIATE ? Device.m_SecondViewport.m_render_pass_is_svp
+			: g_render_ctx->svp_pass;
+	}
 	void RenderToTarget(RRT target) override;
+	u32 ScopeBegin(LPCWSTR name) override;
+	void ScopeEnd(u32 scope) override;
 	// Constructor/destructor/loader
 	CRender();
 	virtual ~CRender();

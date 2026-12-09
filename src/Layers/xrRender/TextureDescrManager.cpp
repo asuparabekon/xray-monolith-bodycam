@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #pragma hdrstop
 #include "TextureDescrManager.h"
+#include "../../xrCore/perf_slow_event.h"
 #include "ETextureParams.h"
 #include "profiler.h"
 #include "../../xrCore/xr_ini.h"
@@ -39,26 +40,59 @@ void fix_texture_thm_name(LPSTR fn)
 
 void CTextureDescrMngr::LoadTHM(LPCSTR initial, map_TD& s_texture_details, map_CS& s_detail_scalers)
 {
-	PROF_EVENT();
+	PERF_SCOPE("texture_metadata_thm", initial);
+	PROF_EVENT(PROF_CAT(IO));
 
+	const bool perf_io = perf_capture::enabled();
+	CTimer perf_io_timer;
+	double perf_loose_ms = 0;
+	double perf_archive_ms = 0;
+	double perf_parse_ms = 0;
+	u32 perf_loose_count = 0;
+	u32 perf_archive_count = 0;
+	u64 perf_bytes = 0;
+	if (perf_io) perf_io_timer.Start();
 	FS_FileSet flist;
 	FS.file_list(flist, initial, FS_ListFiles, "*.thm");
+	const float perf_list_ms = perf_io ? perf_io_timer.GetElapsed_ms_f() : 0;
 
 	STextureParams tp;
 	string_path fn;
 
 	for (const FS_File& fs_iter : flist)
 	{
-		FS.update_path(fn, initial, fs_iter.name.c_str());
-		IReader* F = FS.r_open(fn);
 		xr_strcpy(fn, fs_iter.name.c_str());
 		fix_texture_thm_name(fn);
+		// keeps the first entry, so an ltx wins over its thm
+		if (s_texture_details.find(fn) != s_texture_details.end())
+			continue;
 
+		string_path path;
+		FS.update_path(path, initial, fs_iter.name.c_str());
+		if (perf_io) perf_io_timer.Start();
+		IReader* F = FS.r_open(path);
+		if (perf_io)
+		{
+			const float elapsed = perf_io_timer.GetElapsed_ms_f();
+			if (fs_iter.attrib & FS_File::flVFS)
+			{
+				perf_archive_ms += elapsed;
+				++perf_archive_count;
+			}
+			else
+			{
+				perf_loose_ms += elapsed;
+				++perf_loose_count;
+			}
+			perf_bytes += F->length();
+			perf_io_timer.Start();
+		}
 		R_ASSERT(F->find_chunk(THM_CHUNK_TYPE));
 		F->r_u32();
 		tp.Clear();
 		tp.Load(*F);
 		FS.r_close(F);
+		if (perf_io) perf_parse_ms += perf_io_timer.GetElapsed_ms_f();
 		if (STextureParams::ttImage == tp.type || STextureParams::ttTerrain == tp.type || STextureParams::ttNormalMap ==
 			tp.type)
 		{
@@ -104,11 +138,16 @@ void CTextureDescrMngr::LoadTHM(LPCSTR initial, map_TD& s_texture_details, map_C
 			}
 		}
 	}
+	if (perf_io)
+		Msg("[PERF-THM-IO] path=%s count_loose=%u count_archive=%u bytes=%llu list_ms=%.3f "
+			"loose_open_ms=%.3f archive_open_ms=%.3f parse_close_ms=%.3f",
+			initial, perf_loose_count, perf_archive_count, perf_bytes, perf_list_ms, perf_loose_ms, perf_archive_ms, perf_parse_ms);
 }
 
 void CTextureDescrMngr::LoadLTX(LPCSTR initial, map_TD& s_texture_details)
 {
-	PROF_EVENT();
+	PERF_SCOPE("texture_metadata_ltx", initial);
+	PROF_EVENT(PROF_CAT(IO));
 
 	FS_FileSet flist;
 	FS.file_list(flist, initial, FS_ListFiles, "*.ltx");
@@ -117,8 +156,6 @@ void CTextureDescrMngr::LoadLTX(LPCSTR initial, map_TD& s_texture_details)
 		string_path name;
 		xr_strcpy(name, file.name.c_str());
 		fix_texture_thm_name(name);
-		if (s_texture_details.find(name) != s_texture_details.end())
-			continue;
 
 		string_path path;
 		FS.update_path(path, initial, file.name.c_str());
@@ -150,6 +187,8 @@ void CTextureDescrMngr::LoadLTX(LPCSTR initial, map_TD& s_texture_details)
 		}
 
 		texture_desc& desc = s_texture_details[name];
+		if (desc.m_spec)
+			xr_delete(desc.m_spec);
 		desc.m_spec = xr_new<texture_spec>();
 		desc.m_spec->m_material = ini.line_exist("texture", "material") ? ini.r_float("texture", "material") : 1.0f;
 		desc.m_spec->m_bump_name = bump_name;
@@ -159,10 +198,10 @@ void CTextureDescrMngr::LoadLTX(LPCSTR initial, map_TD& s_texture_details)
 
 void CTextureDescrMngr::Load()
 {
-	LoadTHM("$game_textures$", m_texture_details, m_detail_scalers);
-	LoadTHM("$level$", m_texture_details, m_detail_scalers);
 	LoadLTX("$game_textures$", m_texture_details);
 	LoadLTX("$level$", m_texture_details);
+	LoadTHM("$game_textures$", m_texture_details, m_detail_scalers);
+	LoadTHM("$level$", m_texture_details, m_detail_scalers);
 }
 
 void CTextureDescrMngr::UnLoad()

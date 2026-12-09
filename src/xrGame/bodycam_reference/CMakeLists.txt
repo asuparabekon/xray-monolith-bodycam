@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(BodycamReference LANGUAGES CXX)
-# The game builds the same sources through src/xrGame/xrGame.vcxproj; tests/reference/check-bodycam-sources.py
-# fails when the two lists differ.
+# The game builds the same sources through src/xrGame/xrGame.vcxproj; keep the two lists the same.
 add_library(bodycam_reference STATIC
-  action_asset.cpp
   action_semantics.cpp
   additive_pose.cpp
   ads_pose.cpp
@@ -31,8 +29,6 @@ add_library(bodycam_reference STATIC
   directional_pose_evaluate.cpp
   engine_basis.cpp
   equipment_asset.cpp
-  fire_montages.cpp
-  fire_pose.cpp
   flat_ground.cpp
   footroot_pose.cpp
   gait_blend.cpp
@@ -88,7 +84,6 @@ add_library(bodycam_reference STATIC
   rifle_local_pose.cpp
   rifle_overlay.cpp
   rifle_reference_pose.cpp
-  rifle_virtual_fire.cpp
   rotate_player.cpp
   skeleton_bridge.cpp
   skeleton_pose.cpp

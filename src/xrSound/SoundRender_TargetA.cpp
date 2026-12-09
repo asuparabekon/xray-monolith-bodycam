@@ -4,6 +4,7 @@
 #include "soundrender_TargetA.h"
 #include "soundrender_emitter.h"
 #include "soundrender_source.h"
+#include "steam_audio.h"
 
 xr_vector<u8> g_target_temp_data;
 xr_vector<u8> g_target_temp_data_16;
@@ -50,6 +51,7 @@ BOOL CSoundRender_TargetA::_initialize()
 
 void CSoundRender_TargetA::_destroy()
 {
+	SteamAudio::TargetDestroy(this); // Steam Audio voices and mix bus (steam_audio.cpp)
 	// clean up target
 	if (alIsSource(pSource))
 		alDeleteSources(1, &pSource);
@@ -71,15 +73,21 @@ void CSoundRender_TargetA::start(CSoundRender_Emitter* E)
 	buf_block = sdef_target_block * E->source()->m_wformat.nAvgBytesPerSec / 1000;
 	g_target_temp_data.resize(buf_block);
 	g_target_temp_data_16.resize(buf_block * 2);
+	SteamAudio::TargetStart(this, E); // claims sounds rendered by Steam Audio (steam_audio.cpp)
 }
 
 void CSoundRender_TargetA::render()
 {
+	if (SteamAudio::TargetRender(this)) // rendered by Steam Audio (steam_audio.cpp)
+	{
+		inherited::render();
+		return;
+	}
 	for (u32 buf_idx = 0; buf_idx < sdef_target_count; buf_idx++)
 		fill_block(pBuffers[buf_idx]);
 
 	A_CHK(alSourceQueueBuffers(pSource, sdef_target_count, pBuffers));
-	if (Slot != u32(-1) && !m_pEmitter->bIntro)
+	if (Slot != u32(-1) && !m_pEmitter->r.bIntro)
 	{
 		A_CHK(alSource3i(pSource, AL_AUXILIARY_SEND_FILTER, Slot, 0, AL_FILTER_NULL));
 	}
@@ -95,6 +103,7 @@ void CSoundRender_TargetA::render()
 
 void CSoundRender_TargetA::stop()
 {
+	SteamAudio::TargetStop(this); // a Steam Audio voice plays its tail out (steam_audio.cpp)
 	if (rendering)
 	{
 		A_CHK(alSourceStop(pSource));
@@ -107,6 +116,8 @@ void CSoundRender_TargetA::stop()
 void CSoundRender_TargetA::rewind()
 {
 	inherited::rewind();
+	if (SteamAudio::TargetRewind(this)) // rendered by Steam Audio (steam_audio.cpp)
+		return;
 
 	A_CHK(alSourceStop(pSource));
 	A_CHK(alSourcei (pSource, AL_BUFFER, NULL));
@@ -119,6 +130,8 @@ void CSoundRender_TargetA::rewind()
 void CSoundRender_TargetA::update()
 {
 	inherited::update();
+	if (SteamAudio::TargetUpdate(this)) // rendered by Steam Audio (steam_audio.cpp)
+		return;
 
 	ALint processed;
 	// Get status
@@ -154,29 +167,58 @@ void CSoundRender_TargetA::update()
 	}
 }
 
+// A pitch change moves the end of a sound that does not loop, whoever renders it.
+void CSoundRender_TargetA::update_pitch()
+{
+	CSoundRender_Emitter::Render& r = m_pEmitter->r;
+	float pitch = r.p_source.freq;
+	clamp(pitch, EPS_L, 2.f);
+	pitch *= psSpeedOfSound;
+	if (!fsimilar(cache_pitch, pitch))
+	{
+		cache_pitch = pitch;
+		A_CHK(alSourcef(pSource, AL_PITCH, cache_pitch));
+	}
+	// The sound's own, not the target's: a target plays one sound after another.
+	if (fsimilar(r.end_pitch, pitch))
+		return;
+	r.end_pitch = pitch;
+	// The game half takes the new end at its next update (take_render_results).
+	if (!r.iPaused && (r.state == CSoundRender_Emitter::stStarting || r.state == CSoundRender_Emitter::stPlaying || r.state == CSoundRender_Emitter::stSimulating))
+	{
+		r.fTimeToStop = SoundRender->r_timer_value + ((r.length - (SoundRender->r_timer_value - r.fTimeStarted)) / pitch);
+		r.out_time_to_stop = r.fTimeToStop;
+		r.out_time_to_stop_seq = r.freq_seq;
+		r.out_time_to_stop_set = true;
+	}
+}
+
 void CSoundRender_TargetA::fill_parameters()
 {
 	CSoundRender_Emitter* SE = m_pEmitter;
 	VERIFY(SE);
 
 	inherited::fill_parameters();
+	update_pitch();
+	if (SteamAudio::TargetFillParameters(this)) // rendered by Steam Audio (steam_audio.cpp)
+		return;
 
 	// 3D params
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	A_CHK(alSourcef (pSource, AL_REFERENCE_DISTANCE, m_pEmitter->p_source.min_distance));
+	A_CHK(alSourcef (pSource, AL_REFERENCE_DISTANCE, m_pEmitter->r.p_source.min_distance));
 
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	A_CHK(alSourcef (pSource, AL_MAX_DISTANCE, m_pEmitter->p_source.max_distance));
+	A_CHK(alSourcef (pSource, AL_MAX_DISTANCE, m_pEmitter->r.p_source.max_distance));
 
 	VERIFY2(m_pEmitter, SE->source()->file_name ());
-	A_CHK(alSource3f(pSource, AL_POSITION, m_pEmitter->p_source.position.x,m_pEmitter->p_source.position.y,-m_pEmitter->
+	A_CHK(alSource3f(pSource, AL_POSITION, m_pEmitter->r.p_source.position.x,m_pEmitter->r.p_source.position.y,-m_pEmitter->
 		p_source.position.z));
 
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	A_CHK(alSource3f(pSource, AL_VELOCITY, m_pEmitter->p_source.velocity.x, m_pEmitter->p_source.velocity.y, -m_pEmitter->p_source.velocity.z));
+	A_CHK(alSource3f(pSource, AL_VELOCITY, m_pEmitter->r.p_source.velocity.x, m_pEmitter->r.p_source.velocity.y, -m_pEmitter->r.p_source.velocity.z));
 
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	A_CHK(alSourcei (pSource, AL_SOURCE_RELATIVE, m_pEmitter->b2D));
+	A_CHK(alSourcei (pSource, AL_SOURCE_RELATIVE, m_pEmitter->r.b2D));
 
 	A_CHK(alSourcef (pSource, AL_ROLLOFF_FACTOR, psSoundRolloff));
 
@@ -190,20 +232,6 @@ void CSoundRender_TargetA::fill_parameters()
 	}
 
 	VERIFY2(m_pEmitter, SE->source()->file_name());
-	float _pitch = m_pEmitter->p_source.freq;
-	clamp(_pitch, EPS_L, 2.f);
-
-	if (!fsimilar(cache_pitch, _pitch * psSpeedOfSound))
-	{
-		cache_pitch = _pitch * psSpeedOfSound;
-
-		// Only update time to stop for non-looped sounds
-		if (!m_pEmitter->iPaused && (m_pEmitter->m_current_state == CSoundRender_Emitter::stStarting || m_pEmitter->m_current_state == CSoundRender_Emitter::stPlaying || m_pEmitter->m_current_state == CSoundRender_Emitter::stSimulating))
-			m_pEmitter->fTimeToStop = SoundRender->fTimer_Value + ((m_pEmitter->get_length_sec() - (SoundRender->fTimer_Value - m_pEmitter->fTimeStarted)) / cache_pitch);
-
-		A_CHK(alSourcef(pSource, AL_PITCH, cache_pitch));
-	}
-	VERIFY2(m_pEmitter, SE->source()->file_name());
 }
 
 void CSoundRender_TargetA::fill_block(ALuint BufferID)
@@ -213,11 +241,14 @@ void CSoundRender_TargetA::fill_block(ALuint BufferID)
 	if (format == AL_FORMAT_MONO16)
 	{
 		m_pEmitter->fill_block(&g_target_temp_data.front(), g_target_temp_data.size());
+		SteamAudio::TargetBlock(this, &g_target_temp_data.front(), g_target_temp_data.size()); // a copy for the reverb (steam_audio.cpp)
 		A_CHK(alBufferData(BufferID, format, &g_target_temp_data.front(), g_target_temp_data.size(), m_pEmitter->source()->m_wformat.nSamplesPerSec));
 	}
 	else
 	{
 		m_pEmitter->fill_block(&g_target_temp_data_16.front(), g_target_temp_data_16.size());
+		SteamAudio::TargetBlock(
+			this, &g_target_temp_data_16.front(), g_target_temp_data_16.size()); // a copy for the reverb (steam_audio.cpp)
 		A_CHK(alBufferData(BufferID, format, &g_target_temp_data_16.front(), g_target_temp_data_16.size(), m_pEmitter->source()->m_wformat.nSamplesPerSec));
 	}
 }

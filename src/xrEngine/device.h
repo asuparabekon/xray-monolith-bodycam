@@ -23,6 +23,14 @@
 #define VIEWPORT_NEAR  Device.ViewportNear //0.2f
 #define R_VIEWPORT_NEAR 0.005f
 
+// Shared projection volume for 3D UI icons. X/Y placement and model fitting
+// use the same height, so the value defines a coordinate system rather than
+// the final on-screen size.
+constexpr float UI_3D_ICON_ORTHO_HEIGHT = 2.f;
+constexpr float UI_3D_ICON_NEAR_PLANE = 0.01f;
+constexpr float UI_3D_ICON_FAR_PLANE = 100.f;
+constexpr float UI_3D_ICON_DISTANCE = 10.f;
+
 #define DEVICE_RESET_PRECACHE_FRAME_COUNT 10
 
 // demonized: toggle bone optimization
@@ -71,6 +79,11 @@ public:
 	u32 dwViewport = 0;
 	// sampled once per frame from r__svpscope, gates the hybrid IsSVPFrame
 	bool true_pip_on = false;
+	// The camera jumped (teleport, camera switch): temporal history of the previous frame no longer applies.
+	// CameraCut may run on any thread; on_idle latches it for the frame whose camera shows the jump.
+	void CameraCut() { camera_cut_pending = true; }
+	bool camera_cut = false;
+	std::atomic<bool> camera_cut_pending{ false };
 
 	float fTimeDelta;
 	// Unsmoothed application seconds for reference motion; not native physics dt.
@@ -85,6 +98,89 @@ public:
 	Fvector vCameraTop;
 	Fvector vCameraRight;
 
+	// The frame's main camera, copied before the game thread starts. The render thread rewrites the camera fields
+	// above (and the size, FOV and aspect) per viewport and pass while scripts, the scheduler, the bone thread and the
+	// UI update run (Engine::GameThread): game code that is not drawing reads this copy.
+	struct FrameCamera
+	{
+		Fvector position, direction, top, right;
+		Fmatrix view, inv_view, inv_project, project_hud, project_cam;
+		Fmatrix full_transform, full_transform_hud; // the HUD one in the HUD frame of hud_origin (F8)
+		Fvector hud_origin;
+		u32 width, height;
+		float fov, aspect;
+	} frame_camera;
+
+	// F8: HUD matrices are stored relative to this origin with world axes (world = hud + vHudOrigin), so
+	// far from the level origin they keep full float precision. The game writes it each frame; zero
+	// stores the HUD in world space exactly as before.
+	Fvector vHudOrigin = {};
+	// The origin and main render eye mViewHud / mFullTransformHud were last built with. During the game
+	// update they lag vHudOrigin by one frame, so world positions projected with them use this origin.
+	Fvector vHudOriginView = {};
+	// The origin the previous frame's HUD view and HUD matrices were built with (their _prev pairs).
+	Fvector vHudOriginPrev = {};
+	Fvector vCameraPositionHud = {};
+	// The main render eye in the HUD frame (vHudEye) and the world eye it describes (vHudEyeWorld), published
+	// by the camera rig for frame vHudEyeFrame. The rig composes vHudEye from small terms, so it keeps the
+	// precision eye - vHudOrigin loses once the eye is rounded to a world float. Only the main eye uses it.
+	Fvector vHudEye = {};
+	Fvector vHudEyeWorld = {};
+	u32 vHudEyeFrame = u32(-1);
+	// True while a HUD-frame view and eye are bound (CHudInitializer HUD modes, SvpHudFrameView).
+	bool hud_frame_active = false;
+
+	IC void PublishHudEye(const Fvector& world, const Fvector& eye)
+	{
+		vHudEyeWorld = world;
+		vHudEye = eye;
+		vHudEyeFrame = dwFrame;
+	}
+	IC bool hud_frame_relative() const { return vHudOrigin.x != 0.f || vHudOrigin.y != 0.f || vHudOrigin.z != 0.f; }
+	IC Fvector hud_frame_to_world(const Fvector& p) const { return Fvector().add(p, vHudOrigin); }
+	IC Fmatrix hud_frame_to_world(const Fmatrix& m) const
+	{
+		Fmatrix result = m;
+		result.c.add(vHudOrigin);
+		return result;
+	}
+	IC Fvector world_to_hud_frame(const Fvector& p) const { return Fvector().sub(p, vHudOrigin); }
+	IC Fmatrix world_to_hud_frame(const Fmatrix& m) const
+	{
+		Fmatrix result = m;
+		result.c.sub(vHudOrigin);
+		return result;
+	}
+	// Any world eye in the HUD frame. The main eye is vCameraPositionHud, built once per frame in on_idle.
+	IC Fvector hud_frame_eye(const Fvector& eye) const { return world_to_hud_frame(eye); }
+	// A rigid view with the rotation of view and its eye at (x, y, z). Double keeps the small eye - origin
+	// offset from rounding with the large world terms.
+	static Fmatrix rigid_view(const Fmatrix& view, double x, double y, double z)
+	{
+		Fmatrix result = view;
+		result._41 = float(-(view._11 * x + view._21 * y + view._31 * z));
+		result._42 = float(-(view._12 * x + view._22 * y + view._32 * z));
+		result._43 = float(-(view._13 * x + view._23 * y + view._33 * z));
+		return result;
+	}
+	// The view of a world eye moved into the HUD frame of origin.
+	static Fmatrix hud_frame_view_at(const Fmatrix& view, const Fvector& eye, const Fvector& origin)
+	{
+		return rigid_view(view, double(eye.x) - origin.x, double(eye.y) - origin.y, double(eye.z) - origin.z);
+	}
+	Fmatrix hud_frame_view(const Fmatrix& view, const Fvector& eye) const
+	{
+		return hud_frame_relative() ? hud_frame_view_at(view, eye, vHudOrigin) : view;
+	}
+	// Live HUD-frame view coherent with the current FrameMove() mView, vCameraPosition, vHudOrigin, and vHudEye.
+	// Unlike cached mViewHud (rebuilt after FrameMove() returns), this never mixes previous-frame rotation with live mInvView.
+	Fmatrix current_hud_view() const
+	{
+		const bool composed_eye = hud_frame_relative() && vHudEyeFrame == dwFrame &&
+			vHudEyeWorld.x == vCameraPosition.x && vHudEyeWorld.y == vCameraPosition.y && vHudEyeWorld.z == vCameraPosition.z;
+		return composed_eye ? rigid_view(mView, vHudEye.x, vHudEye.y, vHudEye.z) : hud_frame_view(mView, vCameraPosition);
+	}
+
 	// demonized: Cam has fixed 83 fov, Hud is psHUD_FOV * 83.f
 	Fmatrix mView;
 	Fmatrix mViewHud;
@@ -95,6 +191,10 @@ public:
 	Fmatrix mFullTransform;
 	Fmatrix mFullTransformHud;
 	Fmatrix mFullTransformCam;
+	Fmatrix mProjectCamAttached;
+	Fmatrix mProject3DIcons;
+	Fmatrix mFullTransformCamAttached;
+	Fmatrix mFullTransform3DIcons;
 
 	Fmatrix mView_prev;
 	Fmatrix mViewHud_prev;
@@ -115,12 +215,6 @@ public:
 	Fmatrix mView_saved;
 	Fmatrix mProject_saved;
 	Fmatrix mFullTransform_saved;
-
-	// Camera copy owned by the bones task. Written in on_idle before the task is
-	// dispatched and not touched again until secondary_tasks.wait() joins it, so a
-	// render-target switch (main/SVP SetMatrices) cannot change it mid-task.
-	Fvector vCameraPosition_bones;
-	Fmatrix mFullTransform_bones;
 
 	float fFOV;
 	float fASPECT;
@@ -191,6 +285,7 @@ private:
 	void _Create(LPCSTR shName);
 	void _Destroy(BOOL bKeepTextures);
 	void _SetupStates();
+	void UpdateFrameCameraDimensions();
 public:
 	// HWND m_hWnd;
 	LRESULT MsgProc(HWND, UINT, WPARAM, LPARAM);
@@ -257,7 +352,26 @@ public:
 	xr_delegate<void()> ParticleWorkerCallback;
 	xr_delegate<void()> ModelDefferClear;
 
-	bool isRendering;
+	std::atomic<bool> isRendering{ false };
+
+	// CPU stamps of one frame for the perf hub, written only while frame_record_on
+	// Each field has one writer, and the hub reads them after the join
+	struct FrameRecord
+	{
+		enum { task_pre_render, task_parallel_render, task_bones, task_game, task_count };
+
+		u32 frame;
+		u64 start;
+		u64 cap[2];
+		u64 present[2];
+		u64 join[2];
+		u64 task[task_count][2];
+		// Ticks the render thread spun on GPU readbacks, none block in this renderer
+		u64 wait;
+		bool presented;
+	};
+	FrameRecord frame_record;
+	bool frame_record_on;
 
 	// LuaGC
 	int LuaGCCount;
@@ -294,10 +408,6 @@ public:
 
 	CSecondVPParams m_SecondViewport;	//--#SM+#-- +SecondVP+
 
-	// SVP target is square, half the main height per side
-	u32 svp_width() { return svp_height(); }
-	u32 svp_height() { return dwHeight >> 1; }
-
 	//float fFOV;
 	//float fASPECT;
 
@@ -321,6 +431,7 @@ public:
 		b_hide_cursor = FALSE;
 		Timer.Start();
 		m_bNearer = FALSE;
+		frame_record_on = false;
 		
 		m_SecondViewport.SetSVPActive(false);
 		m_SecondViewport.SetSVPFrameDelay(2);
@@ -376,7 +487,15 @@ public:
 
 	Fvector& hud_to_world(Fvector& v, const Fmatrix& p)
 	{
-		mView.transform_tiny(v);
+		if (hud_frame_relative())
+		{
+			Fvector rel{ float(double(v.x) - double(vHudOrigin.x)), float(double(v.y) - double(vHudOrigin.y)),
+				float(double(v.z) - double(vHudOrigin.z)) };
+			hud_frame_view(mView, vCameraPosition).transform_tiny(rel);
+			v = rel;
+		}
+		else
+			mView.transform_tiny(v);
 		p.transform_tiny(v);
 
 		v.z -= ViewportNear;
@@ -385,6 +504,31 @@ public:
 		mInvView.transform_tiny(v);
 
 		return v;
+	}
+
+	// F8: remap a HUD-frame position/matrix (relative to vHudOrigin) through HUD projection to world space
+	// via current_hud_view() so fire/barrel rays avoid world-space float cancellation, match vHudEye,
+	// and stay same-frame coherent with live mView/mInvView during FrameMove().
+	Fvector& hud_frame_to_world_proj(Fvector& v, const Fmatrix& p)
+	{
+		current_hud_view().transform_tiny(v);
+		p.transform_tiny(v);
+
+		v.z -= ViewportNear;
+
+		mInvProject.transform_tiny(v);
+		mInvView.transform_tiny(v);
+
+		return v;
+	}
+
+	Fmatrix& hud_frame_to_world_proj(Fmatrix& m, const Fmatrix& p)
+	{
+		hud_frame_to_world_proj(m.c, p);
+		hud_to_world_dir(m.i, p).normalize();
+		hud_to_world_dir(m.j, p).normalize();
+		hud_to_world_dir(m.k, p).normalize();
+		return m;
 	}
 
 	Fvector& hud_to_world(Fvector& v)
@@ -452,6 +596,10 @@ public:
 		return m;
 	}
 
+	Fmatrix& cam_to_world(Fmatrix& m)
+	{
+		return hud_to_world(m, mProjectCamAttached);
+	}
 	Fvector& world_to_hud(Fvector& v, const Fmatrix& p)
 	{
 		mInvView.transform_tiny(v);
@@ -499,6 +647,34 @@ public:
 		return world_to_hud(m, mProjectHud);
 	}
 
+	Fvector& world_to_hud(Fvector& v, const Fmatrix& p, const Fmatrix& view, const Fmatrix& inv_view, const Fmatrix& inv_proj)
+	{
+		inv_view.transform_tiny(v);
+		inv_proj.transform_tiny(v);
+		v.z += ViewportNear;
+		p.transform_tiny(v);
+		view.transform_tiny(v);
+		return v;
+	}
+
+	Fvector& world_to_hud_dir(Fvector& v, const Fmatrix& p, const Fmatrix& view, const Fmatrix& inv_view, const Fmatrix& inv_proj)
+	{
+		inv_view.transform_dir(v);
+		inv_proj.transform_dir(v);
+		p.transform_dir(v);
+		view.transform_dir(v);
+		return v;
+	}
+
+	Fmatrix& world_to_hud(Fmatrix& m, const Fmatrix& p, const Fmatrix& view, const Fmatrix& inv_view, const Fmatrix& inv_proj)
+	{
+		world_to_hud(m.c, p, view, inv_view, inv_proj);
+		world_to_hud_dir(m.i, p, view, inv_view, inv_proj).normalize();
+		world_to_hud_dir(m.j, p, view, inv_view, inv_proj).normalize();
+		world_to_hud_dir(m.k, p, view, inv_view, inv_proj).normalize();
+		return m;
+	}
+
 	// Multi-threading
 	xr_task_group secondary_tasks;
 
@@ -522,8 +698,8 @@ public:
 	// demonized: Perceivable distance depending on FOV, so that objects will behave normal in binoculars
 	IC float GetPerceivedDist(const Fvector& p, float* real_dist = nullptr)
 	{
-		float dist = vCameraPosition.distance_to(p);
-		float fov_rad = deg2rad(fFOV);
+		float dist = frame_camera.position.distance_to(p);
+		float fov_rad = deg2rad(frame_camera.fov);
 		float perceived_dist = dist * tanf(fov_rad * 0.5f);
 		if (real_dist) *real_dist = dist;
 		return perceived_dist;
@@ -532,8 +708,8 @@ public:
 	IC float CalcSSADynamic(const Fvector& C, float R)
 	{
 		Fvector4 v_res1, v_res2;
-		mFullTransform.transform(v_res1, C);
-		mFullTransform.transform(v_res2, Fvector(C).mad(vCameraRight, R));
+		frame_camera.full_transform.transform(v_res1, C);
+		frame_camera.full_transform.transform(v_res2, Fvector(C).mad(frame_camera.right, R));
 		return v_res1.sub(v_res2).magnitude();
 	}
 

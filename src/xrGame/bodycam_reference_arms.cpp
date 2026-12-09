@@ -64,16 +64,25 @@ ArmChain ResolveChain(
 
 EngineArmsAdapter::EngineArmsAdapter(IKinematics& right, IKinematics& left, const EngineBasis& basis, const SkeletonPose& reference,
 	const ArmCalibration& rightCalibration, const ArmCalibration& leftCalibration)
-	: right_(right, basis), left_(left, basis), rightModel_(rightCalibration.referenceFromModel),
+	: right_(right, basis),
+	  left_(left, basis),
+	  rightModel_(rightCalibration.referenceFromModel),
 	  leftModel_(leftCalibration.referenceFromModel),
 	  rightCalibration_(SampleInModel(right_, rightCalibration.motion.c_str(), rightCalibration.seconds, rightModel_)),
 	  leftCalibration_(SampleInModel(left_, leftCalibration.motion.c_str(), leftCalibration.seconds, leftModel_)),
 	  rightBridge_(reference, rightCalibration_, ResolveBones(right_, rightCalibration)),
 	  leftBridge_(reference, leftCalibration_, ResolveBones(left_, leftCalibration)),
 	  rightChain_(ResolveChain(right_, rightCalibration, rightCalibration_, "r")),
-	  leftChain_(ResolveChain(left_, leftCalibration, leftCalibration_, "l")), capturedRight_(rightCalibration_),
-	  capturedLeft_(leftCalibration_), capturedReference_(reference), importedRight_(reference), importedLeft_(reference),
-	  baselineRight_(rightCalibration_), baselineLeft_(leftCalibration_), contactRight_(rightCalibration_), contactLeft_(leftCalibration_)
+	  leftChain_(ResolveChain(left_, leftCalibration, leftCalibration_, "l")),
+	  capturedRight_(rightCalibration_),
+	  capturedLeft_(leftCalibration_),
+	  capturedReference_(reference),
+	  importedRight_(reference),
+	  importedLeft_(reference),
+	  baselineRight_(rightCalibration_),
+	  baselineLeft_(leftCalibration_),
+	  contactRight_(rightCalibration_),
+	  contactLeft_(leftCalibration_)
 {
 	referenceOwner_.resize(reference.Size());
 	for (const auto& bone : rightCalibration.bones)
@@ -159,11 +168,11 @@ Matrix EngineArmsAdapter::BodyMotion(const SkeletonPose& before, const SkeletonP
 	const auto& bridge = right ? rightBridge_ : leftBridge_;
 	const auto& calibration = right ? rightCalibration_ : leftCalibration_;
 	const auto& chain = right ? rightChain_ : leftChain_;
-	const auto prior = bridge.ExportComponents(before, calibration);
-	const auto solved = bridge.ExportComponents(after, calibration);
 	const int parent = calibration.Parent(chain.upper);
 	const unsigned shoulder = parent >= 0 ? unsigned(parent) : chain.upper;
-	return Multiply(solved[shoulder], InverseAffine(prior[shoulder]));
+	const auto prior = bridge.ExportComponent(before, calibration, shoulder);
+	const auto solved = bridge.ExportComponent(after, calibration, shoulder);
+	return Multiply(solved, InverseAffine(prior));
 }
 void EngineArmsAdapter::SetNeutralFit(unsigned endpoint, const SkeletonPose& before, const SkeletonPose& after, const Matrix& neutralGun,
 	const Matrix& itemOffset, double aimBlend)
@@ -206,7 +215,8 @@ void EngineArmsAdapter::Publish(const SkeletonPose& solved, double aimBlend, con
 		fittedBody(true), targets.modelMotion, motionInfluence);
 	reachAccommodation_[1] = SolveReferenceContact(publishedLeft_, contactLeft_, capturedLeft_, leftChain_, leftRoot, fittedBody(false),
 		targets.modelMotion, motionInfluence, elbowCm);
-	const auto inverseRightModel = InverseAffine(rightModel_), inverseLeftModel = InverseAffine(leftModel_);
+	const auto inverseRightModel = InverseAffine(rightModel_);
+	const auto inverseLeftModel = InverseAffine(leftModel_);
 	for (auto& component : publishedRight_)
 		component = Multiply(inverseRightModel, component);
 	for (auto& component : publishedLeft_)

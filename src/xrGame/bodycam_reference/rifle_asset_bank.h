@@ -16,7 +16,6 @@ public:
 	PrimaryRiflePose CreatePrimary(RegionalManifest, PackedPose standingBase) const;
 	const std::vector<RifleTrack>& Tracks() const { return tracks_; }
 	std::vector<LocalPose> RetargetedCclamp() const { return retarget_->Apply(cclamp_); }
-	std::vector<LocalPose> RetargetAction(std::vector<LocalPose> pose) const { return retarget_->Apply(std::move(pose)); }
 
 private:
 	RifleAssetBank() = default;

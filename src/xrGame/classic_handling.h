@@ -14,7 +14,9 @@ namespace Classic
 
 struct Vec3
 {
-	double x = 0, y = 0, z = 0;
+	double x = 0;
+	double y = 0;
+	double z = 0;
 };
 inline Vec3 Add(Vec3 a, Vec3 b)
 {
@@ -70,7 +72,9 @@ struct HandlingInput
 	// The measured physics velocity, not the movement keys.
 	Vec3 world_velocity;
 	// World axes of the space the translation is published in.
-	Vec3 right{ 1, 0, 0 }, up{ 0, 1, 0 }, forward{ 0, 0, 1 };
+	Vec3 right{ 1, 0, 0 };
+	Vec3 up{ 0, 1, 0 };
+	Vec3 forward{ 0, 0, 1 };
 	bool grounded = true;
 	double ads_weight = 0; // 0..1
 	// An authored action owns the weapon: nothing new is excited, and what is

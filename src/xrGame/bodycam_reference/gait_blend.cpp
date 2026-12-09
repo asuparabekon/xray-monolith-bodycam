@@ -7,7 +7,8 @@ namespace BodycamReference
 {
 float CubicRangeAlpha(float x)
 {
-	const float square = x * x, twice = x + x;
+	const float square = x * x;
+	const float twice = x + x;
 	return std::clamp(square * 3.f - twice * square, 0.f, 1.f);
 }
 void CubicRangeBlend::SetRange(float first, float last)
@@ -126,7 +127,8 @@ GaitBlendTrace GaitBlendList::Update(unsigned gait, double dt, double parentWeig
 }
 std::vector<SprintMaskContext> DispatchSprintMask(double mask, double parentWeight)
 {
-	const float alpha = std::clamp(float(mask), 0.f, 1.f), parent = float(parentWeight);
+	const float alpha = std::clamp(float(mask), 0.f, 1.f);
+	const float parent = float(parentWeight);
 	const bool belowFull = alpha < kBlendFull;
 	const bool aboveZero = alpha > kBlendEpsilon;
 	if (belowFull && aboveZero)

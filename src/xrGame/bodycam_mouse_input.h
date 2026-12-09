@@ -1,8 +1,8 @@
 #pragma once
-// The aim as the sum of the mouse deltas handed to the camera. Mouse speed is
-// the frame-to-frame difference of the aim, and the aim read back from the
-// camera direction is too coarse for that at small movements. The camera stays
-// authoritative: a difference beyond rounding snaps the aim to it.
+// The look input alone: the sum of the mouse deltas handed to the camera,
+// started from the camera's aim. Mouse speed is its frame-to-frame
+// difference. Recoil, script cameras and other camera motion are not look
+// input and never enter it; it is not kept equal to the camera's aim.
 
 namespace Bodycam
 {
@@ -24,5 +24,6 @@ struct MouseAim
 void ResetMouseAim(MouseAimState& state, float yaw, float pitch);
 void AddMouseAimDelta(MouseAimState& state, float yaw_delta, float pitch_delta);
 void RebaseMouseAim(MouseAimState& state, float yaw_delta, float pitch_delta);
-MouseAim ResolveMouseAim(MouseAimState& state, float target_yaw, float target_pitch);
+// The camera's aim starts the sum when the state has not been reset yet.
+MouseAim ResolveMouseAim(MouseAimState& state, float camera_yaw, float camera_pitch);
 } // namespace Bodycam

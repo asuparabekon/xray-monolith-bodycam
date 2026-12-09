@@ -10,14 +10,17 @@ namespace BodycamReference
 namespace
 {
 // An end of fire requests a regrip after a random delay in this range, in seconds.
-constexpr double kEndFireDelayMin = .1, kEndFireDelayMax = .5;
+constexpr double kEndFireDelayMin = .1;
+constexpr double kEndFireDelayMax = .5;
 // After a regrip the idle regrip stays blocked for a random time between the clip duration and this.
 constexpr double kCooldownMax = 4;
 // The end-of-burst regrip probability at the shortest gap between bursts, before the instability scale.
 constexpr double kBaseProbability = .02;
 }
 RegripEvents::RegripEvents(RecoilRandom& random, unsigned count, std::function<double(unsigned)> play)
-	: random_(random), clipCount_(count), play_(std::move(play))
+	: random_(random),
+	  clipCount_(count),
+	  play_(std::move(play))
 {
 }
 void RegripEvents::AimChanged(bool value, bool cancelled)
@@ -93,7 +96,8 @@ bool SemiEndFireRegrip::End(bool cancelled, bool local, bool recoilValid, bool i
 	bool requested = false;
 	if (instabilityValid)
 	{
-		const double lo = double(kFireInterval) + .1, hi = double(kFireInterval) * 2;
+		const double lo = double(kFireInterval) + .1;
+		const double hi = double(kFireInterval) * 2;
 		const double alpha = std::clamp((fireStartTime_ - lastFireTime_ - lo) / (hi - lo), 0., 1.);
 		lastProbability_ = float((kBaseProbability + (1 - kBaseProbability) * alpha) * kInstability);
 		if (*lastProbability_ > 0 && *lastProbability_ >= random_.Unit())
@@ -107,12 +111,13 @@ bool SemiEndFireRegrip::End(bool cancelled, bool local, bool recoilValid, bool i
 	return requested;
 }
 RegripMontages::RegripMontages(std::vector<double> durations, RecoilRandom& random)
-	: durations_(std::move(durations)), events_(random, static_cast<unsigned>(durations_.size()),
-											[this](unsigned clip)
-											{
-												lastPlayedId_ = Start(clip);
-												return durations_[clip];
-											}),
+	: durations_(std::move(durations)),
+	  events_(random, static_cast<unsigned>(durations_.size()),
+		  [this](unsigned clip)
+		  {
+			  lastPlayedId_ = Start(clip);
+			  return durations_[clip];
+		  }),
 	  semi_(random, [this] { events_.RequestEndFire(); })
 {
 	if (durations_.empty())

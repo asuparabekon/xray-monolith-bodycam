@@ -4,6 +4,13 @@
 #include <vector>
 namespace BodycamReference
 {
+// A sequence player's last time and movement, for marker and relevance bookkeeping.
+struct SequenceDeltaHistory
+{
+	float previousTime = 0;
+	float delta = 0;
+	bool valid = false;
+};
 // Marker pair index before a marker is resolved; -1 stands for the sequence start or end.
 constexpr int kNoMarker = -2;
 struct MarkerPair

@@ -269,14 +269,14 @@ void ui_core::RenderFont()
 
 bool ui_core::is_widescreen()
 {
-	return (float(Device.dwWidth) / float(Device.dwHeight)) > (UI_BASE_WIDTH / UI_BASE_HEIGHT + 0.01f);
+	return (float(Device.frame_camera.width) / float(Device.frame_camera.height)) > (UI_BASE_WIDTH / UI_BASE_HEIGHT + 0.01f);
 }
 
 u8 ui_core::screenmode()
 {
-	if ((float(Device.dwWidth) / float(Device.dwHeight)) > 1.8f)
+	if ((float(Device.frame_camera.width) / float(Device.frame_camera.height)) > 2.05f) // halfway between 16:9 and 21:9
 		return u8(2);
-	else if ((float(Device.dwWidth) / float(Device.dwHeight)) > (UI_BASE_WIDTH / UI_BASE_HEIGHT + 0.01f))
+	else if ((float(Device.frame_camera.width) / float(Device.frame_camera.height)) > (UI_BASE_WIDTH / UI_BASE_HEIGHT + 0.01f))
 		return u8(1);
 	return u8(0);
 }
@@ -288,8 +288,8 @@ float ui_core::get_current_kx()
 	if (core && (core->m_currentPointType == IUIRender::pttLIT || core->m_bAspectNeutral))
 		return 1.0f;
 
-	float h = float(Device.dwHeight);
-	float w = float(Device.dwWidth);
+	float h = float(Device.frame_camera.height);
+	float w = float(Device.frame_camera.width);
 
 	float res = (h / w) / (UI_BASE_HEIGHT / UI_BASE_WIDTH);
 	return res;
@@ -319,8 +319,9 @@ shared_str ui_core::get_xml_name(LPCSTR fn)
 		{
 			if (screenmode() == u8(2))
 			{
-				xr_sprintf(str, "%s_16", fn);
-				if (NULL == strext(fn)) xr_strcat(str, "_16.xml");
+				xr_strcpy(str, fn);
+				if (strext(str)) *strext(str) = 0;
+				xr_strcat(str, "_16.xml");
 
 				if (NULL != FS.exist(str_, "$game_config$", "ui\\", str))
 				{

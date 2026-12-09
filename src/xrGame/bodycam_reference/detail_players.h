@@ -63,21 +63,8 @@ private:
 	unsigned current_ = 0;
 	float elapsed_ = 0;
 };
-class MachineWeightPublication
-{
-public:
-	explicit MachineWeightPublication(unsigned count) { Initialize(count); }
-	void Initialize(unsigned count);
-	void Prepare();
-	void Write(unsigned index, double weight);
-	float Read(unsigned index) const;
-	bool Publish();
-
-private:
-	std::array<std::vector<float>, 2> banks_;
-	unsigned current_ = 0;
-	bool pending_ = false;
-};
+// ALS_AnimBP AnimNotify_Pivot: Pivot = Speed < TriggerPivotSpeedLimit (CDO 200 cm/s), then an
+// ordinary (non-restarting) 0.1 s Delay sets it false.
 class PivotNotifyState
 {
 public:

@@ -52,6 +52,9 @@ struct HUD_SOUND_ITEM
 		ref_sound snd;
 		float delay; //задержка перед проигрыванием
 		float volume; //громкость
+		ref_sound indoor_take; // the indoor take of an outdoor tail layer (gunfire_tails.cpp)
+		bool is_tail = false; // a recorded tail or echo layer, which an NPC's shot also plays (gunfire_tails.cpp)
+		bool is_echo = false; // an outdoor echo layer, faded out indoors (gunfire_tails.cpp)
 	};
 
 	shared_str m_alias;
@@ -69,6 +72,12 @@ struct HUD_SOUND_ITEM
 class HUD_SOUND_COLLECTION
 {
 public:
+	HUD_SOUND_COLLECTION() = default;
+	// moving keeps the items where they are, so their active sound pointers stay valid when a vector grows
+	HUD_SOUND_COLLECTION(HUD_SOUND_COLLECTION&& other) noexcept
+		: m_alias(other.m_alias), m_sound_items(std::move(other.m_sound_items))
+	{
+	}
 	~HUD_SOUND_COLLECTION();
 	shared_str m_alias; //Alundaio: For use when it's part of a layered Collection
 	xr_vector<HUD_SOUND_ITEM> m_sound_items; //Alundaio: made public
@@ -88,7 +97,8 @@ public:
 //Alundaio:
 class HUD_SOUND_COLLECTION_LAYERED
 {
-	xr_vector<HUD_SOUND_COLLECTION> m_sound_items;
+	// std::vector moves layers as it grows, xalloc can only copy them
+	std::vector<HUD_SOUND_COLLECTION> m_sound_items;
 public:
 	~HUD_SOUND_COLLECTION_LAYERED();
 	HUD_SOUND_ITEM* FindSoundItem(LPCSTR alias, bool b_assert);
@@ -99,7 +109,9 @@ public:
 	void LoadSound(LPCSTR section, LPCSTR line, LPCSTR alias, bool exclusive = false, int type = sg_SourceType);
 	void LoadSound(CInifile const* ini, LPCSTR section, LPCSTR line, LPCSTR alias, bool exclusive = false,
 	               int type = sg_SourceType);
+	void UnLoadSound(LPCSTR alias);
 	void SetPosition(LPCSTR alias, const Fvector& pos);
 	void UpdateAllSoundsPositions(const Fvector& P);
+	const std::vector<HUD_SOUND_COLLECTION>& sound_items() const { return m_sound_items; } // gunfire_tails.cpp
 };
 //-Alundaio

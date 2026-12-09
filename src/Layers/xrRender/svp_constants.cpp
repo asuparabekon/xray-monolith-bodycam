@@ -7,26 +7,98 @@
 
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
+#include "../../xrEngine/shader_bus.h"
 
 #include "dxRenderDeviceRender.h"
 
 #include "svp_constants.h"
 #include "svp_console.h"
 
-extern Fvector4 ps_dev_param_8;
+#include <atomic>
+
+extern Fvector4 ps_s3ds_param_1;
 extern Fvector4 ps_s3ds_param_2;
 extern Fvector4 ps_s3ds_param_3;
 extern Fvector4 ps_s3ds_param_4;
+extern int ps_markswitch_current;
 
 static constexpr int S3DS_SEE_THROUGH_BIT = 1 << 2;
 
-// the GAMMA compatibility patch night_vision.h still declares this, a deterministic zero keeps it on authored behavior
+namespace
+{
+// A 3DSS lane as of the last per-frame update, zero until 3DSS registers it. Lanes are never removed, so a found lane
+// stays valid; a missing one is looked up again at most once a frame.
+class S3dssLane
+{
+	LPCSTR m_id;
+	std::atomic<const ShaderBus::lane*> m_lane{nullptr};
+	std::atomic<u32> m_tried_frame{u32(-1)};
+
+public:
+	explicit S3dssLane(LPCSTR id) : m_id(id) {}
+	Fvector4 value()
+	{
+		const ShaderBus::lane* l = m_lane.load(std::memory_order_acquire);
+		if (!l && m_tried_frame.exchange(Device.dwFrame) != Device.dwFrame)
+		{
+			l = ShaderBus::find(m_id);
+			m_lane.store(l, std::memory_order_release);
+		}
+		return l ? l->bound : Fvector4().set(0.f, 0.f, 0.f, 0.f);
+	}
+};
+
+S3dssLane s3ds_ready("s3ds_ready");
+S3dssLane s3ds_optics("s3ds_optics");
+S3dssLane s3ds_lens("s3ds_lens");
+S3dssLane s3ds_thermal("s3ds_thermal");
+S3dssLane s3ds_zoom("s3ds_zoom");
+S3dssLane s3ds_image("s3ds_image");
+S3dssLane s3ds_lenscolor("s3ds_lenscolor");
+S3dssLane s3ds_marks("s3ds_marks");
+} // namespace
+
+// the lane layouts are z_3d_scopes.script's and z_mark_switch.script's
+Svp3dssValues svp_3dss()
+{
+	Svp3dssValues v;
+	if (s3ds_ready.value().x > .5f)
+	{
+		const Fvector4 lens = s3ds_lens.value();
+		const Fvector4 zoom = s3ds_zoom.value();
+		// the charge goes plus two, so an unwritten lane reads as no battery
+		const float thermal = s3ds_thermal.value().x;
+		v.optics = s3ds_optics.value();
+		v.reflection_hue = lens.x;
+		v.lens_brightness = lens.y;
+		v.min_zoom_1x = lens.z;
+		v.zoom = zoom.x;
+		v.mas_scale = zoom.y;
+		v.battery_charge = thermal > .5f ? _min(_max(thermal - 2.f, -1.f), 1.f) : -1.f;
+		v.image = s3ds_image.value();
+		v.settings = int(floorf(s3ds_lenscolor.value().w));
+		v.mark_current = int(s3ds_marks.value().x);
+		return v;
+	}
+	// s3ds_param_2 packs 1.25 + (charge + 1) / 1000 into y and the zoom factor plus the MAS scale / 1000 into w
+	const float zoom_fraction = fmodf(ps_s3ds_param_2.w, 0.01f);
+	v.optics = ps_s3ds_param_1;
+	v.reflection_hue = ps_s3ds_param_2.x;
+	v.lens_brightness = ps_s3ds_param_2.y;
+	v.min_zoom_1x = ps_s3ds_param_2.z;
+	v.zoom = ps_s3ds_param_2.w - zoom_fraction;
+	v.mas_scale = zoom_fraction * 1000.f;
+	v.battery_charge = (ps_s3ds_param_2.y - 1.25f) * 1000.f - 1.f;
+	v.image = ps_s3ds_param_3;
+	v.settings = int(floorf(ps_s3ds_param_4.w));
+	v.mark_current = ps_markswitch_current;
+	return v;
+}
+
+// night_vision.h of the GAMMA Patch up to v2.0.1 declares this and leaves its mask alone at zero.
 static class svp_nvg_view_binder : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
-	{
-		RCache.set_c(C, 0.f, 0.f, 0.f, 0.f);
-	}
+	virtual void setup(R_constant* C) { RCache.set_c(C, 0.f, 0.f, 0.f, 0.f); }
 } binder_svp_nvg_view;
 
 // pip intent flags for the patched 3DSS shaders, x/y/z = strip parallax shadow / chromatism /
@@ -35,30 +107,28 @@ static class svp_control_binder : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		const float k = (ps_r__svp_clean_optics && Device.true_pip_on) ? 1.f : 0.f;
+		const float k = Device.true_pip_on ? 1.f : 0.f;
 		// chromatism kept when r__svp_chroma is on so real per-scope CA survives clean optics
-		const float ky = (ps_r__svp_clean_optics && !ps_r__svp_chroma && Device.true_pip_on) ? 1.f : 0.f;
+		const float ky = (!ps_r__svp_chroma && Device.true_pip_on) ? 1.f : 0.f;
 		const float ts = (ps_r__svp_thermal_sim && Device.true_pip_on) ? 1.f : 0.f;
 		RCache.set_c(C, k, ky, k, ts);
 	}
 } binder_svp_control;
 
-// pip keeps the packed 3DSS lane untouched and publishes the effective scale separately
+// pip keeps 3DSS's own MAS scale untouched and publishes the effective scale separately
 static class svp_mas_binder : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
 	{
-		const float packed = ps_s3ds_param_2.w;
-		const float fraction = fmodf(packed, 0.01f);
-		const bool authored = fraction > 0.0005f && fraction < 0.0095f;
-		const float authored_scale = authored ? fraction * 1000.f : 0.f;
-		const bool see_through = (int(ps_s3ds_param_4.w) & S3DS_SEE_THROUGH_BIT) != 0;
-		const bool override_scale = authored && ps_r__svp_clean_optics
-			&& Device.true_pip_on && Device.m_SecondViewport.IsSVPActive()
-			&& ps_s3ds_param_3.x <= 1.5f && !see_through;
+		const Svp3dssValues s3ds = svp_3dss();
+		const float packed = s3ds.zoom + s3ds.mas_scale * 0.001f;
+		const bool authored = s3ds.mas_scale > 0.5f && s3ds.mas_scale < 9.5f;
+		const float authored_scale = authored ? s3ds.mas_scale : 0.f;
+		const bool see_through = (s3ds.settings & S3DS_SEE_THROUGH_BIT) != 0;
+		const bool override_scale =
+			authored && Device.true_pip_on && Device.m_SecondViewport.IsSVPActive() && s3ds.image.x < 1.5f && !see_through;
 		const float effective_scale = override_scale ? 1.f : authored_scale;
-		RCache.set_c(C, effective_scale, override_scale ? 1.f : 0.f,
-			authored_scale, packed);
+		RCache.set_c(C, effective_scale, override_scale ? 1.f : 0.f, authored_scale, packed);
 
 		if (ps_r__svp_cop_diag && Device.m_SecondViewport.IsSVPActive())
 		{
@@ -66,8 +136,8 @@ static class svp_mas_binder : public R_constant_setup
 			if (Device.dwTimeGlobal - last_log > 1000)
 			{
 				last_log = Device.dwTimeGlobal;
-				PipMsg("[SVP-MAS] packed=%.4f authored=%.3f effective=%.3f override=%d",
-					packed, authored_scale, effective_scale, override_scale ? 1 : 0);
+				PipMsg("[SVP-MAS] packed=%.4f authored=%.3f effective=%.3f override=%d", packed, authored_scale, effective_scale,
+					override_scale ? 1 : 0);
 			}
 		}
 	}
@@ -79,7 +149,7 @@ static class svp_glass_binder : public R_constant_setup
 	virtual void setup(R_constant* C)
 	{
 		if (Device.true_pip_on)
-			RCache.set_c(C, 0.f, ps_r__svp_field_curve, 0.f, ps_r__svp_autoflip_reticle ? 1.f : 0.f);
+			RCache.set_c(C, 0.f, ps_r__svp_field_curve, 0.f, 1.f);
 		else
 			RCache.set_c(C, 0.f, 0.f, 0.f, 0.f);
 	}
@@ -88,13 +158,10 @@ static class svp_glass_binder : public R_constant_setup
 // near-blur composite selector, x = scatter mode (0 gather default, 1 scatter accumulator)
 static class svp_nearblur_binder : public R_constant_setup
 {
-	virtual void setup(R_constant* C)
-	{
-		RCache.set_c(C, ps_r__svp_nearblur_scatter ? 1.f : 0.f, 0.f, 0.f, 0.f);
-	}
+	virtual void setup(R_constant* C) { RCache.set_c(C, ps_r__svp_nearblur_scatter ? 1.f : 0.f, 0.f, 0.f, 0.f); }
 } binder_svp_nearblur;
 
-// glass environment data, x = veiling glare (sun near the scope boresight scatters off the coatings), y = rain
+// glass environment data, x = veiling glare (retired, always 0), y = rain, z = r__svp_uv_debug, w = auto lens flip
 static class svp_env_binder : public R_constant_setup
 {
 	virtual void setup(R_constant* C)
@@ -105,31 +172,11 @@ static class svp_env_binder : public R_constant_setup
 			return;
 		}
 		CEnvDescriptor& desc = *g_pGamePersistent->Environment().CurrentEnv;
-		const Fvector& fwd = Device.m_SecondViewport.svp_fwd;
-		// sun_dir points FROM the sun, so -dot is how much the scope points TOWARD it
-		float align = -desc.sun_dir.dotproduct(fwd);
-		float sun_luma = 0.299f * desc.sun_color.x + 0.587f * desc.sun_color.y + 0.114f * desc.sun_color.z;
-		float glare = 0.f;
-		if (align > 0.f && ps_r__svp_veiling_glare > 0.f)
-		{
-			float fall;
-			if (ps_r__svp_glare_model)
-			{
-				// Stiles-Holladay disability glare, veil falls as 1/theta^2 off axis, the floor is
-				// the scope's own half fov where the sun enters the image and stops being veil
-				const float t0 = _max(rad2deg(Device.m_SecondViewport.svp_fov) * 0.5f, 2.f);
-				const float th = _max(rad2deg(acosf(_min(align, 1.f))), t0);
-				fall = (t0 / th) * (t0 / th);
-			}
-			else
-				fall = powf(align, 6.f);
-			glare = fall * (sun_luma > 1.f ? 1.f : sun_luma) * ps_r__svp_veiling_glare;
-		}
 		float rain = (ps_r__svp_rain_optic > 0.f) ? desc.rain_density * ps_r__svp_rain_optic : 0.f;
 		// debug forces the droplets in any weather, the value stands in for the density product
 		if (ps_r__svp_rain_debug > 0.f)
 			rain = ps_r__svp_rain_debug;
-		RCache.set_c(C, glare, rain, (float)ps_r__svp_uv_debug, ps_r__svp_autoflip ? 1.f : 0.f);
+		RCache.set_c(C, 0.f, rain, (float)ps_r__svp_uv_debug, 1.f);
 	}
 } binder_svp_env;
 
@@ -143,16 +190,17 @@ extern float g_pip_scope_ratio;
 // pip [SVP-RETBIND] logs the values the reticle shader actually receives at bind time
 static void retbind_diag(const char* lane, float cur, float mn, float mx, float w)
 {
-	if (!ps_r__svp_diag) return;
+	if (!ps_r__svp_diag)
+		return;
 	static u32 s_ms = 0;
-	if (Device.dwTimeGlobal - s_ms < 1000) return;
+	if (Device.dwTimeGlobal - s_ms < 1000)
+		return;
 	s_ms = Device.dwTimeGlobal;
-	extern Fvector4 ps_s3ds_param_1;
-	PipMsg("[SVP-RETBIND] lane=%s cur=%.3f min=%.3f max=%.3f w=%.1f mag=%.3f ratio=%.3f eng_min=%.3f eng_max=%.3f rsize=%.2f rtype=%.0f lua=(%.2f,%.2f,%.2f,%.2f) hudy=%.2f fovp=(%.2f,%.2f)",
-		lane, cur, mn, mx, w, g_pip_scope_magnification, g_pip_scope_ratio,
-		g_pip_scope_min_mag, g_pip_scope_max_mag,
-		ps_s3ds_param_1.x, ps_s3ds_param_3.y,
-		ps_shader_scope_params.x, ps_shader_scope_params.y, ps_shader_scope_params.z, ps_shader_scope_params.w,
+	const Svp3dssValues s3ds = svp_3dss();
+	PipMsg("[SVP-RETBIND] lane=%s cur=%.3f min=%.3f max=%.3f w=%.1f mag=%.3f ratio=%.3f eng_min=%.3f "
+		   "eng_max=%.3f rsize=%.2f rtype=%.0f lua=(%.2f,%.2f,%.2f,%.2f) hudy=%.2f fovp=(%.2f,%.2f)",
+		lane, cur, mn, mx, w, g_pip_scope_magnification, g_pip_scope_ratio, g_pip_scope_min_mag, g_pip_scope_max_mag, s3ds.optics.x,
+		s3ds.image.y, ps_shader_scope_params.x, ps_shader_scope_params.y, ps_shader_scope_params.z, ps_shader_scope_params.w,
 		g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants->hud_params.y : 0.f,
 		g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants->hud_fov_params.x : 0.f,
 		g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants->hud_fov_params.y : 0.f);
@@ -163,7 +211,7 @@ static class shader_scope_params : public R_constant_setup
 	virtual void setup(R_constant* C)
 	{
 		// pip drive curMag/minMag so the reticle current_zoom lands on mag/min (matches the 2D reticle)
-		if (Device.true_pip_on && g_pip_scope_magnification > 0.01f)
+		if (Device.true_pip_on && g_pip_scope_magnification > 0.01f && g_pip_scope_ratio > 0.01f)
 		{
 			// curMag = ratio*scope bounds the exit-pupil shadow, minMag solved so current_zoom = mag/min
 			const float r = g_pip_scope_ratio;
@@ -201,7 +249,7 @@ static class shader_scope_params : public R_constant_setup
 			// svpscope 0 passes the authored vector through untouched
 			RCache.set_c(C, ps_shader_scope_params.x, ps_shader_scope_params.y, ps_shader_scope_params.z, ps_shader_scope_params.w);
 	}
-}    shader_scope_params;
+} shader_scope_params;
 
 static class ssfx_issvp : public R_constant_setup
 {
@@ -212,18 +260,22 @@ static class ssfx_issvp : public R_constant_setup
 		const float issvp = force0 ? 0.f : float(Device.m_SecondViewport.IsSVPFrame());
 		RCache.set_c(C, issvp, 0, 0, 0);
 	}
-}    ssfx_issvp;
+} ssfx_issvp;
 
 // one table drives registration
-static const struct { const char* name; R_constant_setup* setup; } s_svp_binders[] = {
+static const struct
+{
+	const char* name;
+	R_constant_setup* setup;
+} s_svp_binders[] = {
 	{ "shader_scope_params", &shader_scope_params }, // scope magnification
 	{ "svp_control", &binder_svp_control }, // pip clean-optics intent flags
 	{ "svp_mas", &binder_svp_mas }, // pip explicit attachment scale
 	{ "svp_glass", &binder_svp_glass }, // pip glass optics tunables
 	{ "svp_env", &binder_svp_env }, // pip glass environment data (glare, rain)
-	{ "ssfx_issvp", &ssfx_issvp },
+	{ "ssfx_issvp", &ssfx_issvp }, // SVP frame flag for the SSS shaders
 	{ "svp_nearblur_mode", &binder_svp_nearblur }, // pip near-blur composite selector
-	{ "svp_nvg_view", &binder_svp_nvg_view }, // pip stale nvg patch inertizer
+	{ "svp_nvg_view", &binder_svp_nvg_view },
 };
 
 void RegisterSvpConstants(CBlender_Compile& dst)

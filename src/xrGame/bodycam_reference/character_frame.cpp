@@ -6,7 +6,11 @@ namespace BodycamReference
 {
 CharacterFrame::CharacterFrame(
 	MotionFrame& motion, GroundedMovement& movement, PrimaryFrame& primary, AimPointBlend& aimPoint, CameraEffects& effects)
-	: motion_(motion), movement_(movement), primary_(primary), aimPoint_(aimPoint), effects_(effects)
+	: motion_(motion),
+	  movement_(movement),
+	  primary_(primary),
+	  aimPoint_(aimPoint),
+	  effects_(effects)
 {
 }
 const MotionFrameOutput& CharacterFrame::Begin(

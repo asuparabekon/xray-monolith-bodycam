@@ -169,10 +169,10 @@ void CUIZoneMap::Update()
 		m_Counter_text.SetText(text_str);
 	}
 
-	UpdateRadar(Device.vCameraPosition);
+	UpdateRadar(Device.frame_camera.position);
 
 	float h, p;
-	Device.vCameraDirection.getHP(h, p);
+	Device.frame_camera.direction.getHP(h, p);
 	SetHeading(-h);
 
 	m_clock_wnd->TextItemControl()->SetText(

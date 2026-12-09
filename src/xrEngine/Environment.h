@@ -316,6 +316,10 @@ public:
 	BENCH_SEC_SCRAMBLEMEMBER2
 	CEnvDescriptorMixer* CurrentEnv;
 	CEnvDescriptor* Current[2];
+	CEnvDescriptor* m_resident[5]{}; // the descriptors holding sky and cloud textures (UpdateResidency)
+	CEnvDescriptor* m_ready[2]{}; // the last blended pair whose textures were all loaded
+	float m_ready_weight = 0.f;
+	void UpdateResidency();
 
 	bool bWFX;
 	float wfx_time;
@@ -353,6 +357,7 @@ public:
 
 	void mods_load();
 	void mods_unload();
+	void mods_reload();
 
 	void OnFrame();
 	void lerp(float& current_weight);
@@ -425,6 +430,7 @@ protected:
 	void destroy_mixer();
 
 	void load_level_specific_ambients();
+	bool mods_load_ltx();
 
 public:
 	INGAME_EDITOR_VIRTUAL SThunderboltDesc* thunderbolt_description(CInifile& config, shared_str const& section);

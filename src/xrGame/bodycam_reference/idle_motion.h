@@ -43,10 +43,9 @@ public:
 			{
 				const auto& curves = id == kSubtleIdleSequence ? subtleCurves_ : strongCurves_;
 				const float time = id == kSubtleIdleSequence ? subtleTime_ : strongTime_;
-				const char* names[] = { "IK_Pitch", "IK_Yaw", "IK_Roll", "IK_X", "IK_Y", "IK_Z" };
 				NamedCurves result;
 				for (unsigned i = 0; i < 6; ++i)
-					result.push_back({ names[i], float(curves[i].Sample(time)), 0 });
+					result.push_back({ kIkCurveNames[i], float(curves[i].Sample(time)), 0 });
 				return result;
 			},
 			[this](unsigned id)
@@ -74,8 +73,10 @@ private:
 	// aiming, with a fixed stress of .1: .4 and 0.
 	static constexpr double kHipStrongIdleWeight = .4;
 	std::vector<LocomotionPropertyCurve> subtleCurves_, strongCurves_;
-	float subtleTime_ = 0, strongTime_ = 0;
+	float subtleTime_ = 0;
+	float strongTime_ = 0;
 	bool enabled_ = true;
-	double subtle_ = 0, strong_ = 0;
+	double subtle_ = 0;
+	double strong_ = 0;
 };
 }

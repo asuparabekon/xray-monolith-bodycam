@@ -1,5 +1,5 @@
-// The vector reticle build: settings, shapes in reticle units, contour orientation, per-cell pieces, the shape
-// grid and the atlas layout (reticle_vector.h: layout). Values round half to even.
+// The vector reticle build: settings, shapes on the reticle texture, contour orientation, per-cell pieces, the
+// shape grid and the atlas layout (reticle_layout.h). Values round half to even.
 #include "reticle_vector.h"
 #include "reticle_vector_svg.h"
 
@@ -8,42 +8,27 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <utility>
 
-#define STBI_ONLY_PNG
-#define STBI_NO_STDIO
-#define STBI_NO_HDR
-#define STBI_NO_LINEAR
-#define STBI_MAX_DIMENSIONS 4096
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#elif defined(_MSC_VER)
-#pragma warning(push, 0)
-#endif
-#include "../../../3rd party/stb/stb_image.h"
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#elif defined(_MSC_VER)
-#pragma warning(pop)
-#endif
 
 namespace reticle_vector
 {
 namespace
 {
-using namespace layout;
-const double TOLERANCE = 0.001; // largest distance of a quadratic from the cubic it replaces, reticle units
-const int MAX_PIECES = 4095;    // the grid lists hold a 12-bit piece index
+const double TOLERANCE = 1e-5; // largest distance of a quadratic from the cubic it replaces, half-squares
+const int MAX_PIECES = 4095; // the grid lists hold a 12-bit piece index
 
 // round half to even
 long long round_even(double v)
 {
-	return (long long)std::nearbyint(v);
+	v = std::nearbyint(v);
+	const double limit = -double(std::numeric_limits<long long>::min());
+	if (!(v >= -limit && v < limit))
+		throw Error("reticle value exceeds numeric range");
+	return static_cast<long long>(v);
 }
 
 std::string number_text(double v)
@@ -152,37 +137,42 @@ double finite(const std::string& text, const std::string& key, bool positive)
 }
 
 // Every key the settings may hold; anything else is an error (a misspelt key must not pass silently)
-const std::map<std::string, std::set<std::string>> KEYS{ { "reticle", { "scale", "units", "legacy_span", "calibrated_magnification" } },
-	{ "illumination", { "colour", "luminance", "brightness_steps", "glow_strength", "glow_size", "fibre", "tritium" } },
-	{ "holo", { "softness", "level", "ghost_level", "ghost_offset", "fringe", "flicker" } },
+const std::map<std::string, std::set<std::string>> KEYS{ { "reticle", { "scale", "offset_x", "offset_y" } }, { "illumination", { "colour", "luminance", "brightness_steps", "glow_strength", "glow_size" } },
+	{ "fibre", { "strength", "glow_strength", "glow_size" } }, { "holo", { "softness", "level", "ghost_level", "ghost_offset" } },
 	{ "mask", { "image", "depth", "size", "eye_shift", "animate" } } };
 
 struct Hologram
 {
-	double softness = 1.25, level = 0.75, ghost_level = 0, ghost_x = 0, ghost_y = 0, fringe = 0, flicker = 0;
+	double softness = 1.25;
+	double level = 0.75;
+	double ghost_level = 0;
+	double ghost_x = 0;
+	double ghost_y = 0;
 };
 
 struct Mask
 {
 	bool present = false;
 	std::string image;
-	double depth = 1.0, size = 10.0, eye_shift = 0.0;
+	double depth = 1.0;
+	double size = 10.0;
+	double eye_shift = 0.0;
 	double animate = 0.0; // the grain's changes per second, 0 = still
 };
 
+// Lengths (ghost offset, mask size and eye shift) are in SVG user units, as the drawing.
 struct Settings
 {
-	double scale = 0; // SVG user units per reticle unit
-	std::string units = "moa";
-	double legacy_span = 0; // 0 = true angles, else the 3dss scale mode
-	bool has_calibrated_magnification = false;
-	double calibrated_magnification = 1;
+	double scale = 1; // [reticle] scale: the drawing's size on the sight's reticle area, 2 = twice as large
+	double offset_x = 0, offset_y = 0; // [reticle] offset: % of the page width the drawing moves, right and up
 	bool drawing_colours = false; // [illumination] colour = drawing
-	double luminance = 8, glow_strength = 1, glow_size = 1;
+	double luminance = 8;
+	double glow_strength = 1;
+	double glow_size = 1;
 	std::vector<double> steps;
-	// lit by daylight through a fibre (times the sky's luminance) and a tritium glow (scene luminance) instead of a
-	// battery: always on, no Mark Switch brightness
-	double fibre = 0, tritium = 0;
+	double fibre = 1;
+	double fibre_glow_strength = 1;
+	double fibre_glow_size = 1;
 	bool holo = false;
 	Hologram hologram;
 	Mask mask;
@@ -201,40 +191,22 @@ Settings parse_settings(const std::string& text)
 				throw Error("settings: [" + section + "] has no key '" + kv.first + "'");
 	}
 	Settings s;
-	const std::string scale = get(ini, "reticle", "scale");
-	if (scale.empty())
-		throw Error("settings: [reticle] scale, the drawing's SVG units per reticle unit, is missing");
-	s.scale = finite(scale, "scale", true);
-	s.units = lower(get(ini, "reticle", "units", "moa"));
-	if (s.units == "mils" || s.units == "mrad")
-		s.units = "mil";
-	if (s.units != "moa" && s.units != "mil")
-		throw Error("units '" + s.units + "': use moa or mil");
-	if (const std::string span = get(ini, "reticle", "legacy_span"); !span.empty())
-		s.legacy_span = number(span, "legacy_span", 1, 8191);
-	if (const std::string m = get(ini, "reticle", "calibrated_magnification"); !m.empty())
-	{
-		s.calibrated_magnification = number(m, "calibrated_magnification", 0.01, 655);
-		s.has_calibrated_magnification = true;
-	}
+	if (const std::string v = get(ini, "reticle", "scale"); !v.empty())
+		s.scale = finite(v, "scale", true);
+	s.offset_x = number(get(ini, "reticle", "offset_x", "0"), "offset_x", -50, 50);
+	s.offset_y = number(get(ini, "reticle", "offset_y", "0"), "offset_y", -50, 50);
 	const std::string colour = lower(get(ini, "illumination", "colour", "sight"));
 	if (colour != "sight" && colour != "drawing")
 		throw Error("colour '" + colour + "': use sight (the sight's Mark Switch colours) or drawing (the SVG's fills)");
 	s.drawing_colours = colour == "drawing";
-	s.luminance = number(get(ini, "illumination", "luminance", "8"), "luminance", 0.5, 64);
+	s.luminance = number(get(ini, "illumination", "luminance", "8"), "luminance", 0, 64);
 	for (const auto& v : split_list(get(ini, "illumination", "brightness_steps")))
 		s.steps.push_back(number(v, "brightness_steps", 0, 1));
 	if (s.steps.size() > 8)
 		throw Error("brightness_steps: at most 8 steps");
-	if (const std::string v = get(ini, "illumination", "fibre"); !v.empty())
-		s.fibre = number(v, "fibre", 0, 7.9);
-	if (const std::string v = get(ini, "illumination", "tritium"); !v.empty())
-		s.tritium = number(v, "tritium", 0, 255);
-	const bool daylight = !get(ini, "illumination", "fibre").empty() || !get(ini, "illumination", "tritium").empty();
-	if (daylight && s.fibre <= 0 && s.tritium <= 0)
-		throw Error("fibre and tritium are both 0: the reticle would never light");
-	if (daylight && (!get(ini, "illumination", "luminance").empty() || !s.steps.empty()))
-		throw Error("luminance and brightness_steps set a battery's light; a fibre and tritium sight has neither");
+	s.fibre = number(get(ini, "fibre", "strength", "1"), "fibre strength", 0, 7.9);
+	s.fibre_glow_strength = number(get(ini, "fibre", "glow_strength", "1"), "fibre glow_strength", 0, 7.9);
+	s.fibre_glow_size = number(get(ini, "fibre", "glow_size", "1"), "fibre glow_size", 0.25, 4);
 	s.glow_strength = number(get(ini, "illumination", "glow_strength", "1"), "glow_strength", 0, 7.9);
 	s.glow_size = number(get(ini, "illumination", "glow_size", "1"), "glow_size", 0.25, 4);
 	s.holo = ini.count("holo") != 0;
@@ -245,7 +217,7 @@ Settings parse_settings(const std::string& text)
 		double Hologram::* field;
 	};
 	static const Range RANGES[] = { { "softness", 1, 4, &Hologram::softness }, { "level", 0.05, 2.5, &Hologram::level },
-		{ "ghost_level", 0, 0.5, &Hologram::ghost_level }, { "fringe", 0, 2.5, &Hologram::fringe }, { "flicker", 0, 1, &Hologram::flicker } };
+		{ "ghost_level", 0, 0.5, &Hologram::ghost_level } };
 	for (const auto& r : RANGES)
 		if (const std::string text = get(ini, "holo", r.key); !text.empty())
 			s.hologram.*r.field = number(text, r.key, r.lo, r.hi);
@@ -254,8 +226,8 @@ Settings parse_settings(const std::string& text)
 	{
 		if (offset.size() != 2)
 			throw Error("ghost_offset: two numbers, x and y, e.g. 3, -2");
-		s.hologram.ghost_x = number(offset[0], "ghost_offset", -15, 15);
-		s.hologram.ghost_y = number(offset[1], "ghost_offset", -15, 15);
+		s.hologram.ghost_x = finite(offset[0], "ghost_offset", false);
+		s.hologram.ghost_y = finite(offset[1], "ghost_offset", false);
 	}
 	if (ini.count("mask"))
 	{
@@ -264,21 +236,22 @@ Settings parse_settings(const std::string& text)
 		s.mask.present = true;
 		s.mask.image = get(ini, "mask", "image");
 		if (s.mask.image.empty())
-			throw Error("[mask] image, the grey PNG, is missing");
+			throw Error("[mask] image, the grain .dds, is missing");
 		if (const std::string v = get(ini, "mask", "depth"); !v.empty())
 			s.mask.depth = number(v, "mask depth", 0, 1);
 		if (const std::string v = get(ini, "mask", "size"); !v.empty())
-			s.mask.size = number(v, "mask size", 0.0625, 4095);
+			s.mask.size = finite(v, "mask size", true);
 		if (const std::string v = get(ini, "mask", "eye_shift"); !v.empty())
-			s.mask.eye_shift = number(v, "mask eye_shift", 0, 2.55);
+			s.mask.eye_shift = finite(v, "mask eye_shift", false);
 		if (const std::string v = get(ini, "mask", "animate"); !v.empty())
 			s.mask.animate = number(v, "mask animate", 0, 15.9);
 	}
 	return s;
 }
 
-// --- shapes in reticle units ------------------------------------------------------------------------------
+// --- shapes on the reticle texture ---------------------------------------------------------------------------
 
+using Quad = std::array<Point, 3>; // a quadratic curve: start, control, end
 using QContour = std::vector<Quad>;
 
 // a drawn shape for one Mark Switch mark, before it is cut into pieces
@@ -287,17 +260,21 @@ struct Shape
 	int role, mark;
 	bool sfp, dial; // a dial part keeps its size too
 	std::array<int, 3> colour;
-	std::vector<Contour> contours; // reticle units, y down
-	std::string source;            // the SVG element, for messages
+	std::vector<Contour> contours; // half-squares from the centre, y down
+	std::string source; // the SVG element, for messages
+	std::string name;
+	double opacity;
+	int replaced_marks = 0;
 };
 
-// The bore centre is the middle of the "center" layer's mark, else the middle of the drawing. A shape in
-// several Mark Switch marks becomes one shape per mark.
+// The SVG page fills the sight's reticle area (3DSS places its centre): the page centre is the bore centre and its
+// half-width 1. The drawing moves by the offset, then grows by `scale` about the centre. A shape in several Mark
+// Switch marks becomes one shape per mark.
 std::vector<Shape> reticle_shapes(const SvgReticle& svg, const Settings& s)
 {
 	const auto& vb = svg.view_box;
-	const Point origin = svg.has_centre ? svg.centre : Point{ vb[0] + vb[2] / 2, vb[1] + vb[3] / 2 };
-	const double k = 1.0 / s.scale;
+	const double k = 2 * s.scale / vb[2];
+	const Point origin{ vb[0] + vb[2] / 2 - s.offset_x / 100 * vb[2], vb[1] + vb[3] / 2 + s.offset_y / 100 * vb[2] };
 	std::vector<Shape> shapes;
 	for (const auto& sh : svg.shapes)
 	{
@@ -306,12 +283,31 @@ std::vector<Shape> reticle_shapes(const SvgReticle& svg, const Settings& s)
 			for (auto& seg : c)
 				for (int j = 0; j < seg.points(); ++j)
 					seg.p[j] = { (seg.p[j][0] - origin[0]) * k, (seg.p[j][1] - origin[1]) * k };
-		static const std::map<std::string, int> ROLES{ { "illum", ROLE_ILLUM }, { "paint", ROLE_PAINT }, { "glow", ROLE_GLOW },
-			{ "light", ROLE_LIGHT } };
+		static const std::map<std::string, int> ROLES{ { "illum", RETICLE_ROLE_ILLUM }, { "colour", RETICLE_ROLE_COLOUR }, { "fibre", RETICLE_ROLE_FIBRE } };
 		const int role = ROLES.at(sh.role);
-				for (int mark : sh.marks.empty() ? std::vector<int>{ 0 } : sh.marks)
-			shapes.push_back({ role, mark, sh.sfp || sh.dial, sh.dial, sh.colour, contours, sh.source });
+		for (int mark : sh.marks.empty() ? std::vector<int>{ 0 } : sh.marks)
+			shapes.push_back({ role, mark, sh.sfp || sh.dial, sh.dial, sh.colour, contours, sh.source, sh.name, sh.opacity });
 	}
+	// Names match in the selected mark, independent of geometry. A common shape participates in every mark.
+	std::map<std::string, std::vector<size_t>> named;
+	for (size_t i = 0; i < shapes.size(); ++i)
+		if (!shapes[i].name.empty() && shapes[i].role != RETICLE_ROLE_FIBRE)
+			named[shapes[i].name].push_back(i);
+	for (const auto& entry : named)
+		for (const size_t i : entry.second)
+		{
+			auto& sh = shapes[i];
+			for (const size_t j : entry.second)
+			{
+				const auto& other = shapes[j];
+				if (i == j || (sh.mark && other.mark && sh.mark != other.mark))
+					continue;
+				if (sh.role == other.role)
+					throw Error(sh.source + ": ambiguous shape name '" + sh.name + "' within the same role and mark");
+				if (sh.role == RETICLE_ROLE_COLOUR)
+					sh.replaced_marks |= other.mark ? (1 << (other.mark - 1)) : 0x7fff;
+			}
+		}
 	return shapes;
 }
 
@@ -347,8 +343,11 @@ void cubic_quads(const Point& p0, const Point& c0, const Point& c1, const Point&
 		out.push_back({ p0, div(sub(sub(mul(add(c0, c1), 3.0), p0), p1), 4), p1 });
 		return;
 	}
-	const Point a = div(add(p0, c0), 2), b = div(add(c0, c1), 2), c = div(add(c1, p1), 2);
-	const Point dd = div(add(a, b), 2), e = div(add(b, c), 2);
+	const Point a = div(add(p0, c0), 2);
+	const Point b = div(add(c0, c1), 2);
+	const Point c = div(add(c1, p1), 2);
+	const Point dd = div(add(a, b), 2);
+	const Point e = div(add(b, c), 2);
 	const Point m = div(add(dd, e), 2);
 	cubic_quads(p0, a, dd, m, depth + 1, out);
 	cubic_quads(m, e, c, p1, depth + 1, out);
@@ -412,7 +411,10 @@ std::vector<QContour> oriented(const std::vector<QContour>& contours, int& dropp
 	std::vector<QContour> out;
 	for (const auto& c : contours)
 	{
-		double x0 = c[0][0][0], x1 = x0, y0 = c[0][0][1], y1 = y0;
+		double x0 = c[0][0][0];
+		double x1 = x0;
+		double y0 = c[0][0][1];
+		double y1 = y0;
 		for (const auto& p : c)
 			for (const auto& v : p)
 			{
@@ -460,7 +462,8 @@ const double EPS = 1e-9;
 
 std::pair<Quad, Quad> split_quad(const Quad& q, double t)
 {
-	const Point ab = add(q[0], mul(sub(q[1], q[0]), t)), bc = add(q[1], mul(sub(q[2], q[1]), t));
+	const Point ab = add(q[0], mul(sub(q[1], q[0]), t));
+	const Point bc = add(q[1], mul(sub(q[2], q[1]), t));
 	const Point p = add(ab, mul(sub(bc, ab), t));
 	return { Quad{ q[0], ab, p }, Quad{ p, bc, q[2] } };
 }
@@ -556,7 +559,8 @@ std::pair<QContour, int> clip_contour(const QContour& contour, const Point& lo, 
 			}
 			else
 			{
-				const Point a = clamp(s[0], lo, hi), b = clamp(s[2], lo, hi);
+				const Point a = clamp(s[0], lo, hi);
+				const Point b = clamp(s[2], lo, hi);
 				if (norm(sub(b, a)) > 1e-12)
 					out.push_back({ false, {}, a, b });
 			}
@@ -566,8 +570,11 @@ std::pair<QContour, int> clip_contour(const QContour& contour, const Point& lo, 
 	{
 		if (!item.curve && !merged.empty() && !merged.back().curve)
 		{
-			const Point a0 = merged.back().a, b0 = merged.back().b;
-			Line l0{}, l1{}, l2{};
+			const Point a0 = merged.back().a;
+			const Point b0 = merged.back().b;
+			Line l0{};
+			Line l1{};
+			Line l2{};
 			if (border_line(a0, b0, lo, hi, l0) && border_line(b0, item.b, lo, hi, l1) && border_line(item.a, item.b, lo, hi, l2) &&
 				l0.axis == l1.axis && l0.value == l1.value && l0.axis == l2.axis && l0.value == l2.value)
 			{
@@ -606,7 +613,10 @@ double area(const QContour& curves)
 
 std::vector<std::vector<QContour>> split_shape(const std::vector<QContour>& contours, double radius)
 {
-	double x0 = contours[0][0][0][0], x1 = x0, y0 = contours[0][0][0][1], y1 = y0;
+	double x0 = contours[0][0][0][0];
+	double x1 = x0;
+	double y0 = contours[0][0][0][1];
+	double y1 = y0;
 	for (const auto& c : contours)
 		for (const auto& q : c)
 			for (const auto& p : q)
@@ -616,8 +626,11 @@ std::vector<std::vector<QContour>> split_shape(const std::vector<QContour>& cont
 				y0 = std::min(y0, p[1]);
 				y1 = std::max(y1, p[1]);
 			}
-	const double size = 2 * radius / GRID;
-	auto cell = [&](double v) { return std::min(std::max(int(std::floor((v + radius) / size)), 0), GRID - 1); };
+	const double size = 2 * radius / RETICLE_GRID;
+	auto cell = [&](double v)
+	{
+		return std::min(std::max(int(std::floor((v + radius) / size)), 0), RETICLE_GRID - 1);
+	};
 	double whole = 0;
 	for (const auto& c : contours)
 		whole += area(c);
@@ -645,7 +658,7 @@ std::vector<std::vector<QContour>> split_shape(const std::vector<QContour>& cont
 	return pieces;
 }
 
-// --- format 12 layout (gamedata/shaders/r3/reticle_vector.h in the GAMMA patch) -----------------------------
+// --- the atlas (reticle_layout.h, every byte in gamedata/shaders/r3/reticle_vector.h) ------------------------
 
 struct Piece
 {
@@ -654,6 +667,8 @@ struct Piece
 	std::array<int, 3> colour;
 	int group;
 	std::vector<QContour> contours;
+	double opacity;
+	int replaced_marks;
 };
 
 void push16(std::vector<std::uint8_t>& b, int v)
@@ -672,38 +687,55 @@ int checked(long long v, long long lo, long long hi, const char* what)
 struct MaskImage
 {
 	std::vector<std::uint8_t> pixels;
-	int width = 0, height = 0;
+	int width = 0;
+	int height = 0;
 };
 
-// the 36-byte settings record
-std::vector<std::uint8_t> settings_record(const Settings& s, double radius, int marks)
+// The settings record (reticle_layout.h). `half` is the viewBox half-width: lengths become half-squares.
+std::vector<std::uint8_t> settings_record(const Settings& s, double radius, double half, int marks)
 {
-	auto u8 = [](double v, double scale) { return std::uint8_t(checked(round_even(v * scale), 0, 255, "u8 setting")); };
-	auto s8 = [](double v, double scale) { return std::uint8_t(checked(round_even(v * scale), -128, 127, "s8 setting") & 255); };
-	auto u16 = [](double v, double scale) { return checked(round_even(v * scale), 0, 65535, "u16 setting"); };
+	auto u8 = [](double v, double scale)
+	{
+		return std::uint8_t(checked(round_even(v * scale), 0, 255, "u8 setting"));
+	};
+	auto u16 = [](double v, double scale)
+	{
+		return checked(round_even(v * scale), 0, 65535, "u16 setting");
+	};
+	auto length = [half](double v, double lo, double hi, const char* key)
+	{
+		if (!(v / half >= lo && v / half <= hi))
+			throw Error(std::string(key) + " " + number_text(v) + " is outside " + number_text(lo * half) + " to " +
+				number_text(hi * half) + " (SVG units)");
+		return v / half;
+	};
 	std::vector<std::uint8_t> r;
-	push16(r, u16(s.calibrated_magnification, 100));
-	push16(r, u16(radius, 16));
+	push16(r, u16(radius, 32767));
 	r.push_back(std::uint8_t(marks));
 	r.push_back(s.drawing_colours ? 1 : 0);
-	push16(r, u16(s.legacy_span, 8));
-	push16(r, u16(s.luminance, 16));
+	push16(r, u16(s.luminance, 512));
 	r.push_back(u8(s.glow_strength, 32));
 	r.push_back(u8(s.glow_size, 32));
+	r.push_back(u8(s.fibre, 32));
+	r.push_back(u8(s.fibre_glow_strength, 32));
+	r.push_back(u8(s.fibre_glow_size, 32));
 	r.push_back(std::uint8_t(s.steps.size()));
 	for (size_t i = 0; i < 8; ++i)
 		r.push_back(i < s.steps.size() ? u8(s.steps[i], 255) : 0);
 	const Hologram& h = s.hologram;
-	for (std::uint8_t v : { u8(h.softness, 32), u8(h.level, 100), u8(h.ghost_level, 255), s8(h.ghost_x, 8), s8(h.ghost_y, 8),
-			 u8(h.fringe, 100), u8(h.flicker, 255) })
-		r.push_back(v);
 	const Mask& m = s.mask;
+	r.push_back(u8(h.softness, 32));
+	r.push_back(u8(h.level, 100));
+	r.push_back(u8(h.ghost_level, 255));
 	r.push_back(m.present ? u8(m.depth, 255) : 0);
-	push16(r, m.present ? u16(m.size, 16) : 0);
-	r.push_back(m.present ? u8(m.eye_shift, 100) : 0);
+	push16(r, int(round_even(length(h.ghost_x, -1, 1, "ghost_offset") * 32767)) & 0xFFFF);
+	push16(r, int(round_even(length(h.ghost_y, -1, 1, "ghost_offset") * 32767)) & 0xFFFF);
+	push16(r, m.present ? u16(length(m.size, 1.0 / 4096, 15.99, "mask size"), 4096) : 0);
+	push16(r, m.present ? u16(length(m.eye_shift, 0, 1, "mask eye_shift"), 65535) : 0);
 	r.push_back(m.present ? u8(m.animate, 16) : 0);
-	r.push_back(u8(s.fibre, 32));
-	push16(r, u16(s.tritium, 256));
+	if (r.size() != RETICLE_RECORD_GRAIN_RATE + 1)
+		throw std::logic_error("settings record out of step with reticle_layout.h");
+	r.resize(RETICLE_RECORD_BYTES, 0);
 	return r;
 }
 
@@ -728,11 +760,12 @@ int byte_sum(const std::vector<std::uint8_t>& bytes)
 	return sum;
 }
 
-Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::uint8_t>& record, int unit, int flags, const MaskImage* mask_image)
+Texture encode_atlas(
+	const std::vector<Piece>& pieces, const std::vector<std::uint8_t>& record, double radius, int flags, const MaskImage* mask_image)
 {
 	if (pieces.empty() || (int)pieces.size() > MAX_PIECES)
 		throw Error(std::to_string(pieces.size()) + " pieces; a vector reticle holds 1 to " + std::to_string(MAX_PIECES));
-	const double scale = (record[2] | (record[3] << 8)) / 16.0 / 32767;
+	const double scale = radius / 32767;
 
 	// the pieces: role, flags (bit 0 sfp, bit 1 dial, bits 4-7 mark), r, g, b, 0, u16 group, u16 first curve, u16 curve count,
 	// s16 bounds min x, min y, max x, max y
@@ -756,7 +789,10 @@ Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::ui
 			}
 			points.back() = points[start];
 		}
-		int x0 = 32767, y0 = 32767, x1 = -32767, y1 = -32767;
+		int x0 = 32767;
+		int y0 = 32767;
+		int x1 = -32767;
+		int y1 = -32767;
 		for (size_t i = first * 3; i < points.size(); ++i)
 		{
 			x0 = std::min(x0, points[i][0]);
@@ -769,30 +805,32 @@ Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::ui
 		descriptors.push_back(std::uint8_t((s.sfp ? 1 : 0) | (s.dial ? 2 : 0) | (s.mark << 4)));
 		for (int c : s.colour)
 			descriptors.push_back(std::uint8_t(c));
-		descriptors.push_back(0);
+		descriptors.push_back(std::uint8_t(round_even(s.opacity * 255)));
 		push16(descriptors, s.group);
 		push16(descriptors, int(first));
 		push16(descriptors, int(points.size() / 3 - first));
 		for (int v : { x0, y0, x1, y1 })
 			push16(descriptors, v & 0xFFFF);
+		push16(descriptors, s.replaced_marks);
+		push16(descriptors, 0);
 	}
 	const size_t curves = points.size() / 3;
 	if (curves > 65535)
 		throw Error(std::to_string(curves) + " curves; a vector reticle holds at most 65535");
 
 	// the shape grid: per cell, the pieces whose bounds come within one cell of it, each with its mark
-	const double cell_size = 2 * 32767.0 / GRID;
-	std::vector<std::vector<int>> members(GRID * GRID);
+	const double cell_size = 2 * 32767.0 / RETICLE_GRID;
+	std::vector<std::vector<int>> members(RETICLE_GRID * RETICLE_GRID);
 	for (size_t i = 0; i < bounds.size(); ++i)
 	{
 		const auto& b = bounds[i];
 		const int fx = std::max(0, int(std::floor((b[0] + 32767) / cell_size)) - 1);
 		const int fy = std::max(0, int(std::floor((b[1] + 32767) / cell_size)) - 1);
-		const int lx = std::min(GRID - 1, int(std::floor((b[2] + 32767) / cell_size)) + 1);
-		const int ly = std::min(GRID - 1, int(std::floor((b[3] + 32767) / cell_size)) + 1);
+		const int lx = std::min(RETICLE_GRID - 1, int(std::floor((b[2] + 32767) / cell_size)) + 1);
+		const int ly = std::min(RETICLE_GRID - 1, int(std::floor((b[3] + 32767) / cell_size)) + 1);
 		for (int y = fy; y <= ly; ++y)
 			for (int x = fx; x <= lx; ++x)
-				members[y * GRID + x].push_back(int(i));
+				members[y * RETICLE_GRID + x].push_back(int(i));
 	}
 	std::vector<std::uint8_t> cells, lists;
 	for (const auto& listed : members)
@@ -817,9 +855,10 @@ Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::ui
 	stream.insert(stream.end(), lists.begin(), lists.end());
 	stream.resize((stream.size() + 3) / 4 * 4, 0);
 
-	const int rows = int((stream.size() / 4 + DESC_WIDTH - 1) / DESC_WIDTH);
-	const int mask_w = mask_image ? mask_image->width : 0, mask_h = mask_image ? mask_image->height : 0;
-	const int width = std::max(DESC_WIDTH, mask_w);
+	const int rows = int((stream.size() / 4 + RETICLE_STREAM_WIDTH - 1) / RETICLE_STREAM_WIDTH);
+	const int mask_w = mask_image ? mask_image->width : 0;
+	const int mask_h = mask_image ? mask_image->height : 0;
+	const int width = std::max(RETICLE_STREAM_WIDTH, mask_w);
 	const int mask_row = 1 + rows;
 	const int height = 1 << std::max(4, log2i(unsigned(mask_row + mask_h)));
 
@@ -828,7 +867,7 @@ Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::ui
 	t.height = height;
 	t.rgba.assign(size_t(width) * height * 4, 0);
 	for (size_t i = 0; i < stream.size() / 4; ++i)
-		std::memcpy(&t.rgba[((1 + i / DESC_WIDTH) * width + i % DESC_WIDTH) * 4], &stream[i * 4], 4);
+		std::memcpy(&t.rgba[((1 + i / RETICLE_STREAM_WIDTH) * width + i % RETICLE_STREAM_WIDTH) * 4], &stream[i * 4], 4);
 	int mean = 0;
 	if (mask_image)
 	{
@@ -844,8 +883,8 @@ Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::ui
 		mean = int(std::max<long long>(1, round_even(sum / (double(mask_w) * mask_h))));
 	}
 	const int count = int(pieces.size());
-	std::vector<std::uint8_t> head{ 'R', 'E', 'T', 'I', 'C', 'L', 'E', std::uint8_t(VERSION),
-		std::uint8_t(log2i(width)), std::uint8_t(log2i(height)), std::uint8_t(unit), std::uint8_t(flags) };
+	std::vector<std::uint8_t> head{ 'R', 'E', 'T', 'I', 'C', 'L', 'E', std::uint8_t(RETICLE_FORMAT_VERSION), std::uint8_t(log2i(width)),
+		std::uint8_t(log2i(height)), std::uint8_t(flags), 0 };
 	push16(head, count);
 	push16(head, int(curves));
 	push16(head, int(entries));
@@ -854,46 +893,71 @@ Texture encode_atlas(const std::vector<Piece>& pieces, const std::vector<std::ui
 	push16(head, mask_row);
 	head.push_back(std::uint8_t(mean));
 	head.push_back(0);
-	const int header_sum = byte_sum(head), record_sum = byte_sum(record);
+	const int header_sum = byte_sum(head);
+	const int record_sum = byte_sum(record);
 	push16(head, record_sum & 0xFFFF);
 	push16(head, header_sum & 0xFFFF);
 	std::memcpy(t.rgba.data(), head.data(), head.size());
 	return t;
 }
 
-// The mask as grey bytes (ITU-R 601-2 luma, fixed point)
+// The mask as grey bytes from an uncompressed .dds (its top mip level): 8, 24 or 32 bits per pixel with channel
+// masks, or a DX10 header with R8, R8G8B8A8 or B8G8R8A8. Colour becomes ITU-R 601-2 luma, fixed point.
 MaskImage decode_mask(const std::vector<std::uint8_t>& file)
 {
-	int w = 0, h = 0, channels = 0;
-	if (!stbi_info_from_memory(file.data(), int(file.size()), &w, &h, &channels))
-		throw Error(std::string("mask image: ") + stbi_failure_reason());
-	const bool grey = channels <= 2;
-	std::uint8_t* data = stbi_load_from_memory(file.data(), int(file.size()), &w, &h, &channels, grey ? 1 : 3);
-	if (!data)
-		throw Error(std::string("mask image: ") + stbi_failure_reason());
+	auto u32 = [&](size_t at)
+	{
+		return std::uint32_t(file[at]) | std::uint32_t(file[at + 1]) << 8 | std::uint32_t(file[at + 2]) << 16 | std::uint32_t(file[at + 3]) << 24;
+	};
+	if (file.size() < 128 || u32(0) != 0x20534444u || u32(4) != 124)
+		throw Error("mask image: not a .dds file");
+	const int w = int(u32(16)), h = int(u32(12));
+	if (w < 2 || h < 2 || w > 1024 || h > 1024 || (w & (w - 1)) || (h & (h - 1)))
+		throw Error("mask image: a power of two from 2 to 1024 in each direction, not " + std::to_string(w) + " x " + std::to_string(h));
+	std::uint32_t bits = u32(88), masks[3] = { u32(92), u32(96), u32(100) };
+	size_t data = 128;
+	if (u32(80) & 0x4u) // a FourCC: only the DX10 header with an uncompressed 8-bit format
+	{
+		const std::uint32_t format = u32(84) == 0x30315844u && file.size() >= 148 ? u32(128) : 0;
+		if (format == 61) // DXGI_FORMAT_R8_UNORM
+			bits = 8, masks[0] = masks[1] = masks[2] = 0xFF;
+		else if (format == 28 || format == 87) // R8G8B8A8_UNORM, B8G8R8A8_UNORM
+			bits = 32, masks[0] = format == 28 ? 0xFFu : 0xFF0000u, masks[1] = 0xFF00u, masks[2] = format == 28 ? 0xFF0000u : 0xFFu;
+		else if (format == 29 || format == 91) // the _SRGB twins: grain is an amount, black to white, not a colour
+			throw Error("mask image: tagged sRGB; save it linear (UNORM), e.g. L8 or R8");
+		else
+			throw Error("mask image: unsupported format; save it as an uncompressed .dds (L8/R8, RGB8 or RGBA8)");
+		data = 148;
+	}
+	if ((bits != 8 && bits != 24 && bits != 32) || !masks[0])
+		throw Error("mask image: 8, 24 or 32 bits per pixel, uncompressed");
+	if (bits == 8 || !masks[1] || !masks[2]) // luminance: the red mask is the grey
+		masks[1] = masks[2] = masks[0];
+	for (std::uint32_t mask : masks)
+		if (mask / (mask & (~mask + 1)) != 0xFF) // the mask's lowest bit divides it down to the channel
+			throw Error("mask image: 8 bits per channel");
+	const size_t bytes = bits / 8;
+	if (file.size() < data + size_t(w) * h * bytes)
+		throw Error("mask image: the file is shorter than its pixels");
+	auto channel = [](std::uint32_t v, std::uint32_t mask) { return (v & mask) / (mask & (~mask + 1)); };
 	MaskImage m;
 	m.width = w;
 	m.height = h;
 	m.pixels.resize(size_t(w) * h);
 	for (size_t i = 0; i < m.pixels.size(); ++i)
 	{
-		if (grey)
-			m.pixels[i] = data[i];
-		else
-		{
-			const unsigned r = data[i * 3], g = data[i * 3 + 1], b = data[i * 3 + 2];
-			m.pixels[i] = std::uint8_t((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16);
-		}
+		std::uint32_t v = 0;
+		for (size_t b = 0; b < bytes; ++b)
+			v |= std::uint32_t(file[data + i * bytes + b]) << (8 * b);
+		const unsigned r = channel(v, masks[0]), g = channel(v, masks[1]), b = channel(v, masks[2]);
+		m.pixels[i] = std::uint8_t((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16); // weights sum to 65536: grey stays exact
 	}
-	stbi_image_free(data);
-	if (w < 2 || h < 2 || w > 1024 || h > 1024 || (w & (w - 1)) || (h & (h - 1)))
-		throw Error("mask image: a power of two from 2 to 1024 in each direction, not " + std::to_string(w) + " x " + std::to_string(h));
 	return m;
 }
 }
 
 bool Build(const std::string& texture_name, const std::string& svg_text, const std::string& settings_text, const ReadFile& read,
-	Texture& out, Report& report, std::vector<DrawnShape>* drawn_out)
+	Texture& out, Report& report)
 {
 	try
 	{
@@ -929,7 +993,8 @@ bool Build(const std::string& texture_name, const std::string& svg_text, const s
 			throw Error("no filled shapes to draw");
 
 		double reach = 0;
-		int marks = 1, flags = s.holo ? FLAG_HOLO : 0;
+		int marks = 1;
+		int flags = s.holo ? RETICLE_FLAG_HOLO : 0;
 		for (const auto& d : drawn)
 		{
 			for (const auto& c : d.contours)
@@ -937,30 +1002,25 @@ bool Build(const std::string& texture_name, const std::string& svg_text, const s
 					for (const auto& p : q)
 						reach = std::max({ reach, std::abs(p[0]), std::abs(p[1]) });
 			marks = std::max(marks, d.shape->mark);
-			flags |= d.shape->dial ? FLAG_DIAL_PARTS : (d.shape->sfp ? FLAG_SFP_PARTS : FLAG_FFP_PARTS);
-			if (d.shape->role == ROLE_ILLUM || d.shape->role == ROLE_GLOW || d.shape->role == ROLE_LIGHT)
-				flags |= FLAG_ILLUMINATES;
-			if (d.shape->role == ROLE_PAINT || d.shape->role == ROLE_GLOW)
-				flags |= FLAG_PAINT;
+			flags |= d.shape->dial ? RETICLE_FLAG_DIAL_PARTS : (d.shape->sfp ? RETICLE_FLAG_SFP_PARTS : RETICLE_FLAG_FFP_PARTS);
+			if (d.shape->role == RETICLE_ROLE_ILLUM || d.shape->role == RETICLE_ROLE_FIBRE)
+				flags |= RETICLE_FLAG_ILLUMINATES;
+			if (d.shape->role == RETICLE_ROLE_FIBRE)
+				flags |= RETICLE_FLAG_FIBRE;
+			if (d.shape->role == RETICLE_ROLE_COLOUR)
+				flags |= RETICLE_FLAG_PAINT;
 		}
-		if (s.has_calibrated_magnification && !(flags & (FLAG_SFP_PARTS | FLAG_DIAL_PARTS)))
-			throw Error("calibrated_magnification is for the parts in an 'sfp' or 'dial' layer; the drawing has none");
-		if ((s.fibre > 0 || s.tritium > 0) && !(flags & FLAG_ILLUMINATES))
-			throw Error("fibre and tritium light the 'illum', 'glow' and 'light' shapes; the drawing has none");
-		if (s.has_calibrated_magnification && s.legacy_span > 0)
-			throw Error("calibrated_magnification: with legacy_span the sfp parts follow the 3DSS lens and match the "
-						"rest at the lowest zoom; remove one of the two");
-		const double radius = (std::floor(reach * 16) + 1) / 16;
-		const auto record = settings_record(s, radius, marks);
+		if (reach > 1)
+			throw Error("shapes reach outside the SVG page (after scale and offset), where they cannot be drawn");
+		const double radius = (std::floor(reach * 32767) + 1) / 32767; // the grid's half-width, just past the drawing
+		const auto record = settings_record(s, radius, svg.view_box[2] / 2 / s.scale, marks);
 
 		std::vector<Piece> pieces;
 		for (size_t i = 0; i < drawn.size(); ++i)
 		{
 			const Shape& sh = *drawn[i].shape;
 			for (auto& contours : split_shape(drawn[i].contours, radius))
-				pieces.push_back({ sh.role, sh.mark, sh.sfp, sh.dial, sh.colour, int(i), contours });
-			if (drawn_out)
-				drawn_out->push_back({ sh.role, sh.mark, drawn[i].contours });
+				pieces.push_back({ sh.role, sh.mark, sh.sfp, sh.dial, sh.colour, int(i), contours, sh.opacity, sh.replaced_marks });
 		}
 
 		MaskImage mask_image;
@@ -971,18 +1031,15 @@ bool Build(const std::string& texture_name, const std::string& svg_text, const s
 				throw Error("mask image '" + s.mask.image + "' not found next to the settings");
 			mask_image = decode_mask(file);
 		}
-		out = encode_atlas(pieces, record, s.units == "moa" ? 1 : 2, flags, s.mask.present ? &mask_image : nullptr);
-		out.glow_size = float(s.glow_size);
+		out = encode_atlas(pieces, record, radius, flags, s.mask.present ? &mask_image : nullptr);
 		report.notes.push_back(std::to_string(drawn.size()) + " shapes in " + std::to_string(pieces.size()) + " pieces, " +
 			std::to_string(out.width) + " x " + std::to_string(out.height) + " RGBA8" +
-			((flags & FLAG_SFP_PARTS) ? ((flags & FLAG_FFP_PARTS) ? ", dual focal plane" : ", second focal plane") : "") +
-			((flags & FLAG_DIAL_PARTS) ? ", turning dial" : ""));
+			((flags & RETICLE_FLAG_SFP_PARTS) ? ((flags & RETICLE_FLAG_FFP_PARTS) ? ", dual focal plane" : ", second focal plane") : "") +
+			((flags & RETICLE_FLAG_DIAL_PARTS) ? ", turning dial" : ""));
 		return true;
 	}
 	catch (const std::exception& e)
 	{
-		if (drawn_out)
-			drawn_out->clear();
 		report.errors.push_back(texture_name.empty() ? e.what() : texture_name + ": " + e.what());
 		return false;
 	}
@@ -991,7 +1048,8 @@ bool Build(const std::string& texture_name, const std::string& svg_text, const s
 std::vector<std::uint8_t> DdsFile(const Texture& t)
 {
 	std::vector<std::uint8_t> f{ 'D', 'D', 'S', ' ' };
-	auto put32 = [&](std::uint32_t v) {
+	auto put32 = [&](std::uint32_t v)
+	{
 		for (int i = 0; i < 4; ++i)
 			f.push_back(std::uint8_t(v >> (8 * i)));
 	};

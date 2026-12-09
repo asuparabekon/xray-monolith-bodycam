@@ -60,6 +60,8 @@ private:
 #endif
 };
 
-extern dx10ShaderResourceStateCache SRVSManager;
+extern dx10ShaderResourceStateCache SRVSManagerImm;
+#include "../../xrRender/render_context.h"
+#define SRVSManager (*g_render_ctx->srvs)
 
 #endif	//	dx10ShaderResourceStateCache_included

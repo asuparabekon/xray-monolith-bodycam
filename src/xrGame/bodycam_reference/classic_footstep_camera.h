@@ -20,9 +20,14 @@ struct FootstepCameraInput
 	// Phase of the engine's step-sound schedule: left contact 0, right contact .5.
 	std::optional<double> footPhase;
 	double speed = 0; // Planar metres/second.
-	double forward = 0, right = 0; // Planar velocity in the camera yaw frame.
-	bool sprinting = false, grounded = true;
-	double bobScale = 1, postureScale = 1, lungeScale = 1;
+	// Planar velocity in the camera yaw frame.
+	double forward = 0;
+	double right = 0;
+	bool sprinting = false;
+	bool grounded = true;
+	double bobScale = 1;
+	double postureScale = 1;
+	double lungeScale = 1;
 };
 struct FootstepCameraOutput
 {
@@ -30,7 +35,7 @@ struct FootstepCameraOutput
 	double phase = 0;
 	bool locked = false;
 	// Foot contacts reached while braking after the engine's leg cycle stopped:
-	// bit 0 left, bit 1 right. The host plays these as footsteps.
+	// bit 0 left, bit 1 right. The host only logs them.
 	unsigned brakeContacts = 0;
 	double speed = 0;
 };
@@ -66,11 +71,12 @@ public:
 			forward_ = in.forward / planar;
 			right_ = in.right / planar;
 		}
-		const double walkW = std::min(speed / kFootstepWalkSpeed, 1.);
-		const double sprintW = std::clamp((speed - kFootstepWalkSpeed) / (kFootstepSprintSpeed - kFootstepWalkSpeed), 0., 1.);
+		const auto [walkW, sprintW] = FootstepGaitWeights(speed);
 		const auto weights = DirectionWeights();
 		const auto& cycles = FootstepCycles();
-		std::array<double, 3> walkPosture{}, walkCycle{}, sprintCycle{};
+		std::array<double, 3> walkPosture{};
+		std::array<double, 3> walkCycle{};
+		std::array<double, 3> sprintCycle{};
 		for (unsigned c = 0; c < 4; ++c)
 		{
 			if (weights[c] <= 0)
@@ -78,12 +84,12 @@ public:
 			for (unsigned a = 0; a < 3; ++a)
 			{
 				walkPosture[a] += cycles[c].posture[a] * weights[c];
-				walkCycle[a] += Sample(cycles[c].axes[a], phase_) * weights[c];
+				walkCycle[a] += SampleFootstepCycle(cycles[c].axes[a], phase_) * weights[c];
 			}
 		}
 		const auto& sprint = cycles[unsigned(FootstepCycle::SprintForward)];
 		for (unsigned a = 0; a < 3; ++a)
-			sprintCycle[a] = Sample(sprint.axes[a], phase_);
+			sprintCycle[a] = SampleFootstepCycle(sprint.axes[a], phase_);
 		const double postureFollow = 1 - std::exp(-kFootstepPostureRate * dt);
 		std::array<double, 3> lunge{};
 		if (lunge_ >= 0)
@@ -130,12 +136,17 @@ public:
 
 private:
 	static constexpr double kMaxStepSeconds = .1;
-	static constexpr double kAccelFollowRate = 10, kGroundFollowRate = 10;
+	static constexpr double kAccelFollowRate = 10;
+	static constexpr double kGroundFollowRate = 10;
 	// The travel direction is updated only above these speeds.
-	static constexpr double kMinPlanarVelocity = 1e-3, kMinDirectionSpeed = .05;
+	static constexpr double kMinPlanarVelocity = 1e-3;
+	static constexpr double kMinDirectionSpeed = .05;
 	// Reference sprint-entry acceleration (125->325 cm/s in about .33 s). The lunge plays at the
 	// ratio of the actual acceleration to it, within these limits.
-	static constexpr double kReferenceSprintAccel = 6., kLungeMinAccel = .5, kLungeMinRate = .4, kLungeMaxRate = 1.25;
+	static constexpr double kReferenceSprintAccel = 6.;
+	static constexpr double kLungeMinAccel = .5;
+	static constexpr double kLungeMinRate = .4;
+	static constexpr double kLungeMaxRate = 1.25;
 	static constexpr double kReseekFadeRate = 6;
 	// A schedule step larger than this is a jump, not a rate.
 	static constexpr double kMaxRateStep = .25;
@@ -144,11 +155,12 @@ private:
 	static constexpr double kLockSettleSeconds = .5;
 	// A larger phase error snaps to the schedule; a smaller one is corrected by steps at most
 	// kDriftCorrection quicker or slower.
-	static constexpr double kReseekError = .1, kDriftCorrection = .6, kMinCorrectionRate = .25, kErrorFollowRate = 15;
-	// While the body still moves faster than this after the leg cycle ended, the stride continues
-	// for at most kMaxBrakeSteps contacts.
+	static constexpr double kReseekError = .1;
+	static constexpr double kDriftCorrection = .6;
+	static constexpr double kMinCorrectionRate = .25;
+	static constexpr double kErrorFollowRate = 15;
+	// After the leg cycle ends the stride continues until the body slows below this speed.
 	static constexpr double kBrakeMinSpeed = .3;
-	static constexpr unsigned kMaxBrakeSteps = 2;
 	static constexpr double kCoastDecayRate = 4;
 	static double Wrap(double phase) { return phase - std::floor(phase); }
 	// Follows the engine's schedule closely without popping when the clip changes.
@@ -188,29 +200,23 @@ private:
 			}
 			lastEnginePhase_ = enginePhase;
 			strideRate_ = rate_;
-			brakeSteps_ = 0;
 		}
 		else
 		{
 			locked_ = false;
 			const double previous = Wrap(phase_);
-			if (in.grounded && speed > kBrakeMinSpeed && strideRate_ > 0 && brakeSteps_ < kMaxBrakeSteps)
+			if (in.grounded && speed > kBrakeMinSpeed && strideRate_ > 0)
 			{
 				// The body is still braking: keep the last cadence (braking shortens steps, not
 				// their rhythm) and report each contact reached.
 				rate_ = strideRate_;
 				phase_ += rate_ * dt;
-				const float from = float(previous), to = float(Wrap(phase_));
+				const float from = float(previous);
+				const float to = float(Wrap(phase_));
 				if (FootContactCrossed(from, to, 0.f))
-				{
 					out_.brakeContacts |= 1;
-					++brakeSteps_;
-				}
-				if (brakeSteps_ < kMaxBrakeSteps && FootContactCrossed(from, to, .5f))
-				{
+				if (FootContactCrossed(from, to, .5f))
 					out_.brakeContacts |= 2;
-					++brakeSteps_;
-				}
 			}
 			else
 			{
@@ -231,32 +237,38 @@ private:
 		// WalkForward, WalkBackward, WalkRight, WalkLeft, as the generator blends.
 		return { std::max(forward_, 0.) / sum, std::max(-forward_, 0.) / sum, std::max(right_, 0.) / sum, std::max(-right_, 0.) / sum };
 	}
-	static double Sample(const std::array<float, kFootstepCameraBins>& curve, double phase)
-	{
-		const double x = Wrap(phase) * kFootstepCameraBins;
-		const unsigned i = unsigned(x) % kFootstepCameraBins;
-		const double t = x - std::floor(x);
-		return curve[i] * (1 - t) + curve[(i + 1) % kFootstepCameraBins] * t;
-	}
 	FootstepCameraOutput out_;
 	std::array<double, 3> posture_{};
-	double phase_ = 0, rate_ = 0, lastEnginePhase_ = 0, gait_ = 0, ground_ = 1, lunge_ = -1, forward_ = 1, right_ = 0;
-	double accel_ = 0, lastSpeed_ = 0, strideRate_ = 0;
+	double phase_ = 0;
+	double rate_ = 0;
+	double lastEnginePhase_ = 0;
+	double gait_ = 0;
+	double ground_ = 1;
+	double lunge_ = -1;
+	double forward_ = 1;
+	double right_ = 0;
+	double accel_ = 0;
+	double lastSpeed_ = 0;
+	double strideRate_ = 0;
 	double lockAge_ = 0;
 	std::array<double, 3> crossfade_{};
 	bool reseek_ = false;
-	unsigned brakeSteps_ = 0;
-	bool locked_ = false, sprinting_ = false;
+	bool locked_ = false;
+	bool sprinting_ = false;
 };
 
 // Reference head motion for Classic: the display roll (strafe, turn rate, lean at speed) and the camera
 // shake (movement vibration and mouse shake), in degrees. The shake changes the view only.
 struct ReferenceHeadInput
 {
-	double yaw = 0, pitch = 0, dt = 0;
+	double yaw = 0;
+	double pitch = 0;
+	double dt = 0;
 	bool paused = false;
-	double strafe = 0, speedMetres = 0;
-	bool aiming = false, leaning = false;
+	double strafe = 0;
+	double speedMetres = 0;
+	bool aiming = false;
+	bool leaning = false;
 };
 struct ReferenceHeadOutput
 {
@@ -304,9 +316,11 @@ public:
 			return out_;
 		}
 		const auto look = ClassicLookInput(control, previous_);
-		const double lookX = look[0], lookY = look[1];
+		const double lookX = look[0];
+		const double lookY = look[1];
 		previous_ = control;
-		const double dt = ClampFrameDelta(in.dt), speedCm = std::max(in.speedMetres, 0.) * kCentimetresPerMetre;
+		const double dt = ClampFrameDelta(in.dt);
+		const double speedCm = std::max(in.speedMetres, 0.) * kCentimetresPerMetre;
 		const auto& state = camera_.Update(
 			{ control, dt, lookX, lookY, std::clamp(in.strafe, -1., 1.), speedCm, in.aiming, in.leaning, in.aiming ? 2 : 1 });
 		out_.roll = state.displayRoll;

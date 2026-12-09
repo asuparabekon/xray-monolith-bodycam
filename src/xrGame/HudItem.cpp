@@ -22,12 +22,12 @@
 #include "weaponpistol.h"
 #include "HUDManager.h"
 
+#include "script_attachment_manager.h"
+#include "hud_model_prefetch.h"
+
 ENGINE_API extern float psHUD_FOV_def;
 int g_nearwall = NW_FOV;
 int g_nearwall_trace = NT_CAM;
-
-// verdatim
-BOOL scale_hud_motion_marks_by_speed = FALSE;
 
 CHudItem::CHudItem()
 {
@@ -35,8 +35,14 @@ CHudItem::CHudItem()
 	EnableHudInertion(TRUE);
 	AllowHudInertion(TRUE);
 	m_bStopAtEndAnimIsRunning = false;
-	m_current_motion_def = NULL;
+	m_current_motion_def = nullptr;
 	m_started_rnd_anim_idx = u8(-1);
+
+	m_fPreviousMotionTime = 0.f;
+	m_fCurrentMotionTime = 0.f;
+	m_fCurrentMotionLength = 0.f;
+	m_fCurrentMotionEnd = 0.f;
+	m_fCurrentMotionSpeed = 0.f;
 
 	m_fLR_CameraFactor = 0.f;
 	m_fLR_MovingFactor = 0.f;
@@ -50,6 +56,8 @@ CHudItem::CHudItem()
 	script_ui_funct = nullptr;
 	script_ui_bone = nullptr;
 	script_ui_matrix.identity();
+
+	m_instance_holder_hud = nullptr;
 }
 
 DLL_Pure* CHudItem::_construct()
@@ -122,7 +130,6 @@ void CHudItem::PlaySound(LPCSTR alias, const Fvector& position, u8 index)
 
 void CHudItem::renderable_Render(IDSGraphManager* DM)
 {
-	UpdateXForm();
 	BOOL _hud_render = DM->get_HUD() && GetHUDmode();
 
 	if (_hud_render && !IsHidden())
@@ -196,7 +203,7 @@ void CHudItem::OnStateSwitch(u32 S, u32 oldState)
 		{
 			if (IsAttachedToHUD())
 			{
-				Fvector P = HudItemData()->m_item_transform.c;
+				Fvector P = Device.hud_frame_to_world(HudItemData()->m_item_transform.c);
 				m_sounds.PlaySound("sndBore", P, object().H_Root(), !!GetHUDmode(), false, m_started_rnd_anim_idx);
 			}
 		}
@@ -560,57 +567,46 @@ void CHudItem::UpdateNearWall()
 
 void CHudItem::UpdateCL()
 {
+	if (item().m_pInventory && !IsHidden())
+		UpdateXForm();
+
 	if (m_current_motion_def)
 	{
-		if (m_bStopAtEndAnimIsRunning)
+		const xr_vector<motion_marks>& marks = m_current_motion_def->marks;
+		if (!marks.empty())
 		{
-			const xr_vector<motion_marks>& marks = m_current_motion_def->marks;
-			if (!marks.empty())
+			xr_vector<motion_marks>::const_iterator it = marks.begin();
+			xr_vector<motion_marks>::const_iterator it_e = marks.end();
+			for (; it != it_e; ++it)
 			{
-				float motion_prev_time = ((float)m_dwMotionCurrTm - (float)m_dwMotionStartTm) / 1000.0f;
-				float motion_curr_time = ((float)Device.dwTimeGlobal - (float)m_dwMotionStartTm) / 1000.0f;
+				const motion_marks& M = (*it);
+				if (M.is_empty())
+					continue;
 
-                // verdatim, edits so motion marks shift their timings based on speed
-                if (scale_hud_motion_marks_by_speed) {
-                    CMotionDef def;
-                    u16 s = m_current_motion_def->speed;
-                    float speed = def.Dequantize(s);
+				const auto intervals = M.get_intervals();
 
-                    // get the final_anim_speed after the ltx speed changes / script changes from actor_on_hud_animation_play and scale the marks accordingly to the two timings
-                    float final_anim_speed = HudItemData()->final_anim_speed;
-
-                    motion_prev_time = (((float)m_dwMotionCurrTm - (float)m_dwMotionStartTm) / 1000.0f) * speed * final_anim_speed;
-                    motion_curr_time = (((float)Device.dwTimeGlobal - (float)m_dwMotionStartTm) / 1000.0f) * speed * final_anim_speed;
-                    
-                }
-
-				xr_vector<motion_marks>::const_iterator it = marks.begin();
-				xr_vector<motion_marks>::const_iterator it_e = marks.end();
-				for (; it != it_e; ++it)
+				for (const motion_marks::interval& interval : intervals)
 				{
-					const motion_marks& M = (*it);
-					if (M.is_empty())
-						continue;
-
-					const motion_marks::interval* Iprev = M.pick_mark(motion_prev_time);
-					const motion_marks::interval* Icurr = M.pick_mark(motion_curr_time);
-					if (Iprev == NULL && Icurr != NULL /* || M.is_mark_between(motion_prev_time, motion_curr_time)*/)
-					{
-						OnMotionMark(m_startedMotionState, M);
-					}
+					if (interval.first >= m_fPreviousMotionTime && interval.first < m_fCurrentMotionTime)
+						OnMotionMark(m_startedMotionState, M, interval.first, interval.second);
 				}
 			}
+		}
 
-			m_dwMotionCurrTm = Device.dwTimeGlobal;
-			if (m_dwMotionCurrTm > m_dwMotionEndTm)
+		m_fPreviousMotionTime = m_fCurrentMotionTime;
+		if (!m_bodycam_entry_hold)
+			m_fCurrentMotionTime += Device.fTimeDelta * m_fCurrentMotionSpeed;
+
+		if (!m_bodycam_entry_hold && m_fCurrentMotionTime > m_fCurrentMotionEnd)
+		{
+			if (m_bStopAtEndAnimIsRunning)
 			{
-				m_current_motion_def = NULL;
-				m_dwMotionStartTm = 0;
-				m_dwMotionEndTm = 0;
-				m_dwMotionCurrTm = 0;
-				m_bStopAtEndAnimIsRunning = false;
+				StopCurrentAnimWithoutCallback();
 				OnAnimationEnd(m_startedMotionState);
+				return;
 			}
+			else
+				m_fCurrentMotionTime -= m_fCurrentMotionLength;
 		}
 	}
 
@@ -618,15 +614,18 @@ void CHudItem::UpdateCL()
 		script_ui->Update();
 }
 
-void CHudItem::OnMotionMark(u32 state, const motion_marks& M)
+void CHudItem::OnMotionMark(u32 state, const motion_marks& M, float mark_start, float mark_end)
 {
 	::luabind::functor<bool> funct;
 	if (ai().script_engine().functor("_G.CHudItem__OnMotionMark", funct))
-		funct(state, *M.name, object().lua_game_object(), object().lua_game_object() ? object().lua_game_object()->Parent() : nullptr);
+		funct(state, *M.name, object().lua_game_object(), object().lua_game_object() ? object().lua_game_object()->Parent() : nullptr, mark_start, mark_end);
 }
 
 void CHudItem::OnH_A_Chield()
 {
+	// the actor took the item: its first-person model loads on a worker before its first use
+	if (!m_attachable && ParentIsActor())
+		hud_model_prefetch_async(object().cNameSect());
 }
 
 void CHudItem::OnH_B_Chield()
@@ -771,43 +770,42 @@ u32 CHudItem::PlayHUDMotion(shared_str M, BOOL bMixIn, CHudItem* W, u32 state, f
 			return 0;
 	}
 
-    u32 anim_time = PlayHUDMotion_noCB(M, bMixIn, speed, bMixIn2);
-	if (anim_time > 0)
-	{
-		m_bStopAtEndAnimIsRunning = true;
-		m_dwMotionStartTm = Device.dwTimeGlobal;
-		m_dwMotionCurrTm = m_dwMotionStartTm;
-		m_dwMotionEndTm = m_dwMotionStartTm + anim_time;
-		m_startedMotionState = state;
+	m_bodycam_entry_hold = false;
+	m_bStopAtEndAnimIsRunning = PlayHUDMotion_noCB(M, bMixIn, speed, bMixIn2);
 
-		float end_modifier = 0.f;
-
-		if (IsAttachedToHUD())
-		{
-			player_hud_motion* anm = HudItemData()->find_motion(M);
-			end_modifier = anm->m_anim_end;
-		}
-
-		if (end_modifier == 0.f)
-			end_modifier = end;
-
-		if (g_end_modif != 0.f)
-			end_modifier = g_end_modif;
-
-		m_dwMotionEndTm -= end_modifier * 1000;
-	}
-	else
-		m_bStopAtEndAnimIsRunning = false;
+	u32 anim_time = g_player_hud->motion_length(M, HudSection(), m_current_motion_def, m_started_rnd_anim_idx, true);
+	m_fPreviousMotionTime = 0.f;
+	m_fCurrentMotionTime = 0.f;
+	m_fCurrentMotionLength = anim_time / 1000.f;
+	m_fCurrentMotionEnd = m_fCurrentMotionLength - .033343f;
+	m_startedMotionState = state;
 
 	if (m_bodycam_entry_probe)
 	{
 		m_bodycam_entry_clip = anim_time > 0;
 		m_bodycam_entry_motion = m_current_motion;
 	}
+	if (m_bStopAtEndAnimIsRunning && m_fCurrentMotionSpeed > 0.f)
+	{
+		const float duration = m_fCurrentMotionLength / m_fCurrentMotionSpeed;
+		anim_time = iFloor(duration * 1000.f + 0.5f);
+
+		if (IsAttachedToHUD())
+		{
+			const float alias_end = HudItemData()->find_motion(M)->m_anim_end;
+			if (alias_end != 0.f)
+				end = alias_end;
+		}
+		if (g_end_modif != 0.f)
+			end = g_end_modif;
+		if (end != 0.f)
+			m_fCurrentMotionEnd = _max(0.f, duration - end) * m_fCurrentMotionSpeed;
+	}
+
 	return anim_time;
 }
 
-u32 CHudItem::PlayHUDMotion_noCB(const shared_str& motion_name, BOOL bMixIn, float speed, bool bMixIn2)
+bool CHudItem::PlayHUDMotion_noCB(const shared_str& motion_name, BOOL bMixIn, float speed, bool bMixIn2)
 {
 	m_current_motion = motion_name;
 
@@ -822,22 +820,27 @@ u32 CHudItem::PlayHUDMotion_noCB(const shared_str& motion_name, BOOL bMixIn, flo
 	}
 	if (IsAttachedToHUD())
 	{
-		return HudItemData()->anim_play(motion_name, bMixIn, m_current_motion_def, m_started_rnd_anim_idx, speed, bMixIn2);
+		HudItemData()->anim_play(motion_name, bMixIn, m_current_motion_def, m_started_rnd_anim_idx, speed, bMixIn2);
 	}
 	else
 	{
 		m_started_rnd_anim_idx = 0;
-		return g_player_hud->motion_length(motion_name, HudSection(), m_current_motion_def);
 	}
+
+	m_fCurrentMotionSpeed = speed;
+	return g_player_hud->motion_is_stop_at_end(motion_name, HudSection());
 }
 
 void CHudItem::StopCurrentAnimWithoutCallback()
 {
-	m_dwMotionStartTm = 0;
-	m_dwMotionEndTm = 0;
-	m_dwMotionCurrTm = 0;
+	m_bodycam_entry_hold = false;
+	m_fPreviousMotionTime = 0.f;
+	m_fCurrentMotionTime = 0.f;
+	m_fCurrentMotionLength = 0.f;
+	m_fCurrentMotionEnd = 0.f;
+	m_fCurrentMotionSpeed = 0.f;
 	m_bStopAtEndAnimIsRunning = false;
-	m_current_motion_def = NULL;
+	m_current_motion_def = nullptr;
 }
 
 BOOL CHudItem::GetHUDmode()
@@ -993,9 +996,18 @@ attachable_hud_item* CHudItem::HudItemData()
 		m_attachable = xr_new<attachable_hud_item>(g_player_hud);
 		m_attachable->m_parent_hud_item = this;
 		m_attachable->load(hud_sect);
+		on_hud_item_data_loaded();
 	}
 
 	return m_attachable;
+}
+
+attachable_hud_item* CHudItem::HudItemDataIfActor()
+{
+	if (!m_attachable && !ParentIsActor())
+		return nullptr;
+
+	return HudItemData();
 }
 
 bool CHudItem::IsAttachedToHUD()
@@ -1004,7 +1016,7 @@ bool CHudItem::IsAttachedToHUD()
 		return false;
 
 	attachable_hud_item* hi = nullptr;
-	
+
 	hi = g_player_hud->attached_item(0);
 	if (hi && hi->m_parent_hud_item == this)
 		return true;
@@ -1101,7 +1113,7 @@ void CHudItem::ApplyAimModifiers(Fmatrix& matrix)
 Fmatrix CHudItem::RayTransform()
 {
 	const attachable_hud_item* hi = HudItemData();
-	Fmatrix matrix = hi->m_item_transform;
+	Fmatrix matrix = Device.hud_frame_to_world(hi->m_item_transform);
 	matrix.mulB_43(hi->m_model->LL_GetTransform(0));
 
 	ApplyAimModifiers(matrix);
@@ -1118,7 +1130,24 @@ void CHudItem::Ray(SPickParam& pp)
 	pp.InitPick();
 
 	// Fetch transform, root bone matrix
-	Fmatrix matrix = RayTransform();
+	Fmatrix matrix;
+	Fmatrix hud_matrix;
+	const bool hud_relative = GetHUDmode() && Device.hud_frame_relative() && RayTransformHud(hud_matrix);
+	if (hud_relative)
+	{
+		matrix = Device.hud_frame_to_world(hud_matrix);
+		ApplyAimModifiers(matrix);
+		if (!HUD().FireposActive())
+			hud_matrix.c = Device.world_to_hud_frame(matrix.c);
+		if (!HUD().AimposActive())
+		{
+			hud_matrix.i = matrix.i;
+			hud_matrix.j = matrix.j;
+			hud_matrix.k = matrix.k;
+		}
+	}
+	else
+		matrix = RayTransform();
 	pp.barrel_matrix = matrix;
 
 	// If we're in first-person...
@@ -1149,7 +1178,19 @@ void CHudItem::Ray(SPickParam& pp)
 				g_pGamePersistent->Environment().CurrentEnv->far_plane);
 			Fmatrix inv_proj;
 			inv_proj.invert(mproj);
-			Device.hud_to_world(matrix, proj, view, inv_view, inv_proj);
+			if (hud_relative)
+			{
+				const Fmatrix view_hud = Device.hud_frame_view(view, c->vPosition);
+				Device.hud_to_world(hud_matrix, proj, view_hud, inv_view, inv_proj);
+				matrix = hud_matrix;
+			}
+			else
+				Device.hud_to_world(matrix, proj, view, inv_view, inv_proj);
+		}
+		else if (hud_relative)
+		{
+			Device.hud_frame_to_world_proj(hud_matrix, proj);
+			matrix = hud_matrix;
 		}
 		else
 			Device.hud_to_world(matrix, proj);
@@ -1279,7 +1320,6 @@ void CAnonHudItem::UpdateXForm() { }
 
 void CAnonHudItem::on_renderable_Render(IDSGraphManager* DM) { }
 
-#ifdef ATTACHMENT_HUD_VISBOX
 void VisualCallbackHud(IKinematics* tpKinematics)
 {
 	CHudItem* game_object = static_cast<CHudItem*>((tpKinematics->GetUpdateCallbackParam()));
@@ -1317,4 +1357,3 @@ void CHudItem::SetKinematicsCallback(bool set)
 	else
 		HudItemData()->m_model->Callback(0, 0);
 }
-#endif

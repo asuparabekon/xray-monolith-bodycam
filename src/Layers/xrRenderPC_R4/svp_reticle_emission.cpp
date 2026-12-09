@@ -13,14 +13,19 @@ void CRenderTarget::draw_reticle_emission(const ref_shader& shader, ID3DDepthSte
 {
 	if (!shader)
 		return;
+	// Source selection is independent of the optional reticle glow targets.
+	for (const auto& lens : RImplementation.GMBase.RGraph.mapScopeHUDSorted)
+	{
+		tube_illumination_note(lens.pVisual);
+		reticle_glow_note(lens.pVisual);
+	}
 	const bool separate = reticle_glow_wanted();
 	if (separate)
 	{
+		reticle_glow_targets();
 		u_setrt(rt_reticle_emission, rt_reticle_glow_source, nullptr, depth);
 		reticle_glow_frame = Device.dwFrame;
 		reticle_glow_dirty = true;
-		for (const auto& lens : RImplementation.GMBase.RGraph.mapScopeHUDSorted)
-			reticle_glow_note(lens.pVisual);
 	}
 	else
 		u_setrt(rt_Generic_0, nullptr, nullptr, depth);
@@ -31,7 +36,8 @@ void CRenderTarget::draw_reticle_emission(const ref_shader& shader, ID3DDepthSte
 	const float capture = separate && S && S->reticle_capture_frame == Device.dwFrame && !S->reticle_capture_light_current() ? 1.f : 0.f;
 	// the lens shaders take their screen derivatives in main view pixels (output_res), which the stock image pass
 	// sets only for its own shader; without it the capture coordinate and the reticle angle are not defined
-	const float w = float(Width), h = float(Height);
+	const float w = float(PostWidth);
+	const float h = float(PostHeight);
 	draw_scope(shader,
 		[capture, w, h]
 		{
@@ -45,7 +51,8 @@ void CRenderTarget::draw_reticle_emission(const ref_shader& shader, ID3DDepthSte
 // targets, and with light (the Reference image shows the capture) the target the reflex itself draws into
 void CRenderTarget::reticle_capture_begin(bool light)
 {
-	const u32 w = rt_secondVP->dwWidth, h = rt_secondVP->dwHeight;
+	const u32 w = rt_secondVP->dwWidth;
+	const u32 h = rt_secondVP->dwHeight;
 	const FLOAT clear[4] = { 0.f, 0.f, 0.f, 0.f };
 	auto target = [&](ref_rt& rt, LPCSTR name)
 	{
@@ -86,6 +93,7 @@ void CRenderTarget::draw_reference_capture_light()
 	const bool glow = S->reticle_capture_frame == Device.dwFrame;
 	if (glow)
 	{
+		reticle_glow_targets();
 		u_setrt(rt_Generic_0, rt_reticle_emission, rt_reticle_glow_source, nullptr);
 		reticle_glow_frame = Device.dwFrame;
 		reticle_glow_dirty = true;

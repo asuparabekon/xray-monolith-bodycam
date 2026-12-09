@@ -34,7 +34,14 @@ PackedTransform ApplyLocalAdditive(const PackedTransform& base, const PackedTran
 		else
 			q = { 0, 0, 0, 1 };
 	}
-	const double x = q[0], y = q[1], z = q[2], w = q[3], bx = base[0], by = base[1], bz = base[2], bw = base[3];
+	const double x = q[0];
+	const double y = q[1];
+	const double z = q[2];
+	const double w = q[3];
+	const double bx = base[0];
+	const double by = base[1];
+	const double bz = base[2];
+	const double bw = base[3];
 	PackedTransform out;
 	if (full)
 	{

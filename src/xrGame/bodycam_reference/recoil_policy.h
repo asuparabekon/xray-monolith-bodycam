@@ -44,7 +44,11 @@ struct RecoilAngles
 // Zero keeps the full gun recoil.
 struct RecoilBudgets
 {
-	double pistol = 0, smg = 0, rifle = 0, shotgun = 0, sniper = 0;
+	double pistol = 0;
+	double smg = 0;
+	double rifle = 0;
+	double shotgun = 0;
+	double sniper = 0;
 };
 struct RecoilMetadata
 {
@@ -56,7 +60,8 @@ struct RecoilMetadata
 };
 struct RecoilPolicy
 {
-	double hipScale = 1, aimScale = 1;
+	double hipScale = 1;
+	double aimScale = 1;
 
 	double GunPoseScale(bool aiming) const { return aiming ? aimScale : hipScale; }
 };
@@ -65,12 +70,18 @@ inline double RecoilBudgetFraction(RecoilFamily family, const RecoilBudgets& bud
 {
 	switch (family)
 	{
-	case RecoilFamily::Pistol: return budgets.pistol;
-	case RecoilFamily::Smg: return budgets.smg;
-	case RecoilFamily::Rifle: return budgets.rifle;
-	case RecoilFamily::Shotgun: return budgets.shotgun;
-	case RecoilFamily::Sniper: return budgets.sniper;
-	default: return 0;
+	case RecoilFamily::Pistol:
+		return budgets.pistol;
+	case RecoilFamily::Smg:
+		return budgets.smg;
+	case RecoilFamily::Rifle:
+		return budgets.rifle;
+	case RecoilFamily::Shotgun:
+		return budgets.shotgun;
+	case RecoilFamily::Sniper:
+		return budgets.sniper;
+	default:
+		return 0;
 	}
 }
 

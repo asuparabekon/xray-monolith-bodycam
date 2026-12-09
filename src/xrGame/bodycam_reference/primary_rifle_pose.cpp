@@ -4,24 +4,6 @@
 #include <stdexcept>
 namespace BodycamReference
 {
-namespace
-{
-std::vector<int> Parents(const std::vector<RifleTrack>& tracks)
-{
-	std::vector<int> out;
-	for (const auto& t : tracks)
-		out.push_back(t.parent);
-	return out;
-}
-// Index of each of the 89 bones in the 179-bone source skeleton, whose last 21 bones are the virtual ones.
-std::vector<unsigned> SourceBoneIndices()
-{
-	std::vector<unsigned> out;
-	for (unsigned i = 0; i < kSkeletonBoneCount; ++i)
-		out.push_back(i < kPhysicalBoneCount ? i : i + (kSourceBoneCount - kSkeletonBoneCount));
-	return out;
-}
-}
 NamedCurves ToNamedCurves(const AnimationCurves& curves)
 {
 	NamedCurves out;
@@ -33,13 +15,16 @@ NamedCurves ToNamedCurves(const AnimationCurves& curves)
 PrimaryRiflePose::PrimaryRiflePose(std::vector<RifleTrack> tracks, unsigned spine, std::vector<LocalPose> cclamp,
 	std::array<RiflePoseSample, 4> samples, RegionalManifest manifest, PackedPose base)
 	: PrimaryRiflePose(
-		  tracks, RifleLocalPose(Parents(tracks), spine, cclamp, std::move(samples)), cclamp, std::move(manifest), std::move(base))
+		  tracks, RifleLocalPose(RifleParents(tracks), spine, cclamp, std::move(samples)), cclamp, std::move(manifest), std::move(base))
 {
 }
 PrimaryRiflePose::PrimaryRiflePose(
 	std::vector<RifleTrack> tracks, RifleLocalPose local, std::vector<LocalPose> cclamp, RegionalManifest manifest, PackedPose base)
-	: tracks_(std::move(tracks)), local_(std::move(local)), gun_(tracks_, cclamp),
-	  regional_(std::move(manifest), Parents(tracks_), SourceBoneIndices()), base_(std::move(base))
+	: tracks_(std::move(tracks)),
+	  local_(std::move(local)),
+	  gun_(tracks_, cclamp),
+	  regional_(std::move(manifest), RifleParents(tracks_)),
+	  base_(std::move(base))
 {
 	if (tracks_.size() != kSkeletonBoneCount || base_.size() != kSkeletonBoneCount)
 		throw std::invalid_argument("Primary rifle pose needs 89 tracks and an 89-bone base pose");
@@ -53,6 +38,11 @@ void PrimaryRiflePose::BeginUpdate()
 void PrimaryRiflePose::PublishCompletedCurves(AnimationCurves curves)
 {
 	published_ = std::move(curves);
+}
+void PrimaryRiflePose::MergeCompletedCurves(const NamedCurves& curves)
+{
+	for (const auto& c : curves)
+		published_[c.name] = c.value;
 }
 PrimaryRifleOutput PrimaryRiflePose::Apply(const PrimaryRifleInput& in, const std::vector<LocalPose>& physical,
 	const OverlayMontages& montages, const ActionCurvePublication& actionCurves, const RegionalStage& stage)

@@ -1,0 +1,43 @@
+#include "common.h"
+uniform float4 markswitch_color;
+uniform float4 markswitch_current; // y: the GAMMA Patch Mark Switch's has-colour flag
+// 3DSS 5.03 sends the mark and its colour on its shader bus lanes once it sets s3ds_ready
+uniform float4 bus_s3ds_ready;
+uniform float4 bus_s3ds_mark;
+uniform float4 bus_s3ds_marks;
+#include "reticle_atlas.h"
+Texture2D s_tube_reticle;
+float4 main(p_screen I) : SV_TARGET
+{
+    const bool bus = bus_s3ds_ready.x > .5;
+    const float3 mark_colour = bus ? bus_s3ds_mark.rgb : markswitch_color.rgb;
+    const float mark_current = bus ? bus_s3ds_marks.x : markswitch_current.x;
+    ReticleAtlas a = reticle_atlas_open(s_tube_reticle);
+    if (!a.valid)
+    {
+        // Bitmap optics have no semantic layers. Only an explicit lit Mark
+        // Switch colour can supply illumination; an absent state stays dark.
+        if (a.recognised || markswitch_current.y < .5) return 0;
+        return float4(max(mark_colour, 0) * max(reticle_atlas_params.y, 0), 0);
+    }
+    float4 light = reticle_atlas_lighting(a, float4(mark_colour, 0), mark_current);
+    if (light.w <= 0) return 0;
+    a.drawing_colours = a.drawing_colours || markswitch_current.y < .5;
+    uint pattern = uint(max(mark_current, 0)) % a.mark_count + 1;
+    float3 colour = 0, shape = 0;
+    uint group = 0xffffffff;
+    [loop] for (uint i = 0; i < a.piece_count; ++i)
+    {
+        uint k = RATLAS_RECORD_TEXELS + RETICLE_PIECE_TEXELS * i;
+        uint4 s0 = ratlas_stream(s_tube_reticle, k);
+        uint mark = s0.y >> 4;
+        if (s0.x != RETICLE_ROLE_ILLUM || (mark != 0 && mark != pattern)) continue;
+        uint4 s1 = ratlas_stream(s_tube_reticle, k + 1);
+        // The grid-cell pieces of one shape follow each other with one group: a shape counts once, shapes add.
+        uint g = s1.z | (s1.w << 8);
+        if (g != group) { colour += shape; shape = 0; group = g; }
+        shape = max(shape, rvec_light(a, float3(s0.zw,s1.x)/255.0) * (s1.y/255.0));
+    }
+    colour += shape;
+    return float4(colour * light.rgb * light.w * a.luminance * max(reticle_atlas_params.y, 0), 0);
+}

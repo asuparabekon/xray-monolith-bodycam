@@ -12,6 +12,24 @@ private:
 		u32 dwTimeOfLastExecute;
 		ISheduled* Object;
 
+		// shared_str has no move: the heap's moves would copy the name (two atomic refcount updates each, one of
+		// them on the string container every thread shares). Moves swap it instead.
+		Item() = default;
+		Item(const Item&) = default;
+		Item& operator=(const Item&) = default;
+		Item(Item&& I) noexcept : dwTimeForExecute(I.dwTimeForExecute), dwTimeOfLastExecute(I.dwTimeOfLastExecute), Object(I.Object)
+		{
+			scheduled_name.swap(I.scheduled_name);
+		}
+		Item& operator=(Item&& I) noexcept
+		{
+			dwTimeForExecute = I.dwTimeForExecute;
+			dwTimeOfLastExecute = I.dwTimeOfLastExecute;
+			Object = I.Object;
+			scheduled_name.swap(I.scheduled_name);
+			return *this;
+		}
+
 		IC bool operator <(Item& I)
 		{
 			return dwTimeForExecute > I.dwTimeForExecute;
@@ -28,11 +46,14 @@ private:
 private:
 	xr_vector<Item> ItemsRT;
 	xr_vector<Item> Items;
+	xr_vector<Item> ItemsBatch;
 	xr_vector<ItemReg> Registration;
 
 	xrSRWLock ItemsLock;
+	xrCriticalSection BatchLock;
 
-	volatile ISheduled* m_current_step_obj;
+	std::atomic<ISheduled*> m_current_step_obj{ nullptr };
+	std::atomic<DWORD> m_current_step_thread{ 0 };
 
 	bool m_processing_now;
 	bool m_processing_nowRT;

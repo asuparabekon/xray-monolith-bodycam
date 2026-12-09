@@ -6,6 +6,7 @@
 #include "StateManager/dx10ShaderResourceStateCache.h"
 
 #include "../../xrCore/profiler.h"
+#include "../xrRender/render_counters.h"
 
 IC void CBackend::set_xform(u32 ID, const Fmatrix& M)
 {
@@ -26,7 +27,7 @@ IC void CBackend::set_RT(ID3DRenderTargetView* RT, u32 ID)
 		//HW.pDevice->OMSetRenderTargets(sizeof(pRT)/sizeof(pRT[0]), pRT, pZB);
 		//	Reset all RT's here to allow RT to be bounded as input
 		if (!m_bChangedRTorZB)
-			HW.pContext->OMSetRenderTargets(0, 0, 0);
+			RContext()->OMSetRenderTargets(0, 0, 0);
 
 		m_bChangedRTorZB = true;
 	}
@@ -43,7 +44,7 @@ IC void CBackend::set_ZB(ID3DDepthStencilView* ZB)
 		//HW.pDevice->OMSetRenderTargets(sizeof(pRT)/sizeof(pRT[0]), pRT, pZB);
 		//	Reset all RT's here to allow RT to be bounded as input
 		if (!m_bChangedRTorZB)
-			HW.pContext->OMSetRenderTargets(0, 0, 0);
+			RContext()->OMSetRenderTargets(0, 0, 0);
 		m_bChangedRTorZB = true;
 	}
 }
@@ -68,9 +69,9 @@ ICF void CBackend::set_PS(ID3DPixelShader* _ps, LPCSTR _n)
 		stat.ps ++;
 		ps = _ps;
 #ifdef USE_DX11
-		HW.pContext->PSSetShader(ps, 0, 0);
+		RContext()->PSSetShader(ps, 0, 0);
 #else
-		HW.pContext->PSSetShader(ps);
+		RContext()->PSSetShader(ps);
 #endif
 
 #ifdef DEBUG
@@ -88,9 +89,9 @@ ICF void CBackend::set_GS(ID3DGeometryShader* _gs, LPCSTR _n)
 		//stat.gs			++;
 		gs = _gs;
 #ifdef USE_DX11
-		HW.pContext->GSSetShader(gs, 0, 0);
+		RContext()->GSSetShader(gs, 0, 0);
 #else
-		HW.pContext->GSSetShader(gs);
+		RContext()->GSSetShader(gs);
 #endif
 
 #ifdef DEBUG
@@ -108,7 +109,7 @@ ICF void CBackend::set_HS(ID3D11HullShader* _hs, LPCSTR _n)
 		//	TODO: DX10: Get statistics for H Shader change
 		//stat.hs			++;
 		hs				= _hs;
-		HW.pContext->HSSetShader(hs, 0, 0);
+		RContext()->HSSetShader(hs, 0, 0);
 
 #ifdef DEBUG
 		hs_name			= _n;
@@ -124,7 +125,7 @@ ICF void CBackend::set_DS(ID3D11DomainShader* _ds, LPCSTR _n)
 		//	TODO: DX10: Get statistics for D Shader change
 		//stat.ds			++;
 		ds				= _ds;
-		HW.pContext->DSSetShader(ds, 0, 0);
+		RContext()->DSSetShader(ds, 0, 0);
 
 #ifdef DEBUG
 		ds_name			= _n;
@@ -140,7 +141,7 @@ ICF void CBackend::set_CS(ID3D11ComputeShader* _cs, LPCSTR _n)
 		//	TODO: DX10: Get statistics for D Shader change
 		//stat.cs			++;
 		cs				= _cs;
-		HW.pContext->CSSetShader(cs, 0, 0);
+		RContext()->CSSetShader(cs, 0, 0);
 
 #ifdef DEBUG
 		cs_name			= _n;
@@ -164,9 +165,9 @@ ICF void CBackend::set_VS(ID3DVertexShader* _vs, LPCSTR _n)
 		stat.vs ++;
 		vs = _vs;
 #ifdef USE_DX11
-		HW.pContext->VSSetShader(vs, 0, 0);
+		RContext()->VSSetShader(vs, 0, 0);
 #else
-		HW.pContext->VSSetShader(vs);
+		RContext()->VSSetShader(vs);
 #endif
 
 #ifdef DEBUG
@@ -197,7 +198,7 @@ ICF void CBackend::set_Vertices(ID3DVertexBuffer* _vb, u32 _vb_stride)
 		//const UINT *pStrides,
 		//const UINT *pOffsets
 		u32 iOffset = 0;
-		HW.pContext->IASetVertexBuffers(0, 1, &vb, &_vb_stride, &iOffset);
+		RContext()->IASetVertexBuffers(0, 1, &vb, &_vb_stride, &iOffset);
 	}
 }
 
@@ -210,7 +211,7 @@ ICF void CBackend::set_Indices(ID3DIndexBuffer* _ib)
 		stat.ib			++;
 #endif
 		ib = _ib;
-		HW.pContext->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+		RContext()->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
 	}
 }
 
@@ -263,7 +264,7 @@ IC void CBackend::ApplyPrimitieTopology(D3D_PRIMITIVE_TOPOLOGY Topology)
 	if (m_PrimitiveTopology != Topology)
 	{
 		m_PrimitiveTopology = Topology;
-		HW.pContext->IASetPrimitiveTopology(m_PrimitiveTopology);
+		RContext()->IASetPrimitiveTopology(m_PrimitiveTopology);
 	}
 }
 
@@ -276,13 +277,23 @@ IC void CBackend::Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT T
 	StateManager.Apply();
 	//	State manager may alter constants
 	constants.flush();
-	HW.pContext->Dispatch(ThreadGroupCountX,ThreadGroupCountY,ThreadGroupCountZ);
+	RContext()->Dispatch(ThreadGroupCountX,ThreadGroupCountY,ThreadGroupCountZ);
+}
+
+IC void CBackend::ComputeIndirect(ID3D11Buffer* args, UINT offset)
+{
+	stat.calls++;
+
+	SRVSManager.Apply();
+	StateManager.Apply();
+	//	State manager may alter constants
+	constants.flush();
+	HW.pContext->DispatchIndirect(args, offset);
 }
 #endif
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC)
 {
-	PROF_EVENT("RCache.Render_ibvb");
 	//VERIFY(vs);
 	//HW.pDevice->VSSetShader(vs);
 	//HW.pDevice->GSSetShader(0);
@@ -324,7 +335,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, 
 	constants.flush();
 	//	Msg("DrawIndexed: Start");
 	//	Msg("iIndexCount=%d, startI=%d, baseV=%d", iIndexCount, startI, baseV);
-	HW.pContext->DrawIndexed(iIndexCount, startI, baseV);
+	RContext()->DrawIndexed(iIndexCount, startI, baseV);
 	//	Msg("DrawIndexed: End\n");
 
 	PGO(Msg("PGO:DIP:%dv/%df",countV,PC));
@@ -352,7 +363,7 @@ IC void CBackend::RenderInstanced(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32
 	ApplyVertexLayout();
 	StateManager.Apply();
 	constants.flush();
-	HW.pContext->DrawIndexedInstanced(iIndexCount, instances, startI, baseV, 0);
+	RContext()->DrawIndexedInstanced(iIndexCount, instances, startI, baseV, 0);
 }
 
 IC void CBackend::RenderInstancedIndirect(D3DPRIMITIVETYPE T, ID3D11Buffer* args, u32 offset)
@@ -373,10 +384,11 @@ IC void CBackend::RenderInstancedIndirect(D3DPRIMITIVETYPE T, ID3D11Buffer* args
 	ApplyVertexLayout();
 	StateManager.Apply();
 	constants.flush();
-	HW.pContext->DrawIndexedInstancedIndirect(args, offset);
+	RContext()->DrawIndexedInstancedIndirect(args, offset);
 }
 
-IC void CBackend::RenderInstancedUAV(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances, u32 slot, ID3D11UnorderedAccessView* uav)
+IC void CBackend::RenderInstancedUAV(
+	D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances, u32 slot, ID3D11UnorderedAccessView* uav)
 {
 	PROF_EVENT("RCache.Render_instanced_uav");
 	D3D_PRIMITIVE_TOPOLOGY Topology = TranslateTopology(T);
@@ -397,16 +409,17 @@ IC void CBackend::RenderInstancedUAV(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, 
 	ApplyVertexLayout();
 	StateManager.Apply();
 	constants.flush();
-	HW.pContext->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, slot, 1, &uav, nullptr);
-	HW.pContext->DrawIndexedInstanced(iIndexCount, instances, startI, baseV, 0);
+	RContext()->OMSetRenderTargetsAndUnorderedAccessViews(
+		D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, slot, 1, &uav, nullptr);
+	RContext()->DrawIndexedInstanced(iIndexCount, instances, startI, baseV, 0);
 	ID3D11UnorderedAccessView* none = nullptr;
-	HW.pContext->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, slot, 1, &none, nullptr);
+	RContext()->OMSetRenderTargetsAndUnorderedAccessViews(
+		D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, slot, 1, &none, nullptr);
 }
 #endif
 
 IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
 {
-	PROF_EVENT("RCache.Render_vb");
 	//	TODO: DX10: Remove triangle fan usage from the engine
 	if (T == D3DPT_TRIANGLEFAN)
 		return;
@@ -431,7 +444,7 @@ IC void CBackend::Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC)
 	//	Msg("Draw: Start");
 	//	Msg("iVertexCount=%d, startV=%d", iVertexCount, startV);
 	//CHK_DX				(HW.pDevice->DrawPrimitive(T, startV, PC));
-	HW.pContext->Draw(iVertexCount, startV);
+	RContext()->Draw(iVertexCount, startV);
 	//	Msg("Draw: End\n");
 	PGO(Msg("PGO:DIP:%dv/%df",3*PC,PC));
 }
@@ -451,13 +464,13 @@ IC void CBackend::set_Scissor(Irect* R)
 		//CHK_DX		(HW.pDevice->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE));		
 		StateManager.EnableScissoring();
 		RECT* clip = (RECT *)R;
-		HW.pContext->RSSetScissorRects(1, clip);
+		RContext()->RSSetScissorRects(1, clip);
 	}
 	else
 	{
 		//CHK_DX		(HW.pDevice->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE));
 		StateManager.EnableScissoring(FALSE);
-		HW.pContext->RSSetScissorRects(0, 0);
+		RContext()->RSSetScissorRects(0, 0);
 	}
 }
 
@@ -533,26 +546,28 @@ ICF void CBackend::set_CullMode(u32 _mode)
 
 IC void CBackend::ApplyVertexLayout()
 {
-	PROF_EVENT("CBackend::ApplyVertexLayout");
 	VERIFY(vs);
 	VERIFY(decl);
 	VERIFY(m_pInputSignature);
 
 	extern int ps_r__dx11_layout_memo;
 	extern int ps_r__svp_stats;
-	extern u32 svp_stats_layout_hit;
-	extern u32 svp_stats_layout_miss;
 
 	// the pair only moves at a packet boundary, so an unchanged one already has its layout bound
 	const bool memo_hit = m_layout_cached && m_layout_decl == decl && m_layout_sig == m_pInputSignature;
 	if (ps_r__svp_stats)
 	{
-		if (memo_hit) ++svp_stats_layout_hit;
-		else ++svp_stats_layout_miss;
+		if (memo_hit) ++svp_counters.layout_hit;
+		else ++svp_counters.layout_miss;
 	}
 	if (memo_hit && ps_r__dx11_layout_memo)
 		return;
 
+	extern xrCriticalSection g_input_layout_lock;
+	ID3DInputLayout* layout;
+	{
+	// a recorder thread resolves layouts while the main thread does
+	xrCriticalSectionGuard guard(g_input_layout_lock);
 	xr_map<ID3DBlob*, ID3DInputLayout*>::iterator it;
 
 	it = decl->vs_to_layout.find(m_pInputSignature);
@@ -572,11 +587,13 @@ IC void CBackend::ApplyVertexLayout()
 		it = decl->vs_to_layout.insert(
 			std::pair<ID3DBlob*, ID3DInputLayout*>(m_pInputSignature, pLayout)).first;
 	}
+	layout = it->second;
+	}
 
-	if (m_pInputLayout != it->second)
+	if (m_pInputLayout != layout)
 	{
-		m_pInputLayout = it->second;
-		HW.pContext->IASetInputLayout(m_pInputLayout);
+		m_pInputLayout = layout;
+		RContext()->IASetInputLayout(m_pInputLayout);
 	}
 
 	m_layout_decl = decl;
@@ -620,7 +637,6 @@ IC bool CBackend::CBuffersNeedUpdate(ref_cbuffer buf1[MaxCBuffers], ref_cbuffer 
 
 IC void CBackend::set_Constants(R_constant_table* C)
 {
-	PROF_EVENT("CBackend::set_Constants");
 	// caching
 	if (ctable == C) return;
 	ctable = C;
@@ -640,13 +656,13 @@ IC void CBackend::set_Constants(R_constant_table* C)
 
 	//	Setup constant tables
 	{
-		static ref_cbuffer aPixelConstants[MaxCBuffers];
-		static ref_cbuffer aVertexConstants[MaxCBuffers];
-		static ref_cbuffer aGeometryConstants[MaxCBuffers];
+		ref_cbuffer aPixelConstants[MaxCBuffers];
+		ref_cbuffer aVertexConstants[MaxCBuffers];
+		ref_cbuffer aGeometryConstants[MaxCBuffers];
 #ifdef USE_DX11
-		static ref_cbuffer aHullConstants[MaxCBuffers];
-		static ref_cbuffer aDomainConstants[MaxCBuffers];
-		static ref_cbuffer aComputeConstants[MaxCBuffers];
+		ref_cbuffer aHullConstants[MaxCBuffers];
+		ref_cbuffer aDomainConstants[MaxCBuffers];
+		ref_cbuffer aComputeConstants[MaxCBuffers];
 #endif
 
 		for (int i = 0; i < MaxCBuffers; ++i)
@@ -740,7 +756,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 					tempBuffer[i] = 0;
 			}
 
-			HW.pContext->PSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
+			RContext()->PSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
 		}
 
 
@@ -755,7 +771,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 				else
 					tempBuffer[i] = 0;
 			}
-			HW.pContext->VSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
+			RContext()->VSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
 		}
 
 
@@ -770,7 +786,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 				else
 					tempBuffer[i] = 0;
 			}
-			HW.pContext->GSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
+			RContext()->GSSetConstantBuffers(uiMin, uiMax - uiMin, &tempBuffer[uiMin]);
 		}
 
 #ifdef USE_DX11
@@ -785,7 +801,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 				else
 					tempBuffer[i] = 0;
 			}
-			HW.pContext->HSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
+			RContext()->HSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
 		}
 
 		if (CBuffersNeedUpdate(m_aDomainConstants, aDomainConstants, uiMin, uiMax))
@@ -799,7 +815,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 				else
 					tempBuffer[i] = 0;
 			}
-			HW.pContext->DSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
+			RContext()->DSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
 		}
 
 		if (CBuffersNeedUpdate(m_aComputeConstants, aComputeConstants, uiMin, uiMax))
@@ -813,7 +829,7 @@ IC void CBackend::set_Constants(R_constant_table* C)
 				else
 					tempBuffer[i] = 0;
 			}
-			HW.pContext->CSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
+			RContext()->CSSetConstantBuffers(uiMin, uiMax-uiMin, &tempBuffer[uiMin]);
 		}
 #endif
 		/*
@@ -858,18 +874,30 @@ IC void CBackend::set_Constants(R_constant_table* C)
 	}
 }
 
+IC void CBackend::reload_Constants()
+{
+	if (!ctable)
+		return;
+	for (auto& entry : ctable->table)
+	{
+		R_constant* Cs = &*entry;
+		VERIFY(Cs);
+		if (Cs && Cs->handler)
+			Cs->handler->setup(Cs);
+	}
+}
+
 ICF void CBackend::ApplyRTandZB()
 {
 	if (m_bChangedRTorZB)
 	{
 		m_bChangedRTorZB = false;
-		HW.pContext->OMSetRenderTargets(sizeof(pRT) / sizeof(pRT[0]), pRT, pZB);
+		RContext()->OMSetRenderTargets(sizeof(pRT) / sizeof(pRT[0]), pRT, pZB);
 	}
 }
 
 IC void CBackend::get_ConstantDirect(shared_str& n, u32 DataSize, void** pVData, void** pGData, void** pPData)
 {
-	PROF_EVENT("CBackend::get_ConstantDirect");
 	R_constant* C = get_c(n);
 
 	if (C)

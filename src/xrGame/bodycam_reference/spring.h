@@ -7,8 +7,11 @@ namespace BodycamReference
 // State is retained when a skeletal-control gate is irrelevant.
 struct SpringState
 {
-	float damped = 0, springValue = 0, output = 0;
-	float velocity = 0, previousTarget = 0;
+	float damped = 0;
+	float springValue = 0;
+	float output = 0;
+	float velocity = 0;
+	float previousTarget = 0;
 	bool initialized = false;
 };
 
@@ -28,16 +31,21 @@ struct SwayNode
 	bool relevant;
 };
 // Values of SwayNode::targetSpace.
-constexpr int kComponentSpace = 1, kBoneSpace = 3;
+constexpr int kComponentSpace = 1;
+constexpr int kBoneSpace = 3;
 
 struct SpringInput
 {
 	// Look X, yaw, Z, roll and pitch, then movement X, yaw, pitch, Z and roll.
 	std::array<double, 10> values{};
 	std::array<double, 3> magnifiedScale{};
-	double dt = 0, adsAlpha = 0;
-	bool aiming = false, magnified = false, hasPublishedAlpha = false;
-	double actualLook = 1, actualMove = 1;
+	double dt = 0;
+	double adsAlpha = 0;
+	bool aiming = false;
+	bool magnified = false;
+	bool hasPublishedAlpha = false;
+	double actualLook = 1;
+	double actualMove = 1;
 };
 
 float ExponentialDamp(float current, float target, double dt, double speed);

@@ -11,6 +11,16 @@
 
 using namespace luabind;
 
+// Copies of the frame's main camera (CRenderDevice::frame_camera), not the viewport the render thread is drawing.
+static Fvector cam_pos(CRenderDevice* d) { return d->frame_camera.position; }
+static Fvector cam_dir(CRenderDevice* d) { return d->frame_camera.direction; }
+static Fvector cam_top(CRenderDevice* d) { return d->frame_camera.top; }
+static Fvector cam_right(CRenderDevice* d) { return d->frame_camera.right; }
+static u32 width(CRenderDevice* d) { return d->frame_camera.width; }
+static u32 height(CRenderDevice* d) { return d->frame_camera.height; }
+static float fov(CRenderDevice* d) { return d->frame_camera.fov; }
+static float aspect_ratio(CRenderDevice* d) { return d->frame_camera.aspect; }
+
 bool is_device_paused(CRenderDevice* d)
 {
 	return !!Device.Paused();
@@ -66,19 +76,19 @@ void CScriptRenderDevice::script_register(lua_State* L)
 	module(L)
 	[
 		class_<CRenderDevice>("render_device")
-		.def_readonly("width", &CRenderDevice::dwWidth)
-		.def_readonly("height", &CRenderDevice::dwHeight)
+		.property("width", &width)
+		.property("height", &height)
 		.def_readonly("time_delta", &CRenderDevice::dwTimeDelta)
 		.def_readonly("f_time_delta", &CRenderDevice::fTimeDelta)
-		.def_readonly("cam_pos", &CRenderDevice::vCameraPosition)
-		.def_readonly("cam_dir", &CRenderDevice::vCameraDirection)
-		.def_readonly("cam_top", &CRenderDevice::vCameraTop)
-		.def_readonly("cam_right", &CRenderDevice::vCameraRight)
+		.property("cam_pos", &cam_pos)
+		.property("cam_dir", &cam_dir)
+		.property("cam_top", &cam_top)
+		.property("cam_right", &cam_right)
 		//			.def_readonly("view",					&CRenderDevice::mView)
 		//			.def_readonly("projection",				&CRenderDevice::mProject)
 		//			.def_readonly("full_transform",			&CRenderDevice::mFullTransform)
-		.def_readonly("fov", &CRenderDevice::fFOV)
-		.def_readonly("aspect_ratio", &CRenderDevice::fASPECT)
+		.property("fov", &fov)
+		.property("aspect_ratio", &aspect_ratio)
 		.def("time_global", &time_global)
 		.def("time_continual", &time_continual)
 		.def("set_cam_attached_fov", &set_cam_attached_fov)

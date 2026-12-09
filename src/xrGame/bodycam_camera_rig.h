@@ -50,7 +50,7 @@ inline CameraModeSettings AdsCameraModeDefaults()
 // The gun-first follow's camera lag (BodycamReference::CameraMotionTuning).
 struct FollowLagSettings
 {
-	float lag_speed_min = 2.f;
+	float lag_speed_min = 4.f;
 	float lag_speed_max = 16.f;
 	float lag_response = 5.f;
 	float control_smoothing = 25.f;
@@ -166,8 +166,15 @@ public:
 	void Rebase(float yaw_delta, float pitch_delta);
 	const CameraComposition& Compose(const CameraRigSettings& settings, const CameraRigInput& input, const InputSignals& signals,
 		const SprintSway& sway, CameraRigHost& host);
-	// The head motion the HUD camera shares, from the current or the previous frame only.
+	// The head motion the HUD camera shares, from the current or the previous frame only: CEffectorBobbing asks
+	// inside CCameraManager::Update, before this frame's Compose.
 	bool HudShare(std::uint32_t frame, Fvector& offset, Fmatrix& roll) const;
+	// This frame's composed eye: world, its world position, and eye, its offset from hud_camera (the HUD camera
+	// before the footstep offset) built from small terms only, so it keeps full precision far from the origin.
+	// False when the rig did not compose this frame.
+	bool HudEye(std::uint32_t frame, const Fvector& hud_camera, Fvector& world, Fvector& eye) const;
+	// This frame's composed view. False when the rig did not compose this frame.
+	bool ComposedView(std::uint32_t frame, Fmatrix& view) const;
 	// The view after the regrip camera turns this frame's applied view about
 	// its position: the composed view as the camera manager applied it, or
 	// the native camera when the rig did not compose.
@@ -203,6 +210,9 @@ private:
 	Fvector m_footstep_offset = { 0.f, 0.f, 0.f };
 	Fmatrix m_head_roll = Fidentity;
 	std::uint32_t m_hud_share_frame = std::uint32_t(-1);
+	// The composed eye's terms: the effector camera and the look shift in world axes (HudEye).
+	Fvector m_eye_effector = { 0.f, 0.f, 0.f };
+	Fvector m_eye_shift = { 0.f, 0.f, 0.f };
 	CameraComposition m_composition;
 };
 } // namespace Bodycam

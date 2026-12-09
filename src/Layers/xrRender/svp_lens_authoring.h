@@ -9,7 +9,7 @@
 // change. A zero or invalid brightness means no 3DSS values were pushed.
 struct SvpLensAuthoring
 {
-	float hue_shift = 0.f;        // turns of the hue circle, in [-0.5, 0.5)
+	float hue_shift = 0.f; // turns of the hue circle, in [-0.5, 0.5)
 	float reflection_scale = 1.f; // multiplies the reflected energy
 };
 
@@ -28,8 +28,7 @@ inline SvpLensAuthoring svp_lens_authoring(float hue, float brightness)
 	SvpLensAuthoring result;
 	if (!std::isfinite(brightness) || brightness <= 0.f)
 		return result;
-	if (brightness >= SVP_3DSS_DEFAULT_BRIGHTNESS - snap
-		&& brightness <= SVP_3DSS_DEFAULT_BRIGHTNESS + SVP_3DSS_PACKED_CHARGE_BAND + snap)
+	if (brightness >= SVP_3DSS_DEFAULT_BRIGHTNESS - snap && brightness <= SVP_3DSS_DEFAULT_BRIGHTNESS + SVP_3DSS_PACKED_CHARGE_BAND + snap)
 		brightness = SVP_3DSS_DEFAULT_BRIGHTNESS;
 	const float scale = std::fmin(brightness / SVP_3DSS_DEFAULT_BRIGHTNESS, SVP_LENS_MAX_REFLECTION_SCALE);
 	if (std::fabs(scale - 1.f) > snap)

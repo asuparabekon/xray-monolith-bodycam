@@ -97,7 +97,8 @@ PackedPose PoseAssetBank::Evaluate(const std::vector<BlendMarkerSample>& samples
 	for (const auto& s : samples)
 	{
 		const auto& entry = entries_.at(s.sequenceIdentity);
-		const float time = std::max(0.f, std::min(s.time, float(entry.length))), weight = std::clamp(float(s.weight), 0.f, 1.f);
+		const float time = std::max(0.f, std::min(s.time, float(entry.length)));
+		const float weight = std::clamp(float(s.weight), 0.f, 1.f);
 		evaluated.push_back({ weight, PackPose(Sample(entry, time)) });
 	}
 	return BlendSpacePackedPose(evaluated);

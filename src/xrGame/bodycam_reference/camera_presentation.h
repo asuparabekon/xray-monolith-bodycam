@@ -4,7 +4,10 @@ namespace BodycamReference
 {
 struct CameraActorPosition
 {
-	double x = 0, z = 0, floorY = 0, floorClearance = 0;
+	double x = 0;
+	double z = 0;
+	double floorY = 0;
+	double floorClearance = 0;
 };
 Vector HeadSocketWorldPosition(const CameraActorPosition&, double actorYaw, const Vector& socketMetres);
 Quaternion WorldCameraQuaternion(const Rotation& parent, const Rotation& relative = {});

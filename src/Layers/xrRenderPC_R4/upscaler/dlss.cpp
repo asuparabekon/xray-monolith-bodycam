@@ -1,0 +1,154 @@
+// DLSS Super Resolution through NGX on D3D11.
+// Adapted from Dlss/DlssD3D11.* of github.com/smoke-0n-the-water/stalker-dlss-fg-bodycam-pip.
+// This software contains source code provided by NVIDIA Corporation.
+#include "stdafx.h"
+#include "dlss.h"
+#include "../../../3rd party/DLSS/include/nvsdk_ngx_helpers.h"
+
+#pragma comment(lib, "nvsdk_ngx_d.lib")
+
+namespace Upscaler
+{
+static NVSDK_NGX_PerfQuality_Value Quality(u32 mode)
+{
+	static const NVSDK_NGX_PerfQuality_Value values[] = { NVSDK_NGX_PerfQuality_Value_DLAA, NVSDK_NGX_PerfQuality_Value_MaxQuality,
+		NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf };
+	return values[mode - 1];
+}
+
+bool Dlss::Check(int result, const char* stage)
+{
+	if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Result(result)))
+		return true;
+	Msg("! [UPSCALER] %s failed: 0x%08x", stage, unsigned(result));
+	return false;
+}
+
+bool Dlss::Initialize(ID3D11Device* d3d_device, const wchar_t* cache_path)
+{
+	if (device == d3d_device)
+		return parameters != nullptr;
+	Shutdown();
+	ID3D11Device1* device1 = nullptr;
+	ID3D11DeviceContext* immediate = nullptr;
+	d3d_device->GetImmediateContext(&immediate);
+	bool d3d11_1 = SUCCEEDED(d3d_device->QueryInterface(IID_PPV_ARGS(&device1))) &&
+		SUCCEEDED(immediate->QueryInterface(IID_PPV_ARGS(&context)));
+	_RELEASE(immediate);
+	if (d3d11_1)
+	{
+		const D3D_FEATURE_LEVEL level = d3d_device->GetFeatureLevel();
+		d3d11_1 = SUCCEEDED(device1->CreateDeviceContextState(
+			0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), nullptr, &state));
+	}
+	_RELEASE(device1);
+	if (!d3d11_1)
+	{
+		Msg("! [UPSCALER] DLSS needs D3D11.1 context states");
+		Shutdown();
+		return false;
+	}
+	device = d3d_device;
+	if (!Check(NVSDK_NGX_D3D11_Init_with_ProjectID("cc1ed889-bb63-47db-9e7b-5829b8d32af0", NVSDK_NGX_ENGINE_TYPE_CUSTOM,
+			"xray-monolith", cache_path, device), "NGX initialization") ||
+		!Check(NVSDK_NGX_D3D11_GetCapabilityParameters(&parameters), "NGX capabilities"))
+	{
+		Shutdown();
+		return false;
+	}
+	int available = 0;
+	if (NVSDK_NGX_FAILED(parameters->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &available)) || !available)
+	{
+		Msg("! [UPSCALER] DLSS is not available on this GPU or driver");
+		Shutdown();
+		return false;
+	}
+	return true;
+}
+
+bool Dlss::OptimalSize(u32 mode, u32 width, u32 height, u32& out_width, u32& out_height)
+{
+	u32 max_width, max_height, min_width, min_height;
+	float sharpness;
+	return Check(NGX_DLSS_GET_OPTIMAL_SETTINGS(parameters, width, height, Quality(mode), &out_width,
+					 &out_height, &max_width, &max_height, &min_width, &min_height, &sharpness),
+			   "DLSS optimal settings") &&
+		out_width && out_height && out_width <= width && out_height <= height;
+}
+
+bool Dlss::Create(u32 mode, u32 in_width, u32 in_height, u32 width, u32 height)
+{
+	ReleaseFeature();
+	NVSDK_NGX_DLSS_Create_Params create = {};
+	create.Feature.InWidth = in_width;
+	create.Feature.InHeight = in_height;
+	create.Feature.InTargetWidth = width;
+	create.Feature.InTargetHeight = height;
+	create.Feature.InPerfQualityValue = Quality(mode);
+	// the scene projection is jittered, so motion vectors carry the difference of two jitters
+	create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_MVJittered;
+	if (RImplementation.o.dx11_hdr10)
+		create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+
+	ID3DDeviceContextState* previous = nullptr;
+	context->SwapDeviceContextState(state, &previous);
+	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &feature, parameters, &create);
+	context->ClearState();
+	context->SwapDeviceContextState(previous, nullptr);
+	_RELEASE(previous);
+	if (!Check(result, "DLSS feature creation"))
+	{
+		feature = nullptr;
+		return false;
+	}
+	render_width = in_width;
+	render_height = in_height;
+	return true;
+}
+
+bool Dlss::Evaluate(const Frame& frame)
+{
+	NVSDK_NGX_D3D11_DLSS_Eval_Params eval = {};
+	eval.Feature.pInColor = frame.color;
+	eval.Feature.pInOutput = frame.output;
+	eval.pInDepth = frame.depth;
+	eval.pInMotionVectors = frame.motion;
+	eval.InJitterOffsetX = frame.jitter_x;
+	eval.InJitterOffsetY = frame.jitter_y;
+	// SSS writes current minus previous UV; NGX wants current to previous in render pixels
+	eval.InMVScaleX = -float(render_width);
+	eval.InMVScaleY = -float(render_height);
+	eval.InRenderSubrectDimensions = { render_width, render_height };
+	eval.InReset = frame.reset;
+	eval.InFrameTimeDeltaInMsec = frame.delta_ms;
+	eval.InPreExposure = eval.InExposureScale = 1.f;
+
+	ID3DDeviceContextState* previous = nullptr;
+	context->SwapDeviceContextState(state, &previous);
+	const NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(context, feature, parameters, &eval);
+	context->ClearState();
+	context->SwapDeviceContextState(previous, nullptr);
+	_RELEASE(previous);
+	return Check(result, "DLSS evaluation");
+}
+
+void Dlss::ReleaseFeature()
+{
+	if (feature)
+		Check(NVSDK_NGX_D3D11_ReleaseFeature(feature), "DLSS feature release");
+	feature = nullptr;
+}
+
+void Dlss::Shutdown()
+{
+	ReleaseFeature();
+	if (parameters)
+		Check(NVSDK_NGX_D3D11_DestroyParameters(parameters), "NGX parameter release");
+	parameters = nullptr;
+	if (device)
+		Check(NVSDK_NGX_D3D11_Shutdown1(device), "NGX shutdown");
+	device = nullptr;
+	_RELEASE(state);
+	_RELEASE(context);
+}
+}

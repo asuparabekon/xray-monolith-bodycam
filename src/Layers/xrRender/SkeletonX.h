@@ -15,13 +15,26 @@ class CKinematics;
 class Fvisual;
 
 void svp_hud_bone_snapshot_begin();
-extern bool g_svp_hud_frozen_pass;
-extern bool g_svp_hud_history_write;
+// pip HUD skinning while the weapon draws: live bones, or this frame's latched bones that do or do not
+// write motion history
+enum class ESvpHudPose : u8
+{
+	live,
+	frozen_history,
+	frozen
+};
+extern ESvpHudPose g_svp_hud_pose;
+// sets the HUD pose for one scope and restores the previous one
+struct SvpHudPoseScope
+{
+	ESvpHudPose saved;
+	explicit SvpHudPoseScope(ESvpHudPose pose) : saved(g_svp_hud_pose) { g_svp_hud_pose = pose; }
+	~SvpHudPoseScope() { g_svp_hud_pose = saved; }
+};
 
 //.#pragma pack(push,4)
 
 struct SEnumVerticesCallback;
-
 class CSkeletonX
 {
 protected:
@@ -109,19 +122,22 @@ public:
 	BOOL has_visible_bones();
 	u64 ScopeGlassBoneMask();
 	bool IsPhysicalScopeGlass();
+	// The mesh's bind-pose vertices and triangles for the lens surface fit (scope_glass_surface_frames.h); false for
+	// three- and four-bone vertices across bones, which the fit does not follow.
+	bool ScopeSurfaceGeometry(std::vector<scope_surface_vertex>& vertices, std::vector<unsigned>& indices);
 	bool SVP_LensBoneXform(Fmatrix& out); // pip lens bone object-space skinning matrix for the SVP eyepiece
 	bool SVP_LensBoneVisible(); // pip lens bone visibility for the eyepiece pick
 	bool SVP_GetLensDetection(SLensDetection& out); // pip forward the owning kinematics measured lens fit for the render-side diag
 	bool SVP_CaptureBoneSnapshot();
 	bool SVP_BoneSnapshotReady() const; // pip exact main hud bone palette shared by both viewports
-	bool SVP_RigidBoneSnapshotXform(Fmatrix& out);
 	bool SVP_BoneSnapshotXform(Fmatrix& out);
 	bool SVP_BoneSnapshotXform(u16 bone, Fmatrix& out);
 	bool SVP_BoneSnapshotXform(const IKinematics* owner, u16 bone, Fmatrix& out);
 	bool SVP_BoneSnapshotVisible(BOOL& visible);
 	u16 SVP_MeasureBoneCount() const; // pip bone count for the near-plane derive, 0 when unparented
 	bool SVP_BoneCornersWorld(u16 bone, const Fmatrix& pose, Fvector* corners8); // pip posed bone obb
-	u32 SVP_MeshVertsWorld(const Fmatrix& pose, const xr_vector<u8>& through, xr_vector<Fvector>& out); // pip posed verts of the flagged bones
+	u32 SVP_MeshVertsWorld(
+		const Fmatrix& pose, const xr_vector<u8>& through, xr_vector<Fvector>& out); // pip posed verts of the flagged bones
 	const void* SVP_SkeletonOwner() const { return Parent; }
 	// pip append each dedup bind-pose vertex, model space, with its global dominant bone id
 	void SVP_GatherVerts(xr_vector<Fvector>& positions, xr_vector<u16>& bones);

@@ -6,9 +6,15 @@ namespace BodycamReference
 {
 struct CameraIntensityInput
 {
-	bool blockingHit = false, scopeActive = false;
-	double distanceCm = 0, actionWeight = 0, followRotation = 0, aimpointSource = 0;
-	double baseRegrip = 1, minShake = .5, minMagnifiedShake = 2;
+	bool blockingHit = false;
+	bool scopeActive = false;
+	double distanceCm = 0;
+	double actionWeight = 0;
+	double followRotation = 0;
+	double aimpointSource = 0;
+	double baseRegrip = 1;
+	double minShake = .5;
+	double minMagnifiedShake = 2;
 };
 struct CameraIntensityTargets
 {

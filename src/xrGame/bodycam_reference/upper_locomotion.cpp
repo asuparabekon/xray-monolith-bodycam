@@ -23,11 +23,17 @@ std::optional<CachedLocomotionContext> WinningLocomotionContext(const std::vecto
 }
 UpperLocomotionGraph::UpperLocomotionGraph(NormalMachineDefinition normal, ChildMachineDefinition stop, ChildMachineDefinition detail,
 	UpperGraphHooks hooks, std::vector<LocomotionMachine*> extra)
-	: hooks_(std::move(hooks)), normal_(std::move(normal), [this](const auto& change) { OnNormalStateChange(change); }),
-	  stop_(std::move(stop)), detail_(std::move(detail)), owners_{ &normal_, &stop_, &detail_ }
+	: hooks_(std::move(hooks)),
+	  normal_(std::move(normal), [this](const auto& change) { OnNormalStateChange(change); }),
+	  stop_(std::move(stop)),
+	  detail_(std::move(detail)),
+	  owners_{ &normal_, &stop_, &detail_ }
 {
 	if (!hooks_.initializeStopState)
-		hooks_.initializeStopState = [](unsigned, const auto& initialize) { initialize(); };
+		hooks_.initializeStopState = [](unsigned, const auto& initialize)
+		{
+			initialize();
+		};
 	owners_.insert(owners_.end(), extra.begin(), extra.end());
 }
 void UpperLocomotionGraph::OnNormalStateChange(const NormalStateChange& change)
@@ -51,7 +57,10 @@ UpperGraphTrace UpperLocomotionGraph::Update(const UpperGraphInput& in)
 		if (hooks_.onEvent)
 			hooks_.onEvent(event);
 	};
-	const auto curve = [&](const char* name) { return CurveValue(*in.priorCurves, name); };
+	const auto curve = [&](const char* name)
+	{
+		return CurveValue(*in.priorCurves, name);
+	};
 	for (auto* owner : owners_)
 	{
 		owner->RecordDiagnostics(in.recordEvents);
@@ -97,7 +106,9 @@ UpperGraphTrace UpperLocomotionGraph::Update(const UpperGraphInput& in)
 			initializeMachine(id == kDetailCacheNode ? 2 : 3, reason);
 	};
 	initializeStopRoot = [&](unsigned state, const std::string& reason)
-	{ hooks_.initializeStopState(state, [&] { cacheInitialize(kDetailCacheNode, reason); }); };
+	{
+		hooks_.initializeStopState(state, [&] { cacheInitialize(kDetailCacheNode, reason); });
+	};
 	const auto machineUpdate = [&](unsigned machine)
 	{
 		if (!first_[machine] && last_[machine] && !CurrentOrPreviousGraphCounter(*last_[machine], in.epoch, in.globalFrameMarker) &&

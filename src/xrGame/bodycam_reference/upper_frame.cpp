@@ -18,6 +18,10 @@ unsigned RotateNode(unsigned state)
 }
 // Slots of the machine weight publication.
 constexpr unsigned kDetailWeightSlot = 5, kGroundedWeightSlot = 7;
+// ik_foot_root in the 89-bone skeleton.
+constexpr unsigned kFootRootBone = 61;
+const std::set<std::string> kDetailCurves{ "Mask_Lean" };
+const std::set<std::string> kRotateCurves{ "RotationAmount", "FootLock_L", "FootLock_R", "Enable_Transition" };
 LeanPlayerState InitialLean()
 {
 	LeanPlayerState s;
@@ -26,8 +30,12 @@ LeanPlayerState InitialLean()
 }
 }
 LocomotionUpperFrame::LocomotionUpperFrame(const CyclePoseAssets& cycle, const UpperFrameAssets& assets, const PoseAssetBank& poses)
-	: cycleAssets_(cycle), assets_(assets), poses_(poses), cycle_(cycle, poses), lean_(assets.leanGrid, InitialLean()),
-	  footPose_(assets.parents, 61, true)
+	: cycleAssets_(cycle),
+	  assets_(assets),
+	  poses_(poses),
+	  cycle_(cycle, poses),
+	  lean_(assets.leanGrid, InitialLean()),
+	  footPose_(assets.parents, kFootRootBone, true)
 {
 	for (unsigned state : { 3, 4 })
 	{
@@ -40,7 +48,10 @@ LocomotionUpperFrame::LocomotionUpperFrame(const CyclePoseAssets& cycle, const U
 		cacheUpdate_[id] = {};
 	}
 	UpperGraphHooks hooks;
-	hooks.resolveCacheInitialize = [this](int id, const std::string&, GraphEpoch epoch) { return InitializeCache(id, epoch); };
+	hooks.resolveCacheInitialize = [this](int id, const std::string&, GraphEpoch epoch)
+	{
+		return InitializeCache(id, epoch);
+	};
 	hooks.initializeStopState = [this](unsigned state, const auto& base)
 	{
 		plants_.InitializeState(state,
@@ -50,7 +61,10 @@ LocomotionUpperFrame::LocomotionUpperFrame(const CyclePoseAssets& cycle, const U
 					base();
 			});
 	};
-	hooks.onEvent = [this](const auto& e) { Event(e); };
+	hooks.onEvent = [this](const auto& e)
+	{
+		Event(e);
+	};
 	graph_ = std::make_unique<UpperLocomotionGraph>(
 		assets.normal, assets.stop, assets.detail, std::move(hooks), std::vector<LocomotionMachine*>{ &cycle_.Directional() });
 }
@@ -88,8 +102,6 @@ void LocomotionUpperFrame::Event(const UpperGraphEvent& e)
 	if (e.type == UpperGraphEventKind::NormalStateUpdate)
 	{
 		const auto& c = *e.context;
-		if (c.state == 0)
-			idle_.Update([] {}, [] { return 0; });
 		if (rotatePlayers_.count(c.state))
 		{
 			const auto inputs = rotate_.NodeInputs(c.state == 3);
@@ -150,7 +162,7 @@ PoseCurveBundle LocomotionUpperFrame::EvaluateDetailPlayer(unsigned id) const
 	const float time = std::clamp(detail_.Players().at(id).sequence.accumulator, 0.f, 1.f);
 	const std::array<const char*, 4> directions = { "F", "B", "L", "R" };
 	return { PackPose(poses_.Sample(std::string("detail:") + directions[direction], time)),
-		assets_.detailCurves.at(direction).Sample(time, { "Mask_Lean" }) };
+		assets_.detailCurves.at(direction).Sample(time, kDetailCurves) };
 }
 UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 {
@@ -167,9 +179,7 @@ UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 		rotate_.ClearFlags();
 	else
 		rotate_.UpdateStationary(1, unsigned(in.essential.rotationMode), false, angle, in.aimYawRate.value_or(0));
-	prior_.clear();
-	for (const auto& e : published_)
-		prior_[e.name] = e.value;
+	PriorCurves();
 	cycle_.BeginUpdate();
 	UpperGraphInput input;
 	input.recordEvents = false;
@@ -200,6 +210,11 @@ UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 	};
 	UpperFrameResult result;
 	result.graph = graph_->Update(input);
+	// AnimNotify_Pivot runs on notify dispatch after the graph update, so Detail reads it next frame:
+	// Pivot = Speed < TriggerPivotSpeedLimit, then a 0.1 s Delay clears it (PivotNotifyState).
+	for (const auto& notify : cycle_.Directional().TakeQueuedNotifies())
+		if (notify.notifyIndex == kPivotNotify)
+			pivot_.Notify(in.essential.speed);
 	std::vector<LocomotionStateUpdate> stopContexts;
 	for (const auto& stop : result.graph.stop)
 		stopContexts.insert(stopContexts.end(), stop.machine.contextUpdates.begin(), stop.machine.contextUpdates.end());
@@ -229,18 +244,21 @@ UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 	for (const auto& record : rotateRecords_)
 		rotatePlayers_.at(record.nodeId == kRotateLeftNode ? 3 : 4).Tick(record, in.dt);
 	std::map<unsigned, PoseCurveBundle> cache;
-	const auto read = [&](unsigned id, const std::function<PoseCurveBundle()>& evaluate)
+	const auto read = [&](unsigned id, const std::function<PoseCurveBundle()>& evaluate) -> const PoseCurveBundle&
 	{
 		auto it = cache.find(id);
 		if (it == cache.end())
 			it = cache.emplace(id, evaluate()).first;
 		return it->second;
 	};
-	const auto reference = [&] { return PoseCurveBundle{ PackPose(poses_.InitialPose()), {} }; };
+	const auto reference = [&]
+	{
+		return PoseCurveBundle{ PackPose(poses_.InitialPose()), {} };
+	};
 	const auto detail = [&]
 	{
 		return EvaluateStatePoseStack(
-			7, graph_->Detail().CurrentState(), graph_->Detail().Records(),
+			graph_->Detail().CurrentState(), graph_->Detail().Records(),
 			[&](unsigned state)
 			{
 				const auto weights = state == 0 || state == 2 ? std::array<float, 4>{} : detail_.Weights(state);
@@ -252,18 +270,12 @@ UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 	};
 	result.pose = EvaluateNormalPose(
 		graph_->Normal(), graph_->Stop(), plants_, read,
-		[&]
-		{
-			return idle_.Evaluate([](const auto& source) { return source(); },
-				[&] { return PoseCurveBundle{ PackPose(poses_.Sample("idle:base", 0)), {} }; });
-		},
+		[&] { return EvaluateNormalIdle({ PackPose(poses_.Sample("idle:base", 0)), {} }); },
 		[&](unsigned state)
 		{
 			const float time = rotatePlayers_.at(state).State().accumulator;
 			return PoseCurveBundle{ PackPose(poses_.Sample("rotate:" + std::to_string(state), time)),
-				ScaleNamedCurve(
-					assets_.rotateCurves.at(state).Sample(time, { "RotationAmount", "FootLock_L", "FootLock_R", "Enable_Transition" }),
-					"RotationAmount", rotateScales_.at(state)) };
+				ScaleNamedCurve(assets_.rotateCurves.at(state).Sample(time, kRotateCurves), "RotationAmount", rotateScales_.at(state)) };
 		},
 		detail,
 		[&](StopAsset asset, float time, unsigned)
@@ -287,6 +299,7 @@ UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 	result.pose = inertial_.Evaluate(result.pose, component, in.recordDiagnostics);
 	result.inertial = inertial_.Diagnostic();
 	published_ = result.pose.curves;
+	priorStale_ = true;
 	result.amount = graph_->Normal().InternalWeight(1) + graph_->Normal().InternalWeight(2);
 	result.direction = cycle_.Directional().CurrentState();
 	graph_->Publish();
@@ -296,5 +309,17 @@ UpperFrameResult LocomotionUpperFrame::Update(const UpperFrameInput& in)
 void LocomotionUpperFrame::PublishPrimaryCurves(NamedCurves curves)
 {
 	published_ = std::move(curves);
+	priorStale_ = true;
+}
+const AnimationCurves& LocomotionUpperFrame::PriorCurves()
+{
+	if (priorStale_)
+	{
+		prior_.clear();
+		for (const auto& e : published_)
+			prior_[e.name] = e.value;
+		priorStale_ = false;
+	}
+	return prior_;
 }
 }

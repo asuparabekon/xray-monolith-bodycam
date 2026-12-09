@@ -61,12 +61,16 @@ class ECORE_API R_bus_object
 	ShaderBus::lane* lanes[ShaderBus::max_object_lanes];
 	u32 count;
 	bool object_applied;
+	IRenderable* drawn;
 
 	void write_object(IRenderable* O);
 	void write_defaults();
 
 public:
-	R_bus_object() { unmap(); }
+	// true while a mask target is bound, so a particle drawn into it keeps its smoothing as the colour draw left it
+	bool redraw;
+
+	R_bus_object() : drawn(nullptr), redraw(false) { unmap(); }
 	void unmap()
 	{
 		count = 0;
@@ -74,7 +78,9 @@ public:
 	}
 	// writes the lane's value and keeps the constant for the draws of this table
 	void map(R_constant* C, ShaderBus::lane* l);
-	ICF void apply(IRenderable* O) { if (count) write_object(O); }
+	ICF void apply(IRenderable* O) { drawn = O; if (count) write_object(O); }
+	// the object of the draw in flight, for draws that read its values themselves
+	IRenderable* object() const { return drawn; }
 	ICF void apply_static() { if (count) write_defaults(); }
 };
 
@@ -317,9 +323,18 @@ public:
 
 	IC void set_Constants(R_constant_table* C);
 	IC void set_Constants(ref_ctable& C) { set_Constants(&*C); }
+	IC void reload_Constants();
 
 	void set_Textures(STextureList* T);
 	IC void set_Textures(ref_texture_list& T) { set_Textures(&*T); }
+#if defined(USE_DX10) || defined(USE_DX11)
+	// drops a texture from every stage it is bound to before a copy writes it
+	void unbind_texture(CTexture* t);
+#endif
+#ifdef USE_DX11
+	// unbinds every compute shader view through the cache
+	void clear_cs_resources();
+#endif
 
 #ifdef _EDITOR
 	IC	void						set_Matrices		(SMatrixList* M);
@@ -478,8 +493,10 @@ public:
 #ifdef USE_DX11
 	ICF void RenderInstanced(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances);
 	ICF void RenderInstancedIndirect(D3DPRIMITIVETYPE T, ID3D11Buffer* args, u32 offset);
-	ICF void RenderInstancedUAV(D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances, u32 slot, ID3D11UnorderedAccessView* uav);
+	ICF void RenderInstancedUAV(
+		D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances, u32 slot, ID3D11UnorderedAccessView* uav);
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
+	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif
 
 	// Device create / destroy / frame signaling
@@ -605,7 +622,9 @@ private:
 };
 #pragma warning(pop)
 
-extern ECORE_API CBackend RCache;
+extern ECORE_API CBackend RCacheImm;
+#include "render_context.h"
+#define RCache (*g_render_ctx->backend)
 
 #ifndef _EDITOR
 #	include "D3DUtils.h"

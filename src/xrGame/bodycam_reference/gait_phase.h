@@ -1,6 +1,8 @@
 #pragma once
+#include "footstep_camera_data.h"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 namespace BodycamReference
 {
 inline float WrapFootPhase(float p)
@@ -31,8 +33,24 @@ inline float FootPhase(float leg, float left, float right)
 }
 inline bool FootContactCrossed(float previous, float current, float contact)
 {
-	const float delta = WrapFootPhase(current - previous), distance = WrapFootPhase(contact - previous);
+	const float delta = WrapFootPhase(current - previous);
+	const float distance = WrapFootPhase(contact - previous);
 	// No catch-up bursts on discontinuous reseeks or very long stalls.
 	return delta > 0 && delta <= .5f && distance > 0 && distance <= delta;
+}
+// A footstep camera cycle at a phase, linear between bins and wrapping from the last bin to the first.
+template <class Curve>
+double SampleFootstepCycle(const Curve& curve, double phase)
+{
+	const double x = (phase - std::floor(phase)) * kFootstepCameraBins;
+	const unsigned i = unsigned(x) % kFootstepCameraBins;
+	const double t = x - std::floor(x);
+	return curve[i] * (1 - t) + curve[(i + 1) % kFootstepCameraBins] * t;
+}
+// Walk and sprint cycle weights at a planar speed in metres/second.
+inline std::pair<double, double> FootstepGaitWeights(double speed)
+{
+	return { std::min(speed / kFootstepWalkSpeed, 1.),
+		std::clamp((speed - kFootstepWalkSpeed) / (kFootstepSprintSpeed - kFootstepWalkSpeed), 0., 1.) };
 }
 }

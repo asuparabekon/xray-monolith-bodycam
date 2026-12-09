@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "../xrCore/perf_slow_event.h"
 #include "script_game_object.h"
 #include "script_game_object_impl.h"
 #include "script_entity_action.h"
@@ -49,8 +50,20 @@
 #include "player_hud.h"
 #include "script_attachment_manager.h"
 #include "CustomDevice.h"
+#include "CharacterPhysicsSupport.h"
+#include "ph_shell_interface.h"
+#include "alife_simulator.h"
+#include "alife_object_registry.h"
+#include "xrServer_Objects_ALife_Items.h"
 
 class CScriptBinderObject;
+
+// HUD model of a HUD item; nullptr if it isn't loaded and the actor doesn't hold the item
+static IKinematics* script_hud_item_model(CHudItem* itm)
+{
+	attachable_hud_item* hud_item = itm->HudItemDataIfActor();
+	return hud_item ? hud_item->m_model : nullptr;
+}
 
 //////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////
@@ -60,8 +73,11 @@ Fvector CScriptGameObject::Center(bool bHud)
 	if (bHud)
 	{
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			return itm->HudItemData()->m_model->dcast_RenderVisual()->getVisData().sphere.P;
+		if (itm)
+		{
+			attachable_hud_item* hud_item = itm->HudItemDataIfActor();
+			return hud_item ? hud_item->m_model->dcast_RenderVisual()->getVisData().sphere.P : Fvector().set(0.f, 0.f, 0.f);
+		}
 	}
 
 	Fvector c;
@@ -78,7 +94,10 @@ Fmatrix CScriptGameObject::Xform(bool bHud)
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
 		if (itm && itm->HudItemData())
 		{
-			xform = &itm->HudItemData()->m_item_transform;
+			attachable_hud_item* hud_item = itm->HudItemDataIfActor();
+			if (!hud_item)
+				return Fmatrix().identity();
+			xform = &hud_item->m_item_transform;
 		}
 	} else {
 		xform = &object().XFORM();
@@ -89,7 +108,7 @@ Fmatrix CScriptGameObject::Xform(bool bHud)
 		return Fmatrix().identity();
 	}
 
-	return *xform;
+	return bHud ? Device.hud_frame_to_world(*xform) : *xform;
 }
 
 Fbox CScriptGameObject::bounding_box(bool bHud)
@@ -97,8 +116,11 @@ Fbox CScriptGameObject::bounding_box(bool bHud)
 	if (bHud)
 	{
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			return itm->HudItemData()->m_model->dcast_RenderVisual()->getVisData().box;
+		if (itm)
+		{
+			attachable_hud_item* hud_item = itm->HudItemDataIfActor();
+			return hud_item ? hud_item->m_model->dcast_RenderVisual()->getVisData().box : Fbox().set(0.f, 0.f, 0.f, 0.f, 0.f, 0.f);
+		}
 	}
 
 	return object().BoundingBox();
@@ -158,7 +180,7 @@ BIND_FUNCTION10(&object(), CScriptGameObject::GetEnemyStrength, CScriptEntity, g
 BIND_FUNCTION10(&object(), CScriptGameObject::GetActionCount, CScriptEntity, GetActionCount, u32, 0);
 BIND_FUNCTION10(&object(), CScriptGameObject::can_script_capture, CScriptEntity, can_script_capture, bool, 0);
 
-BOOL print_bone_warnings = TRUE;
+BOOL print_bone_warnings = FALSE;
 
 u32 CScriptGameObject::level_vertex_id() const
 {
@@ -258,7 +280,7 @@ CHangingLamp* CScriptGameObject::get_hanging_lamp()
 	CHangingLamp* lamp = smart_cast<CHangingLamp*>(&object());
 	if (!lamp)
 	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CGameObject : it is not a lamp!");
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "get_hanging_lamp: CGameObject : it is not a lamp!");
 		NODEFAULT;
 	}
 	return lamp;
@@ -269,7 +291,7 @@ CHolderCustom* CScriptGameObject::get_custom_holder()
 	CHolderCustom* holder = smart_cast<CHolderCustom*>(&object());
 	if (!holder)
 	{
-		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CGameObject : it is not a holder!");
+		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "get_custom_holder: CGameObject : it is not a holder!");
 	}
 	return holder;
 }
@@ -303,7 +325,7 @@ LPCSTR CScriptGameObject::WhoHitSectionName()
 	else
 	{
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                make_string("CScriptGameObject [%s]: cannot access class member  WhoHitName()", object().cNameSect().c_str()).c_str());
+		                                make_string("CScriptGameObject [%s]: cannot access class member  WhoHitSectionName()", object().cNameSect().c_str()).c_str());
 		return NULL;
 	}
 }
@@ -314,7 +336,7 @@ bool CScriptGameObject::CheckObjectVisibility(const CScriptGameObject* tpLuaGame
 	if (entity_alive && !entity_alive->g_Alive())
 	{
 		ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
-		                                "CScriptGameObject : cannot check visibility of dead object!");
+		                                "CheckObjectVisibility: CScriptGameObject : cannot check visibility of dead object!");
 		return (false);
 	}
 
@@ -388,8 +410,9 @@ u32 CScriptGameObject::get_current_patrol_point_index()
 static attachable_hud_item* get_script_hud_item(CScriptGameObject* object, LPCSTR member)
 {
     CHudItem* item = smart_cast<CHudItem*>(&object->object());
-    attachable_hud_item* hud_item = item ? item->HudItemData() : nullptr;
-    if (!hud_item)
+    attachable_hud_item* hud_item = item ? item->HudItemDataIfActor() : nullptr;
+    // Items the actor doesn't hold have no HUD model yet: not an error
+    if (!hud_item && (!item || item->ParentIsActor()))
     {
         ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError,
             "CGameObject : cannot access class member %s!", member);
@@ -562,8 +585,8 @@ u16 CScriptGameObject::bone_id(LPCSTR bone_name, bool bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+			k = script_hud_item_model(itm);
 		else if (act && g_player_hud)
 			k = g_player_hud->m_model->dcast_PKinematics();
 	} else {
@@ -579,12 +602,12 @@ u16 CScriptGameObject::bone_id(LPCSTR bone_name, bool bHud)
 	return bone_id;
 }
 
-Fmatrix CScriptGameObject::bone_transform(u16 bone_id, bool bHud)
+Fmatrix CScriptGameObject::bone_transform(u16 bone_id, bool bHud, bool bPrev)
 {
 	//if (bone_id == BI_NONE) return Fvector().set(0, 0, 0);
 
 	IKinematics* k = nullptr;
-	Fmatrix* xform = nullptr;
+	const Fmatrix* xform = nullptr;
 
 	if (bHud)
 	{
@@ -592,15 +615,20 @@ Fmatrix CScriptGameObject::bone_transform(u16 bone_id, bool bHud)
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
 		if (itm && itm->HudItemData())
 		{
-			k = itm->HudItemData()->m_model;
-			xform = &itm->HudItemData()->m_item_transform;
+			attachable_hud_item* hud_item = itm->HudItemDataIfActor();
+			if (hud_item)
+			{
+				k = hud_item->m_model;
+				xform = bPrev ? &hud_item->m_item_transform_prev : &hud_item->m_item_transform;
+			}
 		} else if (act && g_player_hud)
 		{
 			k = (bone_id > 20) ? g_player_hud->m_model->dcast_PKinematics() : g_player_hud->m_model_2->dcast_PKinematics();
-			xform = (bone_id > 20) ? &g_player_hud->m_transform : &g_player_hud->m_transform_2;
+			xform = (bone_id > 20) ? (bPrev ? &g_player_hud->m_transform_prev : &g_player_hud->m_transform) : (bPrev ? &g_player_hud->m_transform_2_prev : &g_player_hud->m_transform_2);
 		}
 	} else {
 		k = object().Visual()->dcast_PKinematics();
+		// Previous transforms are available for HUD models only.
 		xform = &object().XFORM();
 	}
 
@@ -616,8 +644,8 @@ Fmatrix CScriptGameObject::bone_transform(u16 bone_id, bool bHud)
 	}
 
 	Fmatrix matrix;
-	matrix.mul_43(*xform, k->LL_GetTransform(bone_id));
-	return matrix;
+	matrix.mul_43(*xform, k->LL_GetTransform_safed(bone_id));
+	return bHud ? Device.hud_frame_to_world(matrix) : matrix;
 }
 
 Fvector CScriptGameObject::bone_position(u16 bone_id, bool bHud)
@@ -641,8 +669,8 @@ u16 CScriptGameObject::bone_parent(u16 bone_id, bool bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+			k = script_hud_item_model(itm);
 		else if (act && g_player_hud)
 			k = g_player_hud->m_model->dcast_PKinematics();
 	} else {
@@ -666,8 +694,8 @@ LPCSTR CScriptGameObject::bone_name(u16 bone_id, bool bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+			k = script_hud_item_model(itm);
 		else if (act && g_player_hud)
 			k = g_player_hud->m_model->dcast_PKinematics();
 	} else {
@@ -705,8 +733,8 @@ void CScriptGameObject::set_bone_visible(u16 bone_id, bool bVisibility, bool bRe
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+			k = script_hud_item_model(itm);
 		else if (act && g_player_hud)
 			k = (bone_id > 20) ? g_player_hud->m_model->dcast_PKinematics() : g_player_hud->m_model_2->dcast_PKinematics();
 	} else {
@@ -717,7 +745,26 @@ void CScriptGameObject::set_bone_visible(u16 bone_id, bool bVisibility, bool bRe
 		return;
 
 	if (bVisibility != !!k->LL_GetBoneVisible(bone_id))
+	{
 		k->LL_SetBoneVisible(bone_id, bVisibility, bRecursive);
+
+		CPhysicsShellHolder* holder = object().cast_physics_shell_holder();
+		if (!holder) return;
+
+		CCharacterPhysicsSupport* phys = holder->character_physics_support();
+
+		if (phys)
+			phys->RecreateSkeleton();
+		else if (holder->m_pPhysicsShell && holder->m_pPhysicsShell->isActive())
+		{
+			// CPhysicObject needs spawn data to recreate its shell; preserve it here.
+			if (!smart_cast<IPhysicShellCreator*>(holder))
+				return;
+
+			holder->deactivate_physics_shell();
+			holder->activate_physic_shell();
+		}
+	}
 }
 
 bool CScriptGameObject::is_bone_visible(u16 bone_id, bool bHud)
@@ -730,8 +777,8 @@ bool CScriptGameObject::is_bone_visible(u16 bone_id, bool bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+			k = script_hud_item_model(itm);
 		else if (act && g_player_hud)
 			k = (bone_id > 20) ? g_player_hud->m_model->dcast_PKinematics() : g_player_hud->m_model_2->dcast_PKinematics();
 	} else {
@@ -753,8 +800,8 @@ bool CScriptGameObject::is_bone_visible(u16 bone_id, bool bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+			k = script_hud_item_model(itm);
 		else if (act && g_player_hud)
 			k = g_player_hud->m_model->dcast_PKinematics();
 	} else {
@@ -1020,6 +1067,14 @@ void CScriptGameObject::SetCondition(float val)
 	}
 	val -= inventory_item->GetCondition();
 	inventory_item->ChangeCondition(val);
+
+	// Mirror it on the server entity so saves and offline switches keep it
+	if (ai().get_alife())
+	{
+		CSE_ALifeInventoryItem* server_item = smart_cast<CSE_ALifeInventoryItem*>(ai().alife().objects().object(object().ID(), true));
+		if (server_item)
+			server_item->m_fCondition = inventory_item->GetCondition();
+	}
 }
 
 float CScriptGameObject::GetPowerCritical() const
@@ -1056,6 +1111,36 @@ void CScriptGameObject::SetPsyFactor(float val)
 		return;
 	}
 	pda->m_psy_factor = val;
+}
+
+// Added by Ncenka - allow to change PDA brightness
+void CScriptGameObject::SetPdaBrightness(float value)
+{
+    CPda* pda = smart_cast<CPda*>(&object());
+    if (!pda)
+        return;
+
+    pda->SetPdaBrightness(value);
+}
+
+// Added by Ncenka - allow to change PDA brightness
+float CScriptGameObject::GetPdaBrightness() const
+{
+    CPda* pda = smart_cast<CPda*>(&object());
+    if (!pda)
+        return 1.f;
+
+    return pda->GetPdaBrightness();
+}
+
+// Added by Ncenka - allow to change PDA brightness
+void CScriptGameObject::ResetPdaBrightness()
+{
+    CPda* pda = smart_cast<CPda*>(&object());
+    if (!pda)
+        return;
+
+    pda->ResetPdaBrightness();
 }
 
 // Added by Ncenka - allow turn on/off devices
@@ -1421,6 +1506,7 @@ CGameObject& CScriptGameObject::object() const
 // Shader / Textures Magic
 ::luabind::object get_shaders(IRenderVisual* vis)
 {
+	PERF_SCOPE("shader_enumeration", "table construction", Device.dwFrame);
 	::luabind::object table = ::luabind::newtable(ai().script_engine().lua());
 
 	xr_vector<IRenderVisual*>* children = vis->get_children();
@@ -1435,6 +1521,8 @@ CGameObject& CScriptGameObject::object() const
 		return table;
 	}
 
+    if (children)
+    {
 	for (auto* child : *children)
 	{
 		::luabind::object subtable = ::luabind::newtable(ai().script_engine().lua());
@@ -1442,13 +1530,17 @@ CGameObject& CScriptGameObject::object() const
 		subtable["texture"] = child->getDebugTexture();
 		table[child->getID()] = subtable;
 	}
+    }
 
+    if (children_invisible)
+    {
 	for (auto* child : *children_invisible)
 	{
 		::luabind::object subtable = ::luabind::newtable(ai().script_engine().lua());
 		subtable["shader"] = child->getDebugShader();
 		subtable["texture"] = child->getDebugTexture();
 		table[child->getID()] = subtable;
+        }
 	}
 
 	return table;
@@ -1456,14 +1548,19 @@ CGameObject& CScriptGameObject::object() const
 
 ::luabind::object CScriptGameObject::GetShaders(bool bHud)
 {
+	PERF_SCOPE("shader_enumeration", "GetShaders", Device.dwFrame);
 	IKinematics* k = nullptr;
 
 	if (bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+		{
+			k = script_hud_item_model(itm);
+			if (!k)
+				return ::luabind::newtable(ai().script_engine().lua());
+		}
 		else if (act && g_player_hud)
 			k = g_player_hud->m_model->dcast_PKinematics();
 	}
@@ -1483,14 +1580,19 @@ CGameObject& CScriptGameObject::object() const
 
 ::luabind::object CScriptGameObject::GetDefaultShaders(bool bHud)
 {
+	PERF_SCOPE("shader_enumeration", "GetDefaultShaders", Device.dwFrame);
 	IKinematics* k = nullptr;
 
 	if (bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+		{
+			k = script_hud_item_model(itm);
+			if (!k)
+				return ::luabind::newtable(ai().script_engine().lua());
+		}
 		else if (act && g_player_hud)
 			k = g_player_hud->m_model->dcast_PKinematics();
 	}
@@ -1519,6 +1621,8 @@ CGameObject& CScriptGameObject::object() const
 		return table;
 	}
 
+    if (children)
+    {
 	for (auto* child : *children)
 	{
 		::luabind::object subtable = ::luabind::newtable(ai().script_engine().lua());
@@ -1526,13 +1630,17 @@ CGameObject& CScriptGameObject::object() const
 		subtable["texture"] = child->getDebugTextureDef();
 		table[child->getID()] = subtable;
 	}
+    }
 
+    if (children_invisible)
+    {
 	for (auto* child : *children_invisible)
 	{
 		::luabind::object subtable = ::luabind::newtable(ai().script_engine().lua());
 		subtable["shader"] = child->getDebugShaderDef();
 		subtable["texture"] = child->getDebugTextureDef();
 		table[child->getID()] = subtable;
+        }
 	}
 
 	return table;
@@ -1551,28 +1659,42 @@ void set_shader_tex(IRenderVisual* vis, int id, LPCSTR shader, LPCSTR texture)
 
 	if (id < 1)
 	{
+        if (children)
+        {
 		for (auto* child : *children)
 		{
 			child->SetShaderTexture(shader, texture);
 		}
+        }
+
+        if (children_invisible)
+        {
 		for (auto* child : *children_invisible)
 		{
 			child->SetShaderTexture(shader, texture);
 		}
+        }
 		return;
 	}
 
+    if (children)
+    {
 	for (auto* child : *children)
 	{
 		if (child->getID() != id) continue;
 		child->SetShaderTexture(shader, texture);
 		return;
 	}
+    }
+
+    if (children_invisible)
+    {
 	for (auto* child : *children_invisible)
 	{
 		if (child->getID() != id) continue;
 		child->SetShaderTexture(shader, texture);
 		return;
+        }
 	}
 }
 
@@ -1589,28 +1711,42 @@ void reset_shader_tex(IRenderVisual* vis, int id)
 
 	if (id < 1)
 	{
+        if (children)
+        {
 		for (auto* child : *children)
 		{
 			child->ResetShaderTexture();
 		}
+        }
+
+        if (children_invisible)
+        {
 		for (auto* child : *children_invisible)
 		{
 			child->ResetShaderTexture();
 		}
+        }
 		return;
 	}
 
+    if (children)
+    {
 	for (auto* child : *children)
 	{
 		if (child->getID() != id) continue;
 		child->ResetShaderTexture();
 		return;
 	}
+    }
+
+    if (children_invisible)
+    {
 	for (auto* child : *children_invisible)
 	{
 		if (child->getID() != id) continue;
 		child->ResetShaderTexture();
 		return;
+        }
 	}
 }
 
@@ -1622,8 +1758,11 @@ void CScriptGameObject::SetShaderTexture(int id, LPCSTR shader, LPCSTR texture, 
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+		{
+			k = script_hud_item_model(itm);
+			if (!k) return;
+		}
 		else if (act && g_player_hud)
 		{
 			set_shader_tex(g_player_hud->m_model->dcast_RenderVisual(), id, shader, texture);
@@ -1648,8 +1787,11 @@ void CScriptGameObject::ResetShaderTexture(int id, bool bHud)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
-			k = itm->HudItemData()->m_model;
+		if (itm)
+		{
+			k = script_hud_item_model(itm);
+			if (!k) return;
+		}
 		else if (act && g_player_hud)
 		{
 			reset_shader_tex(g_player_hud->m_model->dcast_RenderVisual(), id);
@@ -1753,4 +1895,20 @@ void CScriptGameObject::ResetLegsShader(int id)
 
 	if (act->m_legs_controller.is_active())
 		reset_shader_tex(act->m_legs_controller.model()->dcast_RenderVisual(), id);
+}
+
+bool CScriptGameObject::IsPending()
+{
+	CHudItem* itm = smart_cast<CHudItem*>(&object());
+	if (!itm) return false;
+
+	return itm->IsPending();
+}
+
+void CScriptGameObject::SetPending(bool pending)
+{
+	CHudItem* itm = smart_cast<CHudItem*>(&object());
+	if (!itm) return;
+
+	itm->SetPending(pending);
 }

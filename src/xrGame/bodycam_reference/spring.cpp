@@ -16,9 +16,14 @@ float bits(std::uint32_t value)
 	std::memcpy(&result, &value, 4);
 	return result;
 }
-const float kSmallNumber = bits(0x322bcc77), kInvTwoPi = bits(0x3e22f983), kTwoPi = bits(0x40c90fdb), kHalfPi = bits(0x3fc90fdb);
+const float kSmallNumber = bits(0x322bcc77);
+const float kInvTwoPi = bits(0x3e22f983);
+const float kTwoPi = bits(0x40c90fdb);
+const float kHalfPi = bits(0x3fc90fdb);
 // 1 + kExpC1 u + kExpC2 u^2 + kExpC3 u^3 approximates e^u; the dampers decay by its reciprocal.
-const float kExpC1 = bits(0x3f80f478), kExpC2 = bits(0x3ee6ad0d), kExpC3 = bits(0x3e83b5ca);
+const float kExpC1 = bits(0x3f80f478);
+const float kExpC2 = bits(0x3ee6ad0d);
+const float kExpC3 = bits(0x3e83b5ca);
 struct Pair
 {
 	float current, velocity;
@@ -32,7 +37,8 @@ struct SineCosine
 SineCosine SinCos(float angle)
 {
 	const double quotient = std::trunc(float(float(double(angle) * kInvTwoPi) + (angle >= 0 ? .5 : -.5)));
-	float y = float(double(angle) - float(double(float(quotient)) * kTwoPi)), sign = 1;
+	float y = float(double(angle) - float(double(float(quotient)) * kTwoPi));
+	float sign = 1;
 	if (y > kHalfPi)
 	{
 		y = float(double(kPiF) - y);
@@ -78,7 +84,8 @@ Pair Damper(float current, float velocity, float target, float targetVelocity, f
 	const float inverseOmega = float(1.0 / omega);
 	if (ratio < kSmallNumber)
 	{
-		const float x = float(double(current) - target), v = float(double(inverseOmega) * velocity);
+		const float x = float(double(current) - target);
+		const float v = float(double(inverseOmega) * velocity);
 		const auto sc = SinCos(float(double(omega) * dt));
 		return { float(double(float(double(float(double(sc.cosine) * x)) + target)) + float(double(sc.sine) * v)),
 			float(double(float(double(sc.cosine) * velocity)) - float(double(float(double(sc.sine) * omega)) * x)) };
@@ -87,7 +94,8 @@ Pair Damper(float current, float velocity, float target, float targetVelocity, f
 	float x = float(double(current) - equilibrium);
 	if (ratio == 1)
 	{
-		const float b = float(double(float(double(x) * omega)) + velocity), u = float(double(omega) * dt);
+		const float b = float(double(float(double(x) * omega)) + velocity);
+		const float u = float(double(omega) * dt);
 		float den = float(double(u) * kExpC3);
 		den = float(double(den) * u);
 		den = float(double(den) + kExpC1);
@@ -157,7 +165,8 @@ const std::array<Definition, 10> kDefinitions{ { { SwayAxis::X, 1, &kLookPositio
 
 float ExponentialDamp(float current, float target, double dt, double speed)
 {
-	const float t = float(dt), s = std::max(float(speed), 0.f);
+	const float t = float(dt);
+	const float s = std::max(float(speed), 0.f);
 	const float alpha = s > float(1e-8) ? float(1.0 - float(std::exp(-double(float(double(s) * std::max(t, 0.f)))))) : 1;
 	return float(double(float(double(float(double(target) - current)) * alpha)) + current);
 }
@@ -200,6 +209,64 @@ std::array<SwayNode, 10> SwayRig::Update(const SpringInput& input)
 		state.springValue = FloatSpring(state.springValue, state.damped, state, p.stiffness[c], p.damping[c], springDt);
 		state.output = ExponentialDamp(state.output, state.springValue, input.dt, moveNode ? 0 : p.extra[c]);
 		out.value = state.output;
+	}
+	return result;
+}
+namespace
+{
+Matrix ApplySpringControl(const Matrix& current, const Matrix& delta, int space, const Matrix& parent, double alpha)
+{
+	const float weight = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
+	if (weight <= kBlendEpsilon)
+		return current;
+	auto p = Decompose(current);
+	const auto d = Decompose(delta);
+	Vector translation = d.position;
+	if (space == kBoneSpace)
+	{
+		for (int i = 0; i < 3; ++i)
+			translation[i] *= p.scale[i];
+		translation = RotateVector(translation, p.rotation);
+		p.rotation = NormalizeQuaternion(QuaternionProduct(p.rotation, d.rotation));
+	}
+	else
+		p.rotation = NormalizeQuaternion(QuaternionProduct(d.rotation, p.rotation));
+	for (int i = 0; i < 3; ++i)
+	{
+		p.position[i] += translation[i];
+		p.scale[i] *= d.scale[i];
+	}
+	const Matrix target = Compose(p);
+	if (weight >= kBlendFull)
+		return target;
+	const Matrix inverse = InverseAffine(parent);
+	const auto blended = BlendSkeletalControl(Decompose(Multiply(inverse, current)), Decompose(Multiply(inverse, target)), weight);
+	return Multiply(parent, Compose(blended));
+}
+}
+Matrix ApplySpringStack(const Matrix& current, const Matrix& parent, const std::array<SwayNode, 10>& nodes, const Vector& pivotCm)
+{
+	Matrix result = current;
+	const Vector pivot = SourceToReference(pivotCm);
+	for (int index : SwayRig::kGraphOrder)
+	{
+		const auto& node = nodes[index];
+		LocalPose delta;
+		if (node.axis == SwayAxis::X)
+			delta.position[0] = double(node.value) * kMetresPerCentimetre;
+		else if (node.axis == SwayAxis::Z)
+			delta.position[1] = double(node.value) * kMetresPerCentimetre;
+		else
+		{
+			const double half = (double(node.value) * kPi / 180 * (node.axis == SwayAxis::Yaw ? -1 : 1)) / 2;
+			const double sine = std::sin(half);
+			delta.rotation = { 0, 0, 0, std::cos(half) };
+			delta.rotation[node.axis == SwayAxis::Roll ? 0 : node.axis == SwayAxis::Yaw ? 1 : 2] = sine;
+			delta.position = RotateVector(pivot, delta.rotation);
+			for (int i = 0; i < 3; ++i)
+				delta.position[i] -= pivot[i];
+		}
+		result = ApplySpringControl(result, Compose(delta), node.targetSpace, parent, node.alpha);
 	}
 	return result;
 }

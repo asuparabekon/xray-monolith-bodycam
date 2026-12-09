@@ -76,12 +76,12 @@ void CSoundRender_Emitter::fill_block(void* ptr, u32 size)
 {
 	//Msg			("stream: %10s - [%X]:%d, p=%d, t=%d",*source->fname,ptr,size,position,source->dwBytesTotal);
 	LPBYTE dest = LPBYTE(ptr);
-	u32 dwBytesTotal = get_bytes_total();
+	u32 dwBytesTotal = r.bytes_total;
 
 	if ((get_cursor(true) + size) > dwBytesTotal)
 	{
 		// We are reaching the end of data, what to do?
-		switch (m_current_state)
+		switch (r.state)
 		{
 		case stPlaying:
 			{
@@ -125,10 +125,10 @@ void CSoundRender_Emitter::fill_block(void* ptr, u32 size)
 	}
 	else
 	{
-		u32 bt_handle = ((CSoundRender_Source*)owner_data->handle)->dwBytesTotal;
+		u32 bt_handle = r.source->dwBytesTotal;
 		if (get_cursor(true) + size > m_cur_handle_cursor + bt_handle)
 		{
-			R_ASSERT(owner_data->fn_attached[0].size());
+			R_ASSERT(r.tails[0]);
 
 			u32 rem = 0;
 			if ((m_cur_handle_cursor + bt_handle) > get_cursor(true))
@@ -153,12 +153,6 @@ void CSoundRender_Emitter::fill_block(void* ptr, u32 size)
 			move_cursor(size);
 		}
 	}
-}
-
-u32 CSoundRender_Emitter::get_bytes_total() const
-{
-	u32 res = owner_data->dwBytesTotal;
-	return res;
 }
 
 float CSoundRender_Emitter::get_length_sec() const

@@ -8,7 +8,8 @@ struct MouseShakeRaw
 	Vector location{};
 	Rotation rotation;
 	std::array<double, 7> phase{}; // pitch, yaw, roll, x, y, z, fov: random draw order.
-	float remaining = .2f, envelope = 0;
+	float remaining = .2f;
+	float envelope = 0;
 	bool finished = false;
 };
 // One camera shake started by mouse movement.
@@ -21,8 +22,10 @@ public:
 
 private:
 	MouseShakeRaw state_;
-	float inTime_ = 0, outTime_ = 0;
-	bool inFlag_ = true, outFlag_ = false;
+	float inTime_ = 0;
+	float outTime_ = 0;
+	bool inFlag_ = true;
+	bool outFlag_ = false;
 };
 struct MouseShakeEntry
 {

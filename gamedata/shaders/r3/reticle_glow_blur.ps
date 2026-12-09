@@ -6,5 +6,7 @@ Texture2D s_glow_source;
 float4 main(p_screen I) : SV_TARGET
 {
 	const int2 px = reticle_glow_pixel(s_glow_source, I.tc0);
+	if (reticle_glow_unreached(px))
+		return float4(0, 0, 0, 1);
 	return float4(reticle_glow_gauss(s_glow_source, px, reticle_glow_blur.xy, reticle_glow_blur.z), 1);
 }

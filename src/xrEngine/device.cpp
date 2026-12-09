@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#include "../xrCore/perf_alloc.h"
+#include "../xrCore/perf_slow_event.h"
+#include "perf_secondary.h"
 #include "bodycam_reference_projection.h"
 #include "../xrCDB/frustum.h"
 #include "xr_ioconsole.h"
@@ -41,16 +44,34 @@
 #include "IGame_Level.h"
 
 #include "Rain.h"
+#include "../Layers/xrRender/render_counters.h"
 #include "../Layers/xrRender/svp_console.h"
 
 #pragma comment( lib, "d3dx9.lib" )
 
 ENGINE_API CRenderDevice Device;
 ENGINE_API CLoadScreenRenderer load_screen_renderer;
+namespace
+{
+bool perf_wait_game_present = false;
+unsigned perf_postload_frames = 0;
+u32 perf_postload_previous = 0;
+u32 perf_postload_max = 0;
+void perf_load_ready(const char* event)
+{
+	if (perf_capture::enabled())
+		Msg("[LOAD-READY] event=%s async=%u frame=%u", event, Device.TimerAsync_MMT(), Device.dwFrame);
+}
+}
 ENGINE_API CRenderDevice* DevicePtr = nullptr;
 
 ENGINE_API xr_atomic_bool g_bRendering = false;
+#if XRCORE_PROFILER == PROFILER_OPTICK
+// Frames left in a profiler capture started by prof_capture
+ENGINE_API int g_prof_capture_frames = 0;
+#endif
 extern ENGINE_API float psHUD_FOV;
+extern float psCAM_ATTACHED_FOV;
 extern ENGINE_API float psCamAttachedFOV;
 
 BOOL g_bLoaded = FALSE;
@@ -70,12 +91,45 @@ std::chrono::high_resolution_clock::time_point tlastf = std::chrono::high_resolu
 	                                               chrono::high_resolution_clock::now();
 std::chrono::duration<float> time_span;
 ENGINE_API float refresh_rate = 0;
+
+// The frame loop marks a frame to pace; End() waits just before Present, so frames are shown at an even interval
+// (pacing the start of rendering let each frame's render time shift its Present).
+extern int ps_framelimiter;
+float GetMonitorRefresh();
+static bool eco_pace_frame = false;
+static void eco_render_wait()
+{
+	PROF_EVENT("Eco Render");
+
+	if (refresh_rate == 0)
+		refresh_rate = GetMonitorRefresh();
+
+	float rr;
+
+	if (ps_framelimiter)
+		rr = 1.f / ps_framelimiter;
+	else
+		rr = refresh_rate;
+
+	tcurrentf = std::chrono::high_resolution_clock::now();
+	time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
+	while (time_span.count() < rr)
+	{
+		// sleep while more than 2 ms remain (a sleep can overshoot by about a millisecond), spin the rest: the same
+		// present time without holding a core at full load for the whole wait
+		if (rr - time_span.count() > 0.002f)
+			Sleep(1);
+		tcurrentf = std::chrono::high_resolution_clock::now();
+		time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
+	}
+	tlastf = std::chrono::high_resolution_clock::now();
+}
 #endif // ECO_RENDER
 
 
 BOOL CRenderDevice::Begin()
 {
-	PROF_EVENT("Render: Begin");
+	PROF_EVENT("Render: Begin", PROF_CAT(Rendering));
 
 #ifndef DEDICATED_SERVER
 	switch (m_pRender->GetDeviceState())
@@ -111,12 +165,10 @@ void CRenderDevice::Clear()
 	m_pRender->Clear();
 }
 
-extern void CheckPrivilegySlowdown();
-
 
 void CRenderDevice::End(void)
 {
-	PROF_EVENT("Render: End");
+	PROF_EVENT("Render: End", PROF_CAT(Rendering));
 
 #ifndef DEDICATED_SERVER
 
@@ -126,6 +178,21 @@ void CRenderDevice::End(void)
 #endif // #ifdef INGAME_EDITOR
 	if (dwPrecacheFrame)
 	{
+		// Finish precache once 12 frames in a row took under 25 ms: the rest only repeat finished warm-up.
+		// -precache_full keeps the whole count.
+		static const bool precache_full = strstr(Core.Params, "-precache_full") != nullptr;
+		static CTimer precache_frame_timer;
+		static u32 cheap_frames = 0;
+		if (dwPrecacheFrame == dwPrecacheTotal)
+			cheap_frames = 0;
+		else
+			cheap_frames = precache_frame_timer.GetElapsed_ms() < 25 ? cheap_frames + 1 : 0;
+		precache_frame_timer.Start();
+		// Stop at 6, not 1: CGamePersistent binds game_loaded() at frame 5 (loading-screen script
+		// callbacks, crash saving, tutorial XML), and jumping past it skipped all of that.
+		if (!precache_full && cheap_frames >= 12 && dwPrecacheFrame > 6)
+			dwPrecacheFrame = 6;
+
 		::Sound->set_master_volume(0.f);
 		dwPrecacheFrame--;
 
@@ -135,6 +202,8 @@ void CRenderDevice::End(void)
             load_finished = true;
 #endif // #ifdef INGAME_EDITOR
 
+			perf_load_ready("precache_frames_done");
+			PERF_SCOPE("load_tail", "precache cleanup", dwFrame);
 			m_pRender->updateGamma();
 
 			if (precache_light)
@@ -147,23 +216,17 @@ void CRenderDevice::End(void)
 			m_pRender->ResourcesDestroyNecessaryTextures();
 
 			Msg("* [x-ray]: Handled Necessary Textures Destruction");
-			Memory.mem_compact();
+			{
+				PERF_SCOPE("load_tail", "memory compaction", dwFrame);
+				Memory.mem_compact();
+			}
+			perf_load_ready("precache_cleanup_done");
 			//Msg("* MEMORY USAGE: %lld K", Memory.mem_usage() / 1024);
 			//Msg("* End of synchronization A[%d] R[%d]", b_is_Active, b_is_Ready);
 
 #ifdef FIND_CHUNK_BENCHMARK_ENABLE
             g_find_chunk_counter.flush();
 #endif // FIND_CHUNK_BENCHMARK_ENABLE
-
-			CheckPrivilegySlowdown();
-
-			if (g_pGamePersistent->GameType() == 1) //haCk
-			{
-				WINDOWINFO wi;
-				GetWindowInfo(m_hWnd, &wi);
-				if (wi.dwWindowStatus != WS_ACTIVECAPTION)
-					Pause(TRUE, TRUE, TRUE, "application start");
-			}
 		}
 	}
 
@@ -172,7 +235,31 @@ void CRenderDevice::End(void)
 	// Present goes here, so call OA Frame end.
 	if (g_SASH.IsBenchmarkRunning())
 		g_SASH.DisplayFrame(Device.fTimeGlobal);
+#ifdef ECO_RENDER
+	if (eco_pace_frame)
+	{
+		eco_pace_frame = false;
+		eco_render_wait();
+	}
+#endif
 	m_pRender->End();
+	if (perf_wait_game_present && !dwPrecacheFrame && !load_screen_renderer.b_registered)
+	{
+		perf_wait_game_present = false;
+		perf_postload_frames = 60;
+		perf_postload_previous = TimerAsync_MMT();
+		perf_postload_max = 0;
+		perf_alloc_snapshot("first_present");
+		Msg("[LOAD-READY] event=first_game_present async=%u frame=%u", TimerAsync_MMT(), dwFrame);
+	}
+	else if (perf_postload_frames)
+	{
+		const u32 now = TimerAsync_MMT();
+		perf_postload_max = (std::max)(perf_postload_max, now - perf_postload_previous);
+		perf_postload_previous = now;
+		if (!--perf_postload_frames)
+			Msg("[LOAD-READY] event=postload_60_frames async=%u frame=%u max_interval_ms=%u", now, dwFrame, perf_postload_max);
+	}
 
 # ifdef INGAME_EDITOR
     if (load_finished && m_editor)
@@ -191,6 +278,8 @@ void CRenderDevice::PreCache(u32 amount, bool b_draw_loadscreen, bool b_wait_use
 #endif
 
 	dwPrecacheFrame = dwPrecacheTotal = amount;
+	if (perf_capture::enabled())
+		Msg("[LOAD-READY] event=precache_start async=%u frame=%u amount=%u", TimerAsync_MMT(), dwFrame, amount);
 	if (amount && !precache_light && g_pGameLevel && g_loading_events.empty())
 	{
 		precache_light = ::Render->light_create();
@@ -310,6 +399,69 @@ float GetMonitorRefresh()
 		return 1.f / lpDevMode.dmDisplayFrequency;
 }
 
+float perf_capture::secondary_ms[perf_capture::SECONDARY_COUNT] = {};
+
+std::atomic<DWORD> g_perf_game_thread{ 0 }; // the thread running this frame's GameThread task
+
+// Perf trace frame breakdown (bodycam_perf_main.csv): main-thread time per seqFrame entry (by class) and per
+// PERF_SCOPE kind, averaged over 30-frame windows, to rank what the main thread spends a frame on.
+namespace
+{
+DWORD s_breakdown_thread = 0;
+xr_unordered_map<xr_string, float> s_breakdown, s_breakdown_game; // main thread, game thread (read after its join)
+u32 s_breakdown_frames = 0;
+
+void breakdown_scope(const char* kind, float ms)
+{
+	const DWORD thread = GetCurrentThreadId();
+	if (thread == s_breakdown_thread)
+		s_breakdown[kind] += ms;
+	else if (thread == g_perf_game_thread.load(std::memory_order_relaxed))
+		s_breakdown_game[kind] += ms;
+}
+
+// seqFrame.Process with each entry timed (same order, capture and removal rules)
+void process_frame_timed()
+{
+	auto& seq = Device.seqFrame;
+	seq.in_process = true;
+	if (!seq.R.empty())
+	{
+		auto run = [](_REG_INFO& info)
+		{
+			CTimer timer;
+			timer.Start();
+			pureFrame* object = (pureFrame*)info.Object;
+			rp_Frame(object);
+			s_breakdown[xr_string("frame:") + typeid(*object).name()] += timer.GetElapsed_ms_f();
+		};
+		if (seq.R[0].Prio == REG_PRIORITY_CAPTURE)
+			run(seq.R[0]);
+		else
+			for (u32 i = 0; i < seq.R.size(); i++)
+				if (seq.R[i].Prio != REG_PRIORITY_INVALID)
+					run(seq.R[i]);
+	}
+	if (seq.changed)
+		seq.Resort();
+	seq.in_process = false;
+}
+
+void breakdown_end_frame(u32 frame)
+{
+	if (++s_breakdown_frames < 30)
+		return;
+	static perf_capture::stream file("bodycam_perf_main.csv", "frame,frames,name,ms_per_frame\n");
+	for (auto& entry : s_breakdown)
+		file.row("%u,%u,%s,%.4f\n", frame, s_breakdown_frames, entry.first.c_str(), entry.second / s_breakdown_frames);
+	for (auto& entry : s_breakdown_game)
+		file.row("%u,%u,game:%s,%.4f\n", frame, s_breakdown_frames, entry.first.c_str(), entry.second / s_breakdown_frames);
+	s_breakdown.clear();
+	s_breakdown_game.clear();
+	s_breakdown_frames = 0;
+}
+}
+
 extern int ps_framelimiter;
 extern u32 g_screenmode;
 
@@ -320,7 +472,7 @@ void mt_FreezeThread(void *ptr) {
 
 	while (true)
 	{
-		PROF_EVENT();
+		PROF_EVENT(PROF_CAT(Debug));
 
 		if (g_loading_events.size())
 			freezetime = 25000.0f;
@@ -329,7 +481,7 @@ void mt_FreezeThread(void *ptr) {
 
 		repeatcheck = 500.f;
 
-		START_PROFILE("Check timer");
+		START_PROFILE("Check timer", PROF_CAT(Debug));
 		if (FreezeTimer.GetElapsed_sec()*1000.f > freezetime)
 		{
 			xrLogger::FlushLog();
@@ -345,6 +497,27 @@ void CRenderDevice::on_idle()
 {
 
 	FreezeTimer.Start();
+	const bool trace = perf_capture::enabled();
+	CTimer trace_timer;
+	float pre_ms = 0.f;
+	float update_ms = 0.f;
+	float particles_ms = 0.f;
+	float prepare_ms = 0.f;
+	float render_ms = 0.f;
+	// Stores the time since the previous lap and restarts the timer.
+	const auto lap = [&](float& out)
+	{
+		if (!trace)
+			return;
+		out = trace_timer.GetElapsed_ms_f();
+		trace_timer.Start();
+	};
+	if (trace)
+	{
+		trace_timer.Start();
+		for (float& value : perf_capture::secondary_ms)
+			value = 0.f;
+	}
 
 	if (!b_is_Ready)
 	{
@@ -354,11 +527,29 @@ void CRenderDevice::on_idle()
 
 	PROF_FRAME("Main Thread");
 
+#if XRCORE_PROFILER == PROFILER_OPTICK
+	if (g_prof_capture_frames > 0 && --g_prof_capture_frames == 0)
+	{
+		PROF_STOP_CAPTURE();
+		string_path fn;
+		FS.update_path(fn, "$logs$", "optick.opt");
+		FILETIME before;
+		GetSystemTimeAsFileTime(&before);
+		PROF_SAVE_CAPTURE(fn);
+		// Optick reports success even when it cannot open the file, so the file itself is checked
+		WIN32_FILE_ATTRIBUTE_DATA fa;
+		if (GetFileAttributesExA(fn, GetFileExInfoStandard, &fa) && CompareFileTime(&fa.ftLastWriteTime, &before) >= 0 && (fa.nFileSizeLow || fa.nFileSizeHigh))
+			Msg("~ profiler capture saved to %s", fn);
+		else
+			Msg("! profiler capture could not be saved to %s", fn);
+	}
+#endif
+
 #ifdef DEDICATED_SERVER
     u32 FrameStartTime = TimerGlobal.GetElapsed_ms();
 #endif
 
-	START_PROFILE("Set stat gathering");
+	START_PROFILE("Set stat gathering", PROF_CAT(Debug));
 	if (psDeviceFlags.test(rsStatistic))
 		g_bEnableStatGather = TRUE;
 	else g_bEnableStatGather = FALSE;
@@ -366,19 +557,30 @@ void CRenderDevice::on_idle()
 
 	if (g_loading_events.size())
 	{
+		// Loads lower the perf hub's gate, so the hub skips the frames they span
+		frame_record_on = false;
 		{
-			PROF_EVENT("Loading...");
+			PROF_EVENT("Loading...", PROF_CAT(UI));
 			if (g_loading_events.front()())
 				g_loading_events.pop_front();
 		}
-		PROF_EVENT("LoadDraw");
+		float load_ms = 0.f;
+		lap(load_ms);
+		PROF_EVENT("LoadDraw", PROF_CAT(UI));
 		pApp->LoadDraw();
+		if (trace)
+		{
+			static perf_capture::stream loading("bodycam_perf_loading.csv", "async_ms,remaining_events,load_ms,draw_ms\n");
+			loading.row("%u,%u,%.6f,%.6f\n", TimerAsync_MMT(), unsigned(g_loading_events.size()), load_ms, trace_timer.GetElapsed_ms_f());
+			// A load may produce fewer than the normal 60-row flush interval.
+			loading.flush();
+		}
 		return;
 	}
 
 	if (!Device.dwPrecacheFrame && !g_SASH.IsBenchmarkRunning() && g_bLoaded)
 	{
-		PROF_EVENT("Start xrSASH Benchmark");
+		PROF_EVENT("Start xrSASH Benchmark", PROF_CAT(Debug));
 		g_SASH.StartBenchmark();
 	}
 
@@ -388,7 +590,7 @@ void CRenderDevice::on_idle()
 	}
 
 	{
-		PROF_EVENT("seqParallelBeforRender");
+		PROF_EVENT("seqParallelBeforRender", PROF_CAT(GameLogic));
 		xrCriticalSectionGuard guard(&Device.seqParallelBeforRenderCS);
 
 		// A callback invoked here can destroy an object that owns a particle
@@ -408,19 +610,27 @@ void CRenderDevice::on_idle()
 		Device.seqParallelBeforRender.clear();
 	}
 
+	lap(pre_ms);
+	// The perf hub raises the gate in seqFrame, so it holds from FrameMove to the next
+	if (frame_record_on)
+		frame_record.start = CPU::QPC();
 	FrameMove();
+	const bool record = frame_record_on;
+	lap(update_ms);
 
     if (g_pGamePersistent != nullptr)
     {
-        PROF_EVENT("Update Particles");
+        PROF_EVENT("Update Particles", PROF_CAT(VFX));
         g_pGamePersistent->UpdateParticles();
     }
-    secondary_tasks.run(&XRay::Engine::PreRenderThread);
+	lap(particles_ms);
 
 	// Precache
 	if (dwPrecacheFrame)
 	{
-		PROF_EVENT("Precache frame");
+		// Precache frames are part of the load for the perf hub too
+		frame_record_on = false;
+		PROF_EVENT("Precache frame", PROF_CAT(Rendering));
 		float factor = float(dwPrecacheFrame) / float(dwPrecacheTotal);
 		float angle = PI_MUL_2 * factor;
 		vCameraDirection.set(_sin(angle), 0, _cos(angle));
@@ -432,10 +642,10 @@ void CRenderDevice::on_idle()
 	}
 
 	// Matrices
-	START_PROFILE("Matrices");
+	START_PROFILE("Matrices", PROF_CAT(Camera));
+	camera_cut = camera_cut_pending.exchange(false);
 	mFullTransform.mul(mProject, mView);
-	mFullTransformHud.mul(mProjectHud, mView);
-	mFullTransformCam.mul(mProjectCam, mView);
+	mFullTransform3DIcons.mul(mProject3DIcons, mView);
 	m_pRender->SetCacheXform(mView, mProject);
 
 	// advance per-viewport history and store the main camera in slot 0
@@ -460,25 +670,37 @@ void CRenderDevice::on_idle()
 
 	m_pRender->SetCacheXform_prev(mView_prev, mProject_prev);
 
-	// pip true hud fov renders the weapon at the scene perspective while fully aimed through a PiP scope
-	extern int g_svp_hud_true_fov;
-	const float hud_fov_deg = BodycamReference::HudProjectionFov(
-		dwFrame, reference_hud_projection_frame, fFOV, psHUD_FOV * BodycamReference::kHudFovDegrees,
-		g_svp_hud_true_fov && true_pip_on && m_SecondViewport.IsSVPActive()
-		&& g_pGamePersistent && g_pGamePersistent->m_pGShaderConstants->hud_params.x > 0.999f, reference_hud_nearwall_scale);
-	mProjectHud.build_projection(deg2rad(hud_fov_deg), fASPECT, R_VIEWPORT_NEAR, g_pGamePersistent->Environment().CurrentEnv->far_plane);
-    const float referenceClipScale=BodycamReference::HudProjectionClipScale(
-        dwFrame,reference_hud_projection_frame,reference_hud_clip_scale);
-    mProjectHud._11*=referenceClipScale;
-    mProjectHud._22*=referenceClipScale;
-	mProjectCam.build_projection(deg2rad(psCamAttachedFOV), fASPECT, R_VIEWPORT_NEAR, g_pGamePersistent->Environment().CurrentEnv->far_plane);
+	mProjectHud.build_projection(deg2rad(BodycamReference::DeviceHudFov(*this, psHUD_FOV)), fASPECT, R_VIEWPORT_NEAR,
+		g_pGamePersistent->Environment().CurrentEnv->far_plane);
+	BodycamReference::ApplyHudClipScale(mProjectHud, *this);
+	mProjectCam.build_projection(deg2rad(psCamAttachedFOV * psCAM_ATTACHED_FOV), fASPECT, R_VIEWPORT_NEAR, g_pGamePersistent->Environment().CurrentEnv->far_plane);
+	mProjectCamAttached = mProjectCam;
 	
-	mViewHud.set(mView);
+	// F8: the HUD view pairs with HUD-frame matrices. The main eye takes the rig's composed eye when the rig
+	// published one for this frame and the camera still stands where it said; a later move is reported.
+	bool composed_eye = hud_frame_relative() && vHudEyeFrame == dwFrame;
+	if (composed_eye && (vHudEyeWorld.x != vCameraPosition.x || vHudEyeWorld.y != vCameraPosition.y || vHudEyeWorld.z != vCameraPosition.z))
+	{
+		static u32 s_moved_frame = 0;
+		if (dwFrame - s_moved_frame > 600)
+		{
+			s_moved_frame = dwFrame;
+			Msg("! [F8] the main camera moved after the HUD eye publish, frame %u: HUD eye falls back to world - origin", dwFrame);
+		}
+		composed_eye = false;
+	}
+	mViewHud = composed_eye ? rigid_view(mView, vHudEye.x, vHudEye.y, vHudEye.z) : hud_frame_view(mView, vCameraPosition);
+	vHudOriginPrev = vHudOriginView;
+	vHudOriginView = vHudOrigin;
+	vCameraPositionHud = composed_eye ? vHudEye : world_to_hud_frame(vCameraPosition);
 	mViewCam.set(mView);
 	mFullTransformHud.mul(mProjectHud, mViewHud);
 	mFullTransformCam.mul(mProjectCam, mViewCam);
-	if (true_pip_on)
-		Device.matrices[0].mProjectHud = mProjectHud;
+	Device.matrices[0].mProjectHud = mProjectHud; // UPSCALER and PiP: SetActive builds the main view from slot 0
+	frame_camera = { vCameraPosition, vCameraDirection, vCameraTop, vCameraRight, mView, mInvView, mInvProject, mProjectHud, mProjectCamAttached,
+		mFullTransform, mFullTransformHud, vHudOriginView, dwWidth, dwHeight, fFOV, fASPECT };
+	mFullTransformCamAttached = mFullTransformCam;
+	secondary_tasks.run(&XRay::Engine::PreRenderThread);
 
 	// Save previous frame grass benders data
 	IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
@@ -505,9 +727,6 @@ void CRenderDevice::on_idle()
 	mView_saved = mView;
 	mProject_saved = mProject;
 
-	vCameraPosition_bones = vCameraPosition;
-	mFullTransform_bones = mFullTransform;
-
 	STOP_PROFILE;
 
     // TODO: Try to move this upper
@@ -523,44 +742,31 @@ void CRenderDevice::on_idle()
 
 	secondary_tasks.run(&XRay::Engine::GameThread);
 	
+	if (record)
+		frame_record.cap[0] = CPU::QPC();
 #ifdef ECO_RENDER // ECO_RENDER START
-	if (Device.Paused() || IsMainMenuActive() || ps_framelimiter)
-	{
-		PROF_EVENT("Eco Render");
-
-		if (refresh_rate == 0)
-			refresh_rate = GetMonitorRefresh();
-
-		float rr;
-
-		if (ps_framelimiter)
-			rr = 1.f / ps_framelimiter;
-		else
-			rr = refresh_rate;
-
-		time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
-		while (time_span.count() < rr)
-		{
-			tcurrentf = std::chrono::high_resolution_clock::now();
-			time_span = std::chrono::duration_cast<std::chrono::duration<float>>(tcurrentf - tlastf);
-		}
-		tlastf = std::chrono::high_resolution_clock::now();
-	}
+	// Precache frames after a load are not paced: they repeat the same warm-up work, waiting adds load time.
+	// The wait itself runs in End(), before Present.
+	eco_pace_frame = (Device.Paused() || IsMainMenuActive() || ps_framelimiter) && !dwPrecacheFrame;
 #endif // ECO_RENDER END
+	if (record)
+		frame_record.cap[1] = CPU::QPC();
 
 #ifndef DEDICATED_SERVER
+	lap(prepare_ms);
 	Statistic->RenderTOTAL_Real.FrameStart();
 	Statistic->RenderTOTAL_Real.Begin();
 
 	if (b_is_Active && Begin())
 	{
-		START_PROFILE("Process seqRender");
+		START_PROFILE("Process seqRender", PROF_CAT(Rendering));
 		seqRender.Process(rp_Render);
 		STOP_PROFILE;
 
 		if (psDeviceFlags.test(rsCameraPos) || psDeviceFlags.test(rsStatistic) || Statistic->errors.size())
 		{
-			PROF_EVENT("Draw statistics");
+			PROF_EVENT("Draw statistics", PROF_CAT(Debug));
+			RENDER_SCOPE(stats);
 			Statistic->Show();
 		}
 
@@ -571,16 +777,45 @@ void CRenderDevice::on_idle()
 	Statistic->RenderTOTAL.accum = Statistic->RenderTOTAL_Real.accum;
 #endif 
 	Device.isRendering = false;
+	lap(render_ms);
 
 	// pip wall time of the secondary task join, read by the fps audit overlay
 	{
 		extern int ps_r__svp_stats;
 		extern float svp_stats_join_ms;
-		const bool timed = ps_r__svp_stats != 0;
+		const bool timed = trace || ps_r__svp_stats != 0;
 		CTimer join_timer;
-		if (timed) join_timer.Start();
-		secondary_tasks.wait();
-		if (timed) svp_stats_join_ms = join_timer.GetElapsed_ms_f();
+		if (timed)
+			join_timer.Start();
+		if (record)
+			frame_record.join[0] = CPU::QPC();
+		{
+			PROF_EVENT("secondary_tasks.wait", PROF_CAT(Wait));
+			secondary_tasks.wait();
+		}
+		if (record)
+		{
+			frame_record.join[1] = CPU::QPC();
+			frame_record.frame = dwFrame;
+		}
+		if (timed)
+			svp_stats_join_ms = join_timer.GetElapsed_ms_f();
+		if (trace)
+		{
+			static perf_capture::stream secondary("bodycam_perf_secondary.csv",
+				"frame,async_ms,rain_ms,particles_ms,post_transforms_ms,bones_ms,hud_ms,sound_dispatch_ms,"
+				"scheduler_ms,parallel_ms,frame_mt_ms,lua_gc_ms\n");
+			const auto& s = perf_capture::secondary_ms;
+			secondary.row("%u,%u,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", dwFrame, TimerAsync_MMT(), s[0], s[1], s[2], s[3],
+				s[4], s[5], s[6], s[7], s[8], s[9]);
+			extern float svp_stats_present_ms;
+			static perf_capture::stream frames("bodycam_perf_cpu.csv",
+				"frame,async_ms,previous_interval_ms,pre_ms,update_ms,particles_ms,prepare_ms,"
+				"render_including_present_ms,present_ms,join_ms\n");
+			frames.row("%u,%u,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", dwFrame, TimerAsync_MMT(), application_delta * 1000.0, pre_ms,
+				update_ms, particles_ms, prepare_ms, render_ms, svp_stats_present_ms, svp_stats_join_ms);
+			breakdown_end_frame(dwFrame);
+		}
 	}
 
 	if (psLua_ParallelGC_debug && psLua_ParallelGC && Device.LuaGCDebug)
@@ -610,7 +845,7 @@ void CRenderDevice::message_loop_editor()
 
 void CRenderDevice::Screenshot()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 	Render->Screenshot();
 }
 
@@ -650,7 +885,7 @@ void mt_DiscordThread(void*)
 		//Discord
 		if (use_discord && psDeviceFlags2.test(rsDiscord))
 		{
-			START_PROFILE("Discord");
+			START_PROFILE("Discord", PROF_CAT(Network));
 			discord_core->RunCallbacks();
 			updateDiscordPresence();
 			STOP_PROFILE;
@@ -702,7 +937,7 @@ u32 app_inactive_time_start = 0;
 
 void CRenderDevice::FrameMove()
 {
-	PROF_EVENT("Render: Frame Move");
+	PROF_EVENT("Render: Frame Move", PROF_CAT(Rendering));
 
 	if (InterlockedExchange(&g_monitor_list_dirty, 0))
 		refresh_vid_monitor_list();
@@ -719,7 +954,7 @@ void CRenderDevice::FrameMove()
 	dwTimeContinual = TimerMM.GetElapsed_ms() - app_inactive_time;
 	if (psDeviceFlags.test(rsConstantFPS))
 	{
-		PROF_EVENT("Constant FPS");
+		PROF_EVENT("Constant FPS", PROF_CAT(Debug));
 
 		// 20ms = 50fps
 		//fTimeDelta = 0.020f;
@@ -734,7 +969,7 @@ void CRenderDevice::FrameMove()
 	}
 	else
 	{
-		PROF_EVENT("Timer FPS");
+		PROF_EVENT("Timer FPS", PROF_CAT(Debug));
 
 		// Timer
 		float fPreviousFrameTime = Timer.GetElapsed_sec();
@@ -760,8 +995,16 @@ void CRenderDevice::FrameMove()
 
 	ShaderBus::frame_latch();
 	
-	START_PROFILE("Process seqFrame");
-	Device.seqFrame.Process(rp_Frame);
+	START_PROFILE("Process seqFrame", PROF_CAT(GameLogic));
+	if (perf_capture::enabled())
+	{
+		if (!s_breakdown_thread)
+			s_breakdown_thread = GetCurrentThreadId(), perf_capture::scope_sink = breakdown_scope;
+		process_frame_timed();
+	}
+	else
+		Device.seqFrame.Process(rp_Frame);
+	ShaderBus::frame_latch_late();
 	STOP_PROFILE;
 	
 	g_bLoaded = TRUE;
@@ -773,7 +1016,7 @@ ENGINE_API BOOL bShowPauseString = TRUE;
 
 void CRenderDevice::Pause(BOOL bOn, BOOL bTimer, BOOL bSound, LPCSTR reason)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	static int snd_emitters_ = -1;
 
@@ -915,7 +1158,7 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 
 void CRenderDevice::AddSeqFrame(pureFrame* f, bool mt)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	if (mt)
 		seqFrameMT.Add(f, REG_PRIORITY_HIGH);
@@ -925,7 +1168,7 @@ void CRenderDevice::AddSeqFrame(pureFrame* f, bool mt)
 
 void CRenderDevice::RemoveSeqFrame(pureFrame* f)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	seqFrameMT.Remove(f);
 	seqFrame.Remove(f);
@@ -938,8 +1181,9 @@ CLoadScreenRenderer::CLoadScreenRenderer()
 
 void CLoadScreenRenderer::start(bool b_user_input)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(UI));
 
+	perf_load_ready("screen_start");
 	Device.seqRender.Add(this, 0);
 	b_registered = true;
 	b_need_user_input = b_user_input;
@@ -947,19 +1191,23 @@ void CLoadScreenRenderer::start(bool b_user_input)
 
 void CLoadScreenRenderer::stop()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(UI));
 
 	if (!b_registered)
 		return;
+	perf_load_ready("screen_stop_begin");
 	Device.seqRender.Remove(this);
 	pApp->destroy_loading_shaders();
 	b_registered = false;
 	b_need_user_input = false;
+	perf_wait_game_present = perf_capture::enabled();
+	perf_load_ready("screen_stop_end");
 }
 
 void CLoadScreenRenderer::OnRender()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(UI));
+	RENDER_SCOPE(load_screen);
 
 	pApp->load_draw_internal();
 }
@@ -979,7 +1227,6 @@ void CSecondVPParams::SetSVPActive(bool bState) //--#SM+#-- +SecondVP+
 			{
 				ClearWeaponPose();
 				ClearSight();
-				dlss_reset_next = true;
 				isActive.store(true, std::memory_order_release);
 			}
 		}
@@ -1004,7 +1251,6 @@ void CSecondVPParams::SetSVPActive(bool bState) //--#SM+#-- +SecondVP+
 		{
 			xrCriticalSectionGuard guard(m_snapshot_lock);
 			m_weapon_pose = WeaponPoseSnapshot{};
-			dlss_reset_next = true;
 			isActive.store(true, std::memory_order_release);
 		}
 	}

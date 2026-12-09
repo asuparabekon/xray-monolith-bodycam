@@ -70,6 +70,12 @@ float3 scope_reference_scene_tone_inverse(float3 display, float gamma, float met
     float3 logInput = 0.5 * (low + high);
     if (coupled)
     {
+        // A clipped display channel no longer constrains its original energy.
+        // Do not let refinement invent extreme chroma above the neutral white
+        // clipping point found by the grey search (e.g. almost white -> blue HDR).
+        const bool clipped = any(display >= 1.0)
+            && all(scope_reference_tone_display(exp2(12), meter) <= 1.0);
+        const float refineUpper = clipped ? max(logInput.x, max(logInput.y, logInput.z)) : 12.0;
         float3 miss = scope_reference_tone_display(exp2(logInput), meter) - display;
         float error = dot(miss, miss), damping = 1e-3;
         [loop] for (int iteration = 0; iteration < 16 && any(abs(miss) > 2e-4); ++iteration)
@@ -96,7 +102,7 @@ float3 scope_reference_scene_tone_inverse(float3 display, float gamma, float met
                 const float3 c0 = cross(damped[1], damped[2]), c1 = cross(damped[2], damped[0]), c2 = cross(damped[0], damped[1]);
                 const float determinant = dot(damped[0], c0);
                 const float3 stepLog = -clamp(float3(dot(c0, gradient), dot(c1, gradient), dot(c2, gradient)) / determinant, -4, 4);
-                const float3 candidate = clamp(logInput + stepLog, -24, 12);
+                const float3 candidate = clamp(logInput + stepLog, -24, refineUpper);
                 const float3 candidateMiss = scope_reference_tone_display(exp2(candidate), meter) - display;
                 if (dot(candidateMiss, candidateMiss) < error)
                 {

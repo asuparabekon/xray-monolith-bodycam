@@ -7,14 +7,18 @@ namespace BodycamReference
 {
 struct RecoilLocationProfile
 {
-	std::array<double, 2> x{}, y{}, z{};
+	std::array<double, 2> x{};
+	std::array<double, 2> y{};
+	std::array<double, 2> z{};
 	std::array<double, 6> scale{ 1, 1, 1, 1, 1, 1 };
-	double maxX = 0, maxZ = 0;
+	double maxX = 0;
+	double maxZ = 0;
 };
 struct RecoilRandomProfile
 {
 	std::array<double, 2> pitch{};
-	std::array<double, 4> yaw{}, roll{};
+	std::array<double, 4> yaw{};
+	std::array<double, 4> roll{};
 	RecoilLocationProfile location;
 	bool smoothRoll = false;
 };

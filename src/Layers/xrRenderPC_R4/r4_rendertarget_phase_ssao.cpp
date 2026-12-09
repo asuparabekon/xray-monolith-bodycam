@@ -212,7 +212,7 @@ void CRenderTarget::phase_ssfx_ao()
 
 	// Save AO frame
 	svp_copy_begin(SVP_CP_HIST, rt_copy_bytes(rt_ssfx_ao));
-	HW.pContext->CopyResource(rt_ssfx_ao->pTexture->surface_get(), rt_ssfx_temp->pTexture->surface_get());
+	HW.pContext->CopyResource(rt_ssfx_ao->pSurface, rt_ssfx_temp->pSurface);
 	svp_copy_end(SVP_CP_HIST);
 
 	//scale_X = w / (ScaleFactor * 2.0f);
@@ -355,9 +355,11 @@ void CRenderTarget::phase_ssfx_il()
 
 	// Save AO frame
 	// the il pass writes a scaled box, the history copy can carry that box plus a bilinear edge margin
-	const u32 il_w = rt_ssfx_il->dwWidth, il_h = rt_ssfx_il->dwHeight;
+	const u32 il_w = rt_ssfx_il->dwWidth;
+	const u32 il_h = rt_ssfx_il->dwHeight;
 	const bool il_region = ps_r__cp_scale_region != 0 && ScaleFactor > 1.0f && il_w && il_h;
-	u32 box_w = il_w, box_h = il_h;
+	u32 box_w = il_w;
+	u32 box_h = il_h;
 	if (il_region)
 	{
 		box_w = std::min(il_w, (u32)iCeil(w / ScaleFactor) + 8);
@@ -372,7 +374,7 @@ void CRenderTarget::phase_ssfx_il()
 		HW.pContext->CopySubresourceRegion(rt_ssfx_il->pSurface, 0, 0, 0, 0, rt_ssfx_temp2->pSurface, 0, &il_box);
 	}
 	else
-		HW.pContext->CopyResource(rt_ssfx_il->pTexture->surface_get(), rt_ssfx_temp2->pTexture->surface_get());
+		HW.pContext->CopyResource(rt_ssfx_il->pSurface, rt_ssfx_temp2->pSurface);
 	svp_copy_end(SVP_CP_HIST);
 
 	//scale_X = w / ScaleFactor;

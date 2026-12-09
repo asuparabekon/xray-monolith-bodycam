@@ -263,11 +263,7 @@ LocomotionAssetBank LocomotionAssetBank::Load(const std::vector<std::uint8_t>& b
 	(void)out.Properties();
 	(void)out.Rotations();
 	(void)out.Walking();
-	// The virtual bones sit after the source skeleton's non-virtual bones.
-	std::vector<unsigned> mapping;
-	for (unsigned i = 0; i < kSkeletonBoneCount; ++i)
-		mapping.push_back(i < kPhysicalBoneCount ? i : i + (kSourceBoneCount - kSkeletonBoneCount));
-	(void)RegionalPose(out.regional_, u.parents, std::move(mapping));
+	(void)RegionalPose(out.regional_, u.parents);
 	return out;
 }
 GroundedLocomotionProperties LocomotionAssetBank::Properties() const

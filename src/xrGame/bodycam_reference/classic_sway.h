@@ -14,14 +14,19 @@ struct ClassicSwayInput
 	// The view as a control rotation in degrees, before camera lag, bob and shot effects.
 	Rotation control;
 	double dt = 0;
-	bool enabled = false, aiming = false, magnified = false;
+	bool enabled = false;
+	bool aiming = false;
+	bool magnified = false;
 	// Scales the look input of the springs. At 0 they are reset.
 	double lookWeight = 1;
 };
 struct ClassicSwayOutput
 {
 	std::array<SwayNode, 10> nodes{};
-	double lookX = 0, lookY = 0, yawRate = 0, pitchRate = 0;
+	double lookX = 0;
+	double lookY = 0;
+	double yawRate = 0;
+	double pitchRate = 0;
 	bool ownsLook = false;
 };
 class ClassicLookSway

@@ -34,6 +34,9 @@ void rescan_pathes_script(CLocatorAPI* fs)
 	fs->rescan_pathes();
 }
 
+// m_p is NULL when file_list_open found no such folder, and after Free()
+// (file_list_close nulls it through the reference). Treat NULL as an empty
+// list so scripts that skip the check don't crash the game.
 class FS_file_list
 {
 	xr_vector<LPSTR>* m_p;
@@ -42,12 +45,13 @@ public :
 	{
 	}
 
-	u32 Size() { return m_p->size(); }
-	LPCSTR GetAt(u32 idx) { return m_p->at(idx); }
+	u32 Size() { return m_p ? m_p->size() : 0; }
+	LPCSTR GetAt(u32 idx) { return m_p ? m_p->at(idx) : nullptr; } // nullptr reaches Lua as nil
 
 	void Free()
 	{
-		FS.file_list_close(m_p);
+		if (m_p)
+			FS.file_list_close(m_p);
 	};
 };
 
@@ -128,12 +132,33 @@ public:
 	void Sort(u32 flags);
 };
 
+extern ENGINE_API BOOL g_appLoaded;
+
+// A rescan walks the folder on disk again (slow through Wine/MO2). Script files are not added while the game
+// runs (MO2 cannot change mods then), so outside gameplay $game_scripts$ is rescanned once per process;
+// other folders and gameplay listings rescan as before. Edited scripts are still read fresh when loaded.
+static bool list_needs_rescan(LPCSTR path)
+{
+	static const bool always = strstr(Core.Params, "-fs_list_always_rescan") != nullptr;
+	static bool scripts_scanned = false;
+	if (always || g_appLoaded || xr_strcmp(path, "$game_scripts$") != 0)
+		return true;
+	if (scripts_scanned)
+		return false;
+	scripts_scanned = true;
+	return true;
+}
+
 FS_file_list_ex::FS_file_list_ex(LPCSTR path, u32 flags, LPCSTR mask)
 {
-	FS_Path* P = FS.get_path(path);
-	P->m_Flags.set(FS_Path::flNeedRescan,TRUE);
-	FS.m_Flags.set(CLocatorAPI::flNeedCheck,TRUE);
-	FS.rescan_pathes();
+	const bool rescan = list_needs_rescan(path);
+	if (rescan)
+	{
+		FS_Path* P = FS.get_path(path);
+		P->m_Flags.set(FS_Path::flNeedRescan,TRUE);
+		FS.m_Flags.set(CLocatorAPI::flNeedCheck,TRUE);
+		FS.rescan_pathes();
+	}
 
 	FS_FileSet files;
 	FS.file_list(files, path, flags, mask);
@@ -148,7 +173,8 @@ FS_file_list_ex::FS_file_list_ex(LPCSTR path, u32 flags, LPCSTR mask)
 		itm.size = it->size;
 	}
 
-	FS.m_Flags.set(CLocatorAPI::flNeedCheck,FALSE);
+	if (rescan)
+		FS.m_Flags.set(CLocatorAPI::flNeedCheck,FALSE);
 }
 
 void FS_file_list_ex::Sort(u32 flags)

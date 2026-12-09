@@ -36,8 +36,10 @@ std::vector<LeanSample> LeanPlayer::Samples(double x, double y) const
 {
 	x = (std::clamp(x, -1.0, 1.0) + 1) / .5f;
 	y = (std::clamp(y, -1.0, 1.0) + 1) / .5f;
-	const int ix = int(x), iy = int(y);
-	const double fx = x - ix, fy = y - iy;
+	const int ix = int(x);
+	const int iy = int(y);
+	const double fx = x - ix;
+	const double fy = y - iy;
 	const std::array<float, 4> weights = { float((1 - fy) * (1 - fx)), float((1 - fy) * fx), float((1 - fx) * fy), float(fy * fx) };
 	const std::array<int, 4> corners = { iy * 5 + ix, iy * 5 + ix + 1, (iy + 1) * 5 + ix, (iy + 1) * 5 + ix + 1 };
 	// At ix == 4 the ix + 1 corners fall into the next row with weight 0; they still add zero-weight samples to the sort.
@@ -81,7 +83,8 @@ std::vector<LeanSample> LeanPlayer::Samples(double x, double y) const
 }
 LeanTick LeanPlayer::Tick(double dt, const LeanRegistration& record)
 {
-	const float previous = state_.node.normalizedTime, move = float(dt);
+	const float previous = state_.node.normalizedTime;
+	const float move = float(dt);
 	state_.historyDelta = move;
 	state_.previousTime = previous;
 	state_.markerFlag = true;
@@ -103,7 +106,8 @@ LeanTick LeanPlayer::Tick(double dt, const LeanRegistration& record)
 	}
 	const float current = time / duration;
 	state_.node.normalizedTime = current;
-	const float oldRatio = std::clamp(previous, 0.f, 1.f), ratio = std::clamp(current, 0.f, 1.f);
+	const float oldRatio = std::clamp(previous, 0.f, 1.f);
+	const float ratio = std::clamp(current, 0.f, 1.f);
 	for (auto& sample : state_.samples)
 		if (sample.weight > kBlendEpsilon)
 		{
@@ -139,7 +143,8 @@ float LeanAlpha::Update(double dt, const LocomotionStateUpdate& context, bool lo
 	float result = target;
 	if (initialized)
 	{
-		const float speed = target >= cached ? 20.f : 1.f, distance = target - cached;
+		const float speed = target >= cached ? 20.f : 1.f;
+		const float distance = target - cached;
 		if (!(distance * distance < 1e-8f))
 			result = std::clamp(speed * float(dt), 0.f, 1.f) * distance + cached;
 	}

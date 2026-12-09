@@ -7,12 +7,25 @@ namespace BodycamReference
 {
 PackedTransform ComposePackedComponent(const PackedTransform& local, const PackedTransform& parent)
 {
-	const double a = local[0], b = local[1], c = local[2], d = local[3], x = parent[0], y = parent[1], z = parent[2], w = parent[3];
+	const double a = local[0];
+	const double b = local[1];
+	const double c = local[2];
+	const double d = local[3];
+	const double x = parent[0];
+	const double y = parent[1];
+	const double z = parent[2];
+	const double w = parent[3];
 	PackedTransform out = { ((x * d + w * a) + y * c) - z * b, ((w * b - x * c) + y * d) + z * a, ((x * b + w * c) - y * a) + z * d,
 		((w * d - x * a) - y * b) - z * c };
-	const double vx = local[4] * parent[8], vy = local[5] * parent[9], vz = local[6] * parent[10];
-	const double cx = y * vz - z * vy, cy = z * vx - x * vz, cz = x * vy - y * vx;
-	const double tx = cx + cx, ty = cy + cy, tz = cz + cz;
+	const double vx = local[4] * parent[8];
+	const double vy = local[5] * parent[9];
+	const double vz = local[6] * parent[10];
+	const double cx = y * vz - z * vy;
+	const double cy = z * vx - x * vz;
+	const double cz = x * vy - y * vx;
+	const double tx = cx + cx;
+	const double ty = cy + cy;
+	const double tz = cz + cz;
 	out[4] = ((tx * w + vx) + (y * tz - z * ty)) + parent[4];
 	out[5] = ((ty * w + vy) + (z * tx - x * tz)) + parent[5];
 	out[6] = ((tz * w + vz) + (x * ty - y * tx)) + parent[6];
@@ -22,10 +35,23 @@ PackedTransform ComposePackedComponent(const PackedTransform& local, const Packe
 }
 PackedTransform RelativePackedTransform(const PackedTransform& a, const PackedTransform& b)
 {
-	const double ax = a[0], ay = a[1], az = a[2], aw = a[3], x = -b[0], y = -b[1], z = -b[2], w = b[3];
-	const double dx = a[4] - b[4], dy = a[5] - b[5], dz = a[6] - b[6];
-	const double tx = (y * dz - dy * z) * 2, ty = (z * dx - x * dz) * 2, tz = (x * dy - dx * y) * 2;
-	const double cx = y * tz - ty * z, cy = z * tx - x * tz, cz = x * ty - tx * y;
+	const double ax = a[0];
+	const double ay = a[1];
+	const double az = a[2];
+	const double aw = a[3];
+	const double x = -b[0];
+	const double y = -b[1];
+	const double z = -b[2];
+	const double w = b[3];
+	const double dx = a[4] - b[4];
+	const double dy = a[5] - b[5];
+	const double dz = a[6] - b[6];
+	const double tx = (y * dz - dy * z) * 2;
+	const double ty = (z * dx - x * dz) * 2;
+	const double tz = (x * dy - dx * y) * 2;
+	const double cx = y * tz - ty * z;
+	const double cy = z * tx - x * tz;
+	const double cz = x * ty - tx * y;
 	std::array<double, 3> reciprocal;
 	for (unsigned i = 0; i < 3; ++i)
 		reciprocal[i] = std::abs(b[i + 8]) <= double(1e-8f) ? 0 : 1 / b[i + 8];
@@ -52,7 +78,9 @@ PackedTransform BlendSkeletalControl(const PackedTransform& x, const PackedTrans
 	return NormalizePackedTransform(out);
 }
 FreshFootRoot::FreshFootRoot(std::vector<int> parents, unsigned target, bool admitted)
-	: parents_(std::move(parents)), target_(target), admitted_(admitted)
+	: parents_(std::move(parents)),
+	  target_(target),
+	  admitted_(admitted)
 {
 	if (parents_.empty() || parents_[0] != -1)
 		throw std::invalid_argument("Foot-root hierarchy must start with its only root");

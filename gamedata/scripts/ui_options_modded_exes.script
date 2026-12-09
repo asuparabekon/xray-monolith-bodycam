@@ -73,12 +73,34 @@ function on_xml_read()
 					id      = "monitor",
 					type    = "list",
 					val     = 0,
+					def     = "Auto",
 					cmd     = "vid_monitor",
 					content = {cont_vid_monitor},
 					no_str  = true,
 					restart = true,
 				})
 				need_init_opt_coder = true
+			end
+		end
+
+		-- DLSS / DLAA (r__upscaler, applied on vid_restart), right after the resolution
+		if basic and basic.gr then
+			for i, row in ipairs(basic.gr) do
+				if row.id == "resolution" then
+					if not (basic.gr[i + 1] and basic.gr[i + 1].id == "upscaler") then
+						table.insert(basic.gr, i + 1, {
+							id      = "upscaler",
+							type    = "list",
+							val     = 0,
+							cmd     = "r__upscaler",
+							content = {{"off", "Off"}, {"dlaa", "DLAA"}, {"quality", "DLSS Quality"}, {"balanced", "DLSS Balanced"}, {"performance", "DLSS Performance"}},
+							no_str  = true,
+							vid     = true,
+						})
+						need_init_opt_coder = true
+					end
+					break
+				end
 			end
 		end
 

@@ -12,35 +12,35 @@ class ENGINE_API CSecondVPParams //--#SM+#-- +SecondVP+
 {
 	std::atomic<bool> isActive{ false };
 	std::atomic<u32> m_svp_session{ 0 };
-	u8 frameDelay;  // Ia eaeii eaa?a n iiiaioa i?ioeiai ?aiaa?a ai aoi?ie au?ii?o iu ia?i?i iiaue
-					  //(ia ii?ao auou iaiuoa 2 - ea?aue aoi?ie eaa?, ?ai aieuoa oai aieaa ieceee FPS ai aoi?ii au?ii?oa)
+	std::atomic<u8> frameDelay{ 2 }; // the second viewport renders every frameDelay-th frame (at least 2, every other frame); higher lowers its FPS
 
 public:
-	bool isCamReady; // Oeaa aioiaiinoe eaia?u (FOV, iiceoey, e o.i) e ?aiaa?o aoi?iai au?ii?oa
+	std::atomic<bool> isCamReady{ false }; // the second viewport camera (FOV, position, ...) is ready to render
 
 	IC bool IsSVPActive() const { return isActive.load(std::memory_order_acquire); }
 	IC u32 GetSVPSession() const { return m_svp_session.load(std::memory_order_acquire); }
-	IC bool SnapshotExact(u32 frame, u32 session, u32 current) const
-	{
-		return frame == current && session == GetSVPSession();
-	}
+	IC bool SnapshotExact(u32 frame, u32 session, u32 current) const { return frame == current && session == GetSVPSession(); }
 	IC bool SnapshotRecent(u32 frame, u32 session, u32 current) const
 	{
 		const bool fresh = frame != u32(-1) && (frame == current || frame + 1 == current);
 		return fresh && session == GetSVPSession();
 	}
 	void SetSVPActive(bool bState);
-	bool    IsSVPFrame();
+	bool IsSVPFrame();
 
-	IC u8 GetSVPFrameDelay() { return frameDelay; }
-	void  SetSVPFrameDelay(u8 iDelay)
+	IC u8 GetSVPFrameDelay() const { return frameDelay.load(std::memory_order_relaxed); }
+	void SetSVPFrameDelay(u8 iDelay)
 	{
-		frameDelay = iDelay;
-		clamp<u8>(frameDelay, 2, u8(-1));
+		clamp<u8>(iDelay, 2, u8(-1));
+		frameDelay.store(iDelay, std::memory_order_relaxed);
 	}
 
 	// true PiP additions
-	struct Lens { Fmatrix m_W; float radius; };
+	struct Lens
+	{
+		Fmatrix m_W;
+		float radius;
+	};
 	enum ECameraDomain : u8
 	{
 		camera_main_eye,
@@ -54,10 +54,15 @@ public:
 	float dbg_eyepiece_r = 0.f;
 	float dbg_objective_r = 0.f;
 
-	// pip DLSS-SR scaffolding, all inert at gate 0. cached SVP scene constants refreshed at the
-	// svpCamera tail (render thread, written then read same frame) for the eval inputs
-	float svp_near = 0.f, svp_far = 0.f, svp_fov = 0.f, svp_aspect = 1.f;
-	Fvector svp_cam_pos = {}, svp_up = {}, svp_right = {}, svp_fwd = {};
+	// pip SVP scene constants refreshed at the svpCamera tail (render thread, written then read same frame)
+	float svp_near = 0.f;
+	float svp_far = 0.f;
+	float svp_fov = 0.f;
+	float svp_reticle_scale = 1.f; // authored lens-chart tangent over the capture's: reticles map lens UV through the chart
+	Fvector svp_cam_pos = {};
+	Fvector svp_up = {};
+	Fvector svp_right = {};
+	Fvector svp_fwd = {};
 	float svp_front_use_m = 0.f; // signed eyepiece to objective distance used by true PiP
 	ECameraDomain svp_camera_domain = camera_main_eye;
 	u32 svp_camera_frame = u32(-1); // render frame that published matrices[1]
@@ -66,8 +71,6 @@ public:
 	const void* svp_lens_visual = nullptr;
 	const void* svp_lens_owner = nullptr;
 	u32 svp_lens_frame = u32(-1);
-	Fvector2 svp_jitter_px = {}; // raw sub-pixel jitter baked into matrices[1].mProject, {0,0} at gate 0
-	bool m_lens_prev_valid = false; // render-thread edge state for the lens-appears reset trigger
 
 	float svp_disc_px = 0.f; // pip on-screen eyepiece disc diameter (px), learned in the lens composite
 	float svp_disc_applied = 0.f; // pip disc px the SVP target is sized to, locked at ADS-in so it never resizes mid-ADS
@@ -80,40 +83,39 @@ public:
 	float svp_panel_vcrop = 1.f; // svp_glass2.w flat-panel V-crop (1 = svp matches the panel)
 	bool svp_panel_flat = false; // a reticle_type 8 flat window drives the svp this frame
 
-	// pip nearest drawn weapon extent ahead of the objective (m), published by the svp hud drain and
-	// read by the next frame's objective camera, -1 = nothing ahead, 0 = geometry reaches the plane
-	float svp_hud_min_axial = -1.f;
+	// pip this frame's weapon extents, measured by svpCamera from the posed HUD lists before it builds the
+	// objective camera; the stamp names the frame and session they belong to
 	float svp_clipon_axial = -1.f; // far extent of a body ahead of the objective (m), -1 = none
-	u32 svp_hud_min_bones = 0; // bones the derive actually measured, 0 = whole-visual box path
-	u32 svp_hud_axis_skip = 0; // bones excluded because the sight axis passes through their box
-	u32 svp_hud_min_frame = u32(-1);
-	u32 svp_hud_min_session = 0;
+	float svp_hybrid_front = -1.f; // near extent of an engaged hybrid's capture reflex (m), -1 = none
+	u32 svp_hud_extent_frame = u32(-1);
+	u32 svp_hud_extent_session = 0;
 
-	// pip near extent of the hybrid capture reflex (m), published by the objective reflex draw and
-	// read by the next frame's near derive, -1 = no capture candidate this frame
-	float svp_hybrid_front = -1.f;
-	u32 svp_hybrid_front_frame = u32(-1);
-	u32 svp_hybrid_front_session = 0;
-	u32 svp_hybrid_front_epoch = 0;
-	u32 svp_hud_min_epoch = 0;
-
-	u32 svp_optic_epoch = 0; // pip optic identity counter, bumps on a lens visual or radius change, subscribers reseed
 	u32 svp_camera_epoch = 0; // pip camera input counter, leaves target and disc sizing untouched
 	// pip resolved per-optic optics inputs, the bus fills these once at the lens derive so one
 	// precedence and one eps gate govern every consumer instead of each re-reading the raw cvars
 	Fvector4 svp_opt_offset = { 0.f, 0.f, 0.f, 0.f }; // xy lateral zw front/radius (eyepiece radii), authored_optics gated, 0 = none
 	float svp_opt_obj_mm = 0.f; // objective clear aperture mm, the spec cvar then the authored w fallback, 0 = none
-	bool svp_alt_sight = false; // aimed on a non scope sight, the fit latch freezes on the wrong pose
 	float svp_zoom_pub = 0.f; // raise transient free zoom for the svp camera, 0 = unset falls back to hud_params.y
-	float svp_eyebox_rad = 0.f; // eyebox half angle (rad) from the real exit pupil and eye relief
-	float svp_shadow_gain = 0.f; // swing envelope 0..1, hard weapon motion sweeps the crescent in
+	float svp_shadow_gain = 0.f; // the lever throw's shadow, 0..1
 	u32 svp_lever_ms = 0; // pip lever throw stamp, a click flip pulses the transition shadow for the throw
-	float svp_swing_x = 0.f, svp_swing_y = 0.f; // latched swing side unit vector for the crescent
+	// latched swing side unit vector for the crescent
+	float svp_swing_x = 0.f;
+	float svp_swing_y = 0.f;
 	float svp_mag = 0.f; // current scope magnification for the zoom scaled trigger, 0 unknown
-	float svp_fov_scale = 1.f; // config zoom factors ride the 75 base, this rescales them to the live fov, 1 for script authored
-	float svp_aim_fov = 0.f; // steady wide main view fov (deg) through a pip scope, the mag reads it so recoil fov punches never wobble it, 0 unset
-	bool svp_authored_mag = false; // pip flat optic carries authored mags, keep the clean optical mag not the panel subtense ratio
+	float svp_aim_fov = 0.f; // optical reference FOV (deg): authored base or script-command calibration, 0 unset
 	bool svp_min_75base = false; // pip the min zoom bound was computed in the 75 base so it rescales to the aim fov
+
+	// pip optic identity stamped into the pose and sight records; generation alone names a publication
+	struct OpticStamp
+	{
+		bool typed = false;
+		bool valid = false;
+		u32 generation = 0;
+		bool Matches(const OpticStamp& other) const
+		{
+			return typed == other.typed && (!typed || (valid && other.valid && generation == other.generation));
+		}
+	};
 
 	// logic flags a broken cheek weld while render owns the eye follower
 	std::atomic<bool> svp_eye_tracking_suspended{ false };
@@ -127,11 +129,7 @@ public:
 		float fire_ray_zero = 0.f;
 		bool fire_ray_target_valid = false;
 		u16 weapon_id = u16(-1);
-		bool optic_typed = false;
-		bool optic_config_valid = false;
-		u32 optic_context_token = 0;
-		u32 optic_config_generation = 0;
-		u32 optic_route_epoch = 0;
+		OpticStamp optic;
 		u32 frame = u32(-1);
 		u32 session = 0;
 		Fvector muzzle_pos = {};
@@ -155,17 +153,17 @@ public:
 		u8 root_role = 0;
 		bool root_local_valid = false;
 		float lens_radius = 0.f;
-		bool optic_typed = false;
-		bool optic_config_valid = false;
-		u32 optic_context_token = 0;
-		u32 optic_config_generation = 0;
-		u32 optic_route_epoch = 0;
+		OpticStamp optic;
 		u32 frame = u32(-1);
 		u32 session = 0;
-		u32 optic_epoch = 0;
 	};
 
-	struct FireTrace { Fvector pos; Fvector dir; u32 time_ms; };
+	struct FireTrace
+	{
+		Fvector pos;
+		Fvector dir;
+		u32 time_ms;
+	};
 
 	enum EOpticFieldType : u8
 	{
@@ -182,7 +180,6 @@ public:
 
 	enum EOpticFieldId : u8
 	{
-		optic_field_schema_version,
 		optic_field_context_token,
 		optic_field_context,
 		optic_field_weapon,
@@ -219,6 +216,13 @@ public:
 		optic_field_pupil_field_high,
 		optic_field_transmission,
 		optic_field_twilight_strength,
+		optic_field_glass_tint_r,
+		optic_field_glass_tint_g,
+		optic_field_glass_tint_b,
+		optic_field_glass_tint_strength,
+		optic_field_lens_coating,
+		optic_field_apparent_field_tangent,
+		optic_field_bitmap_field_tangent,
 		optic_field_physical_min,
 		optic_field_physical_max,
 		optic_field_eye_coupling,
@@ -273,7 +277,6 @@ public:
 	using OpticFieldDescriptorArray = OpticFieldDescriptor[optic_field_count];
 	static const OpticFieldDescriptorArray& OpticFieldDescriptors();
 	static LPCSTR OpticFieldTypeName(EOpticFieldType type);
-	static LPCSTR OpticSchemaHash();
 
 	enum EOpticConfigValue : u8
 	{
@@ -300,6 +303,13 @@ public:
 		optic_pupil_field_high,
 		optic_transmission,
 		optic_twilight_strength,
+		optic_glass_tint_r,
+		optic_glass_tint_g,
+		optic_glass_tint_b,
+		optic_glass_tint_strength,
+		optic_lens_coating,
+		optic_apparent_field_tangent,
+		optic_bitmap_field_tangent,
 		optic_physical_min,
 		optic_physical_max,
 		optic_eye_coupling,
@@ -340,7 +350,6 @@ public:
 		u32 weapon_id = 0;
 		u32 context_token = 0;
 		u32 generation = 0;
-		u32 route_epoch = 0;
 		u32 frame = u32(-1);
 		u32 session = 0;
 		u64 fingerprint = 0;
@@ -364,7 +373,16 @@ public:
 		float pupil_field_low = 0.55f;
 		float pupil_field_high = 0.55f;
 		float transmission = 1.f;
-		float twilight_strength = 0.35f;
+		float twilight_strength = 1.f;
+		float glass_tint_r = 1.f;
+		float glass_tint_g = 1.f;
+		float glass_tint_b = 1.f;
+		float glass_tint_strength = 0.f;
+		// The lens reflection profile: coating row of the glass shading (scope_glass_coating_lut.h); zero is the
+		// universal default.
+		u8 lens_coating = 0;
+		float apparent_field_tangent = .175f; // tan(half apparent field), independent of viewmodel presentation.
+		float bitmap_field_tangent = .16f; // Legacy bitmap reference chart; independent of the optical scene field.
 		float physical_min = 0.f;
 		float physical_max = 0.f;
 		bool eye_coupling = true;
@@ -388,21 +406,9 @@ public:
 	{
 		OpticConfig accepted;
 		u32 base_generation = 0;
-		u64 base_fingerprint = 0;
 	};
 
-	static constexpr u32 optic_api_min = 3;
-	static constexpr u32 optic_api_max = 3;
-	static constexpr u32 optic_schema_min = 3;
-	static constexpr u32 optic_schema_max = 3;
-	static constexpr u32 optic_api_version = 3;
-	static constexpr u32 optic_schema_version = 3;
-	static bool MatchesOpticConfig(const WeaponPoseSnapshot& pose,
-		const OpticConfig& config);
-	static bool MatchesOpticConfig(const SightSnapshot& sight,
-		const OpticConfig& config);
-	static bool SameOpticConfig(const WeaponPoseSnapshot& pose,
-		const SightSnapshot& sight);
+	static OpticStamp StampOf(const OpticConfig& config) { return { config.typed_route, config.valid, config.generation }; }
 	void PublishWeaponPose(const WeaponPoseSnapshot& pose);
 	bool ReadWeaponPose(WeaponPoseSnapshot& pose) const;
 	void ClearWeaponPose();
@@ -411,30 +417,20 @@ public:
 	void ClearSight();
 	void AppendFireTrace(const FireTrace& trace);
 	void ReadFireTraces(FireTrace (&traces)[16]) const;
-	bool ConnectOpticApi(u32 api, u32 schema);
+	void ConnectOpticApi() { m_optic_api_connected.store(true, std::memory_order_release); }
 	void SetOpticScopeMode(u8 mode);
-	IC bool IsOpticApiConnected() const
-	{
-		return m_optic_api_connected.load(std::memory_order_acquire);
-	}
-	IC bool IsOpticApiEnabled() const
-	{
-		return m_optic_api_connected.load(std::memory_order_acquire) &&
-			m_optic_scope_mode.load(std::memory_order_acquire) > 0;
-	}
-	u32 BeginOpticContext(LPCSTR context, LPCSTR weapon, u32 weapon_id,
-		LPCSTR scope, u8 zoom_type,
-		LPCSTR identity_source, LPCSTR diagnostic_scope);
-	bool PrepareOpticConfig(u32 context_token, const OpticConfig& config,
-		OpticPublication& publication);
+	// optical metadata is shared by native and PiP rendering, capture activation stays with the viewport mode
+	IC bool IsOpticApiConnected() const { return m_optic_api_connected.load(std::memory_order_acquire); }
+	u32 BeginOpticContext(
+		LPCSTR context, LPCSTR weapon, u32 weapon_id, LPCSTR scope, u8 zoom_type, LPCSTR identity_source, LPCSTR diagnostic_scope);
+	bool PrepareOpticConfig(u32 context_token, const OpticConfig& config, OpticPublication& publication);
 	bool PublishOpticConfig(u32 context_token, const OpticPublication& publication);
 	bool ClearOpticConfig(u32 context_token);
 	void InvalidateOpticConfig();
 	bool ReadOpticConfig(OpticConfig& config) const;
 	void LatchOpticConfig(u32 frame, u32 session);
 	const OpticConfig& RenderOpticConfig() const;
-	void ReadOpticConfigState(OpticConfig& accepted, OpticConfig& active, u32& route_epoch) const;
-	IC u32 GetOpticRouteEpoch() const { return m_optic_route_epoch.load(std::memory_order_acquire); }
+	void ReadOpticConfigState(OpticConfig& accepted, OpticConfig& active) const;
 
 private:
 	mutable xrCriticalSection m_snapshot_lock;
@@ -446,24 +442,16 @@ private:
 	OpticConfig m_optic_active;
 	OpticConfig m_optic_neutral;
 	std::atomic<bool> m_optic_api_connected{ false };
-	std::atomic<u8> m_optic_scope_mode{ 0 };
-	std::atomic<u32> m_optic_route_epoch{ 1 };
+	u8 m_optic_scope_mode = 0;
 	u32 m_optic_token_counter = 0;
-	u32 m_optic_generation_counter = 0;
 	void ResetOpticConfigLocked();
 
 public:
-
-	// history reset for the eval, set by the triggers (logic + render threads), consumed render-side
-	// at the seam via exchange, atomic because the logic-thread writers race the render-thread read
-	std::atomic<bool> dlss_reset_next{ false };
-
 	// set by the double-pass, read by the hybrid IsSVPFrame when true_pip is on
 	bool m_render_pass_is_svp = false;
 
 	// pip set only when the hybrid reflex drew into rt_secondVP this frame
 	bool svp_reflex_capture_ok = false;
-	u32 svp_reflex_capture_epoch = u32(-1);
 	u32 svp_reflex_capture_session = 0;
 
 	// pip set only around the SVP water surface draw, makes ssfx_issvp read 0 so the SSS water shader
@@ -476,7 +464,6 @@ public:
 	// pip shared-shadow hook, called as accum(); if (dual_accum) dual_accum(accum), the lambda
 	// re-accumulates the shadow unit into the SVP, null for R2/R3 and when PiP is off
 	std::function<void(const std::function<void()>&)> dual_accum;
-
 };
 
 #endif

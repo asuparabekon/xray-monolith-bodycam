@@ -21,10 +21,22 @@ float ChangeDirectionCurve::Sample(float t) const
 	const unsigned i = t < .5f ? 0 : 1;
 	const auto& left = keys_[i];
 	const auto& right = keys_[i + 1];
-	const float u = (t - (i == 0 ? 0.f : .5f)) / .5f, third = 1.f / 3.f;
-	const float a = left.value, b = (.5f * left.leave) * third + a, c = right.value - (.5f * right.arrive) * third, d = right.value;
-	const float d0 = b - a, d1 = c - b, d2 = d - c, l0 = d0 * u + a, l1 = d1 * u + b, l2 = d2 * u + c;
-	const float u0 = (l1 - l0) + d0, u1 = (l2 - l1) + d1, v0 = u0 * u + a, v1 = u1 * u + b;
+	const float u = (t - (i == 0 ? 0.f : .5f)) / .5f;
+	const float third = 1.f / 3.f;
+	const float a = left.value;
+	const float b = (.5f * left.leave) * third + a;
+	const float c = right.value - (.5f * right.arrive) * third;
+	const float d = right.value;
+	const float d0 = b - a;
+	const float d1 = c - b;
+	const float d2 = d - c;
+	const float l0 = d0 * u + a;
+	const float l1 = d1 * u + b;
+	const float l2 = d2 * u + c;
+	const float u0 = (l1 - l0) + d0;
+	const float u1 = (l2 - l1) + d1;
+	const float v0 = u0 * u + a;
+	const float v1 = u1 * u + b;
 	return ((v1 - v0) + u0) * u + a;
 }
 float ChangeDirectionCurve::Alpha(float input) const
@@ -37,14 +49,16 @@ struct Edge
 {
 	unsigned previous, rule, next;
 	float duration;
+	bool custom = false; // Blend mode Custom: the change-direction curve; otherwise cubic.
 };
 constexpr Edge edges[] = { { 0, 82, 2, .7f }, { 0, 83, 4, .7f }, { 0, 84, 1, .5f }, { 1, 82, 3, .7f }, { 1, 83, 5, .7f }, { 1, 85, 0, .5f },
-	{ 2, 83, 5, .5f }, { 2, 84, 3, .7f }, { 2, 85, 0, .7f }, { 2, 86, 3, .75f }, { 3, 83, 4, .5f }, { 3, 85, 2, .7f }, { 3, 87, 2, .75f },
-	{ 3, 84, 1, .7f }, { 3, 88, 2, .75f }, { 4, 82, 3, .5f }, { 4, 84, 5, .7f }, { 4, 85, 0, .7f }, { 4, 88, 5, .75f }, { 5, 82, 2, .5f },
-	{ 5, 85, 4, .7f }, { 5, 89, 4, .75f }, { 5, 84, 1, .7f }, { 5, 86, 4, .75f } };
+	{ 2, 83, 5, .5f }, { 2, 84, 3, .7f }, { 2, 85, 0, .7f }, { 2, 86, 3, .75f, true }, { 3, 83, 4, .5f }, { 3, 85, 2, .7f },
+	{ 3, 87, 2, .75f, true }, { 3, 84, 1, .7f }, { 3, 88, 2, .75f, true }, { 4, 82, 3, .5f }, { 4, 84, 5, .7f }, { 4, 85, 0, .7f },
+	{ 4, 88, 5, .75f, true }, { 5, 82, 2, .5f }, { 5, 85, 4, .7f }, { 5, 89, 4, .75f, true }, { 5, 84, 1, .7f }, { 5, 86, 4, .75f, true } };
 }
 DirectionalMachine::DirectionalMachine(ChangeDirectionCurve curve, unsigned state, std::vector<float> weights, bool first)
-	: LocomotionMachine(6, state, std::move(weights), first, 3), curve_(curve)
+	: LocomotionMachine(6, state, std::move(weights), first, 3),
+	  curve_(curve)
 {
 }
 std::optional<LocomotionTransitionChoice> DirectionalMachine::SelectTransition(bool)
@@ -58,7 +72,7 @@ std::optional<LocomotionTransitionChoice> DirectionalMachine::SelectTransition(b
 		if (e.previous == currentState_ && rules[e.rule - 82])
 		{
 			selected_.push_back(id);
-			return LocomotionTransitionChoice{ e.next, e.duration };
+			return LocomotionTransitionChoice{ e.next, e.duration, false, e.custom };
 		}
 	}
 	return std::nullopt;
@@ -69,9 +83,8 @@ float DirectionalMachine::Duration(const LocomotionTransitionChoice& c, float we
 }
 LocomotionBlend DirectionalMachine::NewBlend(const LocomotionTransitionChoice& c, float duration) const
 {
-	// The .75 s transitions follow the change-direction curve.
-	CubicRangeBlend blend(c.duration == .75 ? std::function<float(float)>([curve = curve_](float x) { return curve.Alpha(x); })
-											: std::function<float(float)>{});
+	CubicRangeBlend blend(
+		c.customCurve ? std::function<float(float)>([curve = curve_](float x) { return curve.Alpha(x); }) : std::function<float(float)>{});
 	blend.SetRange(0, 1);
 	blend.SetDuration(duration);
 	return blend;
@@ -94,7 +107,8 @@ DirectionalTrace DirectionalMachine::Update(double dt, unsigned direction, doubl
 	if (!suppress)
 		for (unsigned id : selected_)
 			if (id == 2 || id == 5 || id == 6 || id == 10 || id == 15 || id == 19)
-				trace.queuedNotifies.push_back({ 14, id, edges[id].previous, edges[id].next });
+				trace.queuedNotifies.push_back({ kPivotNotify, id, edges[id].previous, edges[id].next });
+	queued_.insert(queued_.end(), trace.queuedNotifies.begin(), trace.queuedNotifies.end());
 	return trace;
 }
 }

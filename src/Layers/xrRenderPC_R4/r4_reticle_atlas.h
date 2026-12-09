@@ -1,5 +1,6 @@
 #pragma once
+#include "../xrRender/reticle_glow_settings.h"
 
 class CTexture;
-// File metadata cached until this texture is unloaded; zero when it is not an atlas.
-float reticle_atlas_glow_size(CTexture* texture);
+// The texture's reticle atlas glow settings, read once; nullptr until loaded or when it is not a current atlas.
+const ReticleGlowSettings* reticle_atlas_glow(CTexture* texture);

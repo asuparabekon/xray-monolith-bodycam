@@ -534,6 +534,8 @@ void CPHSimpleCharacter::PhDataUpdate(dReal /**step/**/)
 		if (!ph_world->IsFreezed())b_lose_control = false;
 		return;
 	}
+	if (BodycamMovementProbe::g_enabled && CastActorCharacter())
+		BodycamMovementProbe::Reader::Step(*this);
 	if (is_contact && !is_control && !b_lose_ground)
 		Disabling();
 
@@ -711,7 +713,12 @@ void CPHSimpleCharacter::PhTune(dReal step)
 		b_jumping = false;
 
 	//deside if control lost
-	if (!b_on_ground && !m_elevator_state.ClimbingState())
+	const bool bodycam_physics = BodycamMovementPhysics::Active(m_bodycam_physics);
+	if (bodycam_physics)
+		BodycamMovementPhysics::Host::Tune(*this); // Bodycam: step-down, steps
+	else
+		BodycamMovementPhysics::Stop(m_bodycam_physics);
+	if (!(bodycam_physics && m_bodycam_physics.step_down) && !b_on_ground && !m_elevator_state.ClimbingState()) // Bodycam: stock past the step height
 	{
 		const dReal* current_pos = dBodyGetPosition(m_body);
 		dVector3 dif = {
@@ -769,7 +776,7 @@ void CPHSimpleCharacter::PhTune(dReal step)
 		if (!b_lose_control || b_clamb_jump) //)&&!b_external_impulse
 			dBodyAddForce(m_body,
 			              -sidedir[0] * vProj * (500.f + 200.f * b_clamb_jump) * m_friction_factor,
-			              -m.mass * (50.f) * (!b_lose_control && !(is_contact || (b_any_contacts))), //&&!b_climb
+			              -m.mass * (50.f) * (!b_lose_control && !(is_contact || (b_any_contacts)) && !bodycam_physics), //&&!b_climb
 			              -sidedir[2] * vProj * (500.f + 200.f * b_clamb_jump) * m_friction_factor
 			);
 #ifdef DEBUG
@@ -1318,7 +1325,11 @@ void CPHSimpleCharacter::doCaptureExist(bool& do_exist)
 void CPHSimpleCharacter::SafeAndLimitVelocity()
 {
 	const float* linear_velocity = dBodyGetLinearVel(m_body);
-	if (dV_valid(linear_velocity))
+	if (BodycamMovementPhysics::Active(m_bodycam_physics) && BodycamMovementPhysics::Host::LimitVelocity(*this))
+	{
+		// Bodycam: horizontal walk cap and position fix
+	}
+	else if (dV_valid(linear_velocity))
 	{
 		dReal mag = _sqrt(
 			linear_velocity[0] * linear_velocity[0] + linear_velocity[1] * linear_velocity[1] + linear_velocity[2] *
@@ -1358,6 +1369,8 @@ void CPHSimpleCharacter::SafeAndLimitVelocity()
 			if (!fis_zero(l_limit))
 			{
 				dReal f = mag / l_limit;
+				if (BodycamMovementProbe::g_enabled) // Bodycam: F7 probe
+					BodycamMovementProbe::Clamp(*this, mag, l_limit, is_control && !b_lose_control);
 
 				if (b_lose_ground && linear_velocity[1] < 0.f && linear_velocity[1] > -default_l_limit)
 					dBodySetLinearVel(m_body, linear_velocity[0] / f, linear_velocity[1], linear_velocity[2] / f); ///f
@@ -1454,6 +1467,7 @@ void CPHSimpleCharacter::Disable()
 		dGeomGetUserData(m_hat)->pushing_b_neg = false;
 		dGeomGetUserData(m_cap)->pushing_neg = false;
 		dGeomGetUserData(m_cap)->pushing_b_neg = false;
+		BodycamMovementPhysics::Stop(m_bodycam_physics); // Bodycam: PhTune does not run while disabled
 		CPHCharacter::Disable();
 	}
 }
@@ -1720,6 +1734,8 @@ void CPHSimpleCharacter::FootProcess(dContact* c, bool& do_collide, bool bo)
 		g = g2;
 		sign = -1.f;
 	}
+	if (BodycamMovementPhysics::Host::StepContact(*this, c, do_collide, bo)) // Bodycam: steps and low edges
+		return;
 	if (m_elevator_state.ClimbingState() || !is_control || !b_clamb_jump || b_was_side_contact || b_side_contact ||
 		b_jumping || b_jump)
 	{

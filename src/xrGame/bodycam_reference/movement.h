@@ -8,7 +8,8 @@ namespace BodycamReference
 {
 struct PlanarVector
 {
-	double x = 0, y = 0;
+	double x = 0;
+	double y = 0;
 };
 struct MovementBasis
 {
@@ -26,8 +27,11 @@ struct MovementRow
 };
 struct MovementSettings
 {
-	double mappedSpeed = 0, maxWalkSpeed = 0, maxAcceleration = 0;
-	double brakingDeceleration = 0, groundFriction = 0;
+	double mappedSpeed = 0;
+	double maxWalkSpeed = 0;
+	double maxAcceleration = 0;
+	double brakingDeceleration = 0;
+	double groundFriction = 0;
 	double analogInputModifier = 0;
 };
 using MovementCurveSampler = std::function<double(unsigned, double)>;

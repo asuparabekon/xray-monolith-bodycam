@@ -12,7 +12,8 @@ FlatFloorAdjustment AdjustFlatFloorDistance(double distanceCm);
 struct FlatGroundState
 {
 	std::array<Vector, 2> targets{};
-	Vector offset{}, target{};
+	Vector offset{};
+	Vector target{};
 	std::array<float, 2> enables{};
 	double alpha = 0;
 	bool hit = false;

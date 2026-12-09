@@ -2,7 +2,13 @@
 #define svp_magsH
 #pragma once
 
-enum svp_mag_mode { svp_mag_none, svp_mag_fixed, svp_mag_continuous, svp_mag_detent };
+enum svp_mag_mode
+{
+	svp_mag_none,
+	svp_mag_fixed,
+	svp_mag_continuous,
+	svp_mag_detent
+};
 
 struct svp_mags_data
 {

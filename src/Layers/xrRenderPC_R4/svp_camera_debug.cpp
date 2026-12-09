@@ -2,7 +2,9 @@
 #include "../../Include/xrRender/DebugRender.h"
 #include "../../xrEngine/svp_crash_context.h"
 #include "../../xrEngine/svp_gameplay_cvars.h"
+#include "../../xrEngine/igame_persistent.h"
 #include "svp_camera_debug.h"
+#include "svp_camera_tracking.h"
 #include "svp_report.h"
 
 // pip scope_debug >= 2 world overlay, eyepiece (blue) objective (yellow) camera (white)
@@ -11,7 +13,8 @@ void debug_scope(Fmatrix scope_camera, const Fmatrix& projection)
 {
 	auto dbg_line = [](const Fvector& a, const Fvector& b, u32 color, bool bHud)
 	{
-		Fvector v[2] = { a, b };
+		// F8: this overlay is built in the HUD frame, the debug renderer draws world lines
+		Fvector v[2] = { Device.hud_frame_to_world(a), Device.hud_frame_to_world(b) };
 		u16 idx[2] = { 0, 1 };
 		DRender->add_lines(v, 2, idx, 1, color, bHud);
 	};
@@ -34,13 +37,15 @@ void debug_scope(Fmatrix scope_camera, const Fmatrix& projection)
 	auto draw_lens = [&](CRenderDevice::CSecondVPParams::Lens lens, u32 color)
 	{
 		draw_circle(Fmatrix(lens.m_W).mulB_43(Fmatrix().scale(lens.radius, lens.radius, 0.f)), color, true);
-		Fvector v0 = { 0, 0, 0 }, v1 = { 0, 0, 100 };
+		Fvector v0 = { 0, 0, 0 };
+		Fvector v1 = { 0, 0, 100 };
 		lens.m_W.transform(v0);
 		lens.m_W.transform(v1);
 		dbg_line(v0, v1, color, true);
 		// up-spoke, a circle + optical axis can't show a ROLL about the axis (rotationally symmetric),
 		// so draw the lens up-vector as a radial spoke, a rolled lens shows the spoke pointing off-up
-		Fvector u0 = { 0, 0, 0 }, u1 = { 0, lens.radius, 0 };
+		Fvector u0 = { 0, 0, 0 };
+		Fvector u1 = { 0, lens.radius, 0 };
 		lens.m_W.transform(u0);
 		lens.m_W.transform(u1);
 		dbg_line(u0, u1, color, true);
@@ -139,11 +144,11 @@ void debug_scope(Fmatrix scope_camera, const Fmatrix& projection)
 				s_cam_ms = Device.dwTimeGlobal;
 				Fvector ec;
 				ec.sub(scope_camera.c, p.eyepiece.m_W.c);
-				extern Fvector4 ps_s3ds_param_3;
+				const Fvector pos = Device.hud_frame_to_world(scope_camera.c); // the log keeps reporting world
 				PipMsg(
 					"[SVP-CAM] pos=(%.2f,%.2f,%.2f) fwd=(%.2f,%.2f,%.2f) vfov=%.2fdeg cam2eye=%.1fcm tube=%.1fcm frontplane=%.1fcm it=%.0f",
-					scope_camera.c.x, scope_camera.c.y, scope_camera.c.z, scope_camera.k.x, scope_camera.k.y, scope_camera.k.z,
-					rad2deg(vfov), ec.magnitude() * 100.f, tube * 100.f, front * 100.f, ps_s3ds_param_3.x);
+					pos.x, pos.y, pos.z, scope_camera.k.x, scope_camera.k.y, scope_camera.k.z,
+					rad2deg(vfov), ec.magnitude() * 100.f, tube * 100.f, front * 100.f, svp_3dss().image.x);
 			}
 		}
 	}
@@ -178,10 +183,12 @@ static void svp_3db_overlay(float fNearPlane, bool has_sight, const Fvector& sig
 		ca.sub(a, eyeW2.c);
 		Fvector cb;
 		cb.sub(b, eyeW2.c);
-		const float za = ca.dotproduct(eyeW2.k), zb = cb.dotproduct(eyeW2.k);
+		const float za = ca.dotproduct(eyeW2.k);
+		const float zb = cb.dotproduct(eyeW2.k);
 		if (za < znear && zb < znear)
 			return;
-		Fvector aa = a, bb = b;
+		Fvector aa = a;
+		Fvector bb = b;
 		if (za < znear)
 			aa.lerp(a, b, (znear - za) / (zb - za));
 		else if (zb < znear)
@@ -243,7 +250,7 @@ static void svp_3db_overlay(float fNearPlane, bool has_sight, const Fvector& sig
 	line(cpos, chp, 0xff4080ff);
 	cross(chp, D * 0.02f, 0xff4080ff);
 
-	// the raw fire axis, where bullets go with g_svp_zero 0
+	// the raw fire axis, where bullets go with convergence_limit_m 0
 	if (pose_valid)
 	{
 		Fvector faxis;
@@ -304,22 +311,97 @@ void ballistics_debug_overlay()
 	svp_3db_overlay(fNearPlane, false, zero, zero, false, zero, false, zero);
 }
 
+// pip [SVP-RATIO] the bitmap-reticle ratio against the old screen-fit estimate, the analytic disc fit
+// and the measured screen ndc extent, which agree for a settled on-axis pose
+void svp_camera_ratio_log(float ratio_magnification, float apparent_tangent, bool reference_effects)
+{
+	if (!ps_r__svp_diag)
+		return;
+	static u32 s_rat_ms = 0;
+	if (Device.dwTimeGlobal - s_rat_ms <= 1000)
+		return;
+	s_rat_ms = Device.dwTimeGlobal;
+	const auto& mm = Device.matrices[0];
+	const auto& params = Device.m_SecondViewport;
+	// a disc projects to NDC height 2*r*_22/depth
+	// F8: measured against the HUD-frame eyepiece, so through the HUD view
+	Fmatrix eyeW0;
+	eyeW0.invert(Device.mViewHud);
+	Fvector camfwd;
+	camfwd.set(eyeW0.k);
+	camfwd.normalize();
+	Fvector eyed;
+	eyed.sub(params.eyepiece.m_W.c, eyeW0.c);
+	const float lens_depth = eyed.dotproduct(camfwd);
+	const float ndc_height = (lens_depth > EPS) ? (2.f * params.eyepiece.radius * mm.mProjectHud._22 / lens_depth) : 0.f;
+	const bool analytic_ok = params.eyepiece.radius > EPS && lens_depth > EPS && _valid(ndc_height) && ndc_height > 1e-4f;
+	const float ratio_analytic = analytic_ok ? (2.f / ndc_height) : 0.f;
+	// the legacy flat-panel flag, reported without changing the optical field
+	const bool flat_window = svp_flat_window() && params.svp_disc_px > 1.f;
+	Fvector4 top, bot;
+	Fmatrix m_WVP = Fmatrix().mul(mm.mProjectHud, Fmatrix().mul(Device.mViewHud, params.eyepiece.m_W));
+	m_WVP.transform(top, { 0, params.eyepiece.radius, 0, 1 });
+	m_WVP.transform(bot, { 0, -params.eyepiece.radius, 0, 1 });
+	top.div(top.w);
+	bot.div(bot.w);
+	float meas_h = abs(top.y - bot.y);
+	if (!_valid(meas_h) || meas_h < 0.001f)
+		meas_h = 0.001f;
+	float hf, ha, hn, hff;
+	Fmatrix(mm.mProjectHud).decompose_projection(hf, ha, hn, hff); // the method is not const
+	PipMsg("[SVP-RATIO] meas %.3f analytic %.3f final %.3f flat %d p3y %.1f measH %.3f ndcH %.3f depth "
+		   "%.1fcm r %.2fcm aim %.2f ok %d hfov %.1f apparentTangent %.4f referenceCurrent %d "
+		   "lensFrame %u frame %u",
+		2.f / meas_h, ratio_analytic, ratio_magnification, (int)flat_window, svp_3dss().image.y, meas_h, ndc_height, lens_depth * 100.f,
+		params.eyepiece.radius * 100.f, g_pGamePersistent->m_pGShaderConstants->hud_params.x, (int)analytic_ok,
+		rad2deg(hf), apparent_tangent, (int)reference_effects, params.svp_lens_frame, Device.dwFrame);
+}
+
+// pip [SVP-BASIS] the eyepiece basis before and after the rigid repair, every main-eye fallback logged
+void svp_camera_basis_log(const Fmatrix& raw, const Fmatrix& camera, const char* forward_lane, const char* basis_lane, bool flipped,
+	bool main_fallback, u32 camera_session)
+{
+	static u32 s_basis_ms = 0;
+	if (!ps_r__svp_cop_diag || (!main_fallback && Device.dwTimeGlobal - s_basis_ms <= 500))
+		return;
+	s_basis_ms = Device.dwTimeGlobal;
+	Fvector raw_len;
+	raw_len.set(raw.i.magnitude(), raw.j.magnitude(), raw.k.magnitude());
+	Fvector raw_dot;
+	raw_dot.set(raw.i.dotproduct(raw.j), raw.i.dotproduct(raw.k), raw.j.dotproduct(raw.k));
+	Fvector raw_cross;
+	raw_cross.crossproduct(raw.i, raw.j);
+	const float raw_hand = raw_cross.dotproduct(raw.k);
+	Fvector final_cross;
+	final_cross.crossproduct(camera.i, camera.j);
+	PipMsg("[SVP-BASIS] rawLen=(%.4f,%.4f,%.4f) rawDot=(%.4f,%.4f,%.4f) rawHand=%.4f "
+		   "finalDot=(%.4f,%.4f,%.4f) finalHand=%.4f forward=%s basis=%s flipped=%d fallback=%d session=%u "
+		   "epoch=%u frame=%u",
+		raw_len.x, raw_len.y, raw_len.z, raw_dot.x, raw_dot.y, raw_dot.z, raw_hand, camera.i.dotproduct(camera.j),
+		camera.i.dotproduct(camera.k), camera.j.dotproduct(camera.k), final_cross.dotproduct(camera.k), forward_lane, basis_lane,
+		flipped ? 1 : 0, main_fallback ? 1 : 0, camera_session, Device.m_SecondViewport.svp_camera_epoch, Device.dwFrame);
+}
+
+// pip [SVP-ORIENT] lens flip check, the mesh basis vs the final svp camera basis
+void svp_camera_orient_log(const Fmatrix& camera)
+{
+	const auto& params = Device.m_SecondViewport;
+	if (!ps_r__svp_cop_diag || !(params.eyepiece.radius > EPS))
+		return;
+	static u32 s_orient_ms = 0;
+	if (Device.dwTimeGlobal - s_orient_ms <= 500)
+		return;
+	s_orient_ms = Device.dwTimeGlobal;
+	PipMsg("[SVP-ORIENT] meshUp=(%.2f,%.2f,%.2f) meshFwd=(%.2f,%.2f,%.2f) camUp=(%.2f,%.2f,%.2f) "
+		   "rollStab=%d camUp_out=(%.2f,%.2f,%.2f) camRight_out=(%.2f,%.2f,%.2f) camFwd_out=(%.2f,%.2f,%.2f)",
+		params.eyepiece.m_W.j.x, params.eyepiece.m_W.j.y, params.eyepiece.m_W.j.z, params.eyepiece.m_W.k.x, params.eyepiece.m_W.k.y,
+		params.eyepiece.m_W.k.z, Device.vCameraTop.x, Device.vCameraTop.y, Device.vCameraTop.z, ps_r__svp_roll_stabilize, camera.j.x,
+		camera.j.y, camera.j.z, camera.i.x, camera.i.y, camera.i.z, camera.k.x, camera.k.y, camera.k.z);
+}
+
 void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 {
-	extern float g_pip_scope_min_mag, g_pip_scope_max_mag;
 	const auto& params = Device.m_SecondViewport;
-	const auto& ratio_magnification = frame.ratio_magnification;
-	const auto& ratio_cap = frame.ratio_cap;
-	const auto& scope_magnification = frame.scope_magnification;
-	const auto& svp_fov = frame.svp_fov;
-	const auto& vFov = frame.vFov;
-	const auto& m_W_svpcam = frame.m_W_svpcam;
-	const auto& principal_ndc = frame.principal_ndc;
-	const auto& eye_sample = frame.eye_sample;
-	const auto& registration_valid = frame.registration_valid;
-	const auto& entrance_ray_mode = frame.entrance_ray_mode;
-	const auto& camera_session = frame.camera_session;
-	const auto& fNearPlane = frame.fNearPlane;
 	// pip snapshot the svp runtime state into the crash-context ring for tester crash logs
 	{
 		auto& vp = Device.m_SecondViewport;
@@ -335,58 +417,50 @@ void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 		svp_crash_context_push(cf);
 	}
 
-	// pip optics diagnostic: throttled [SVPCOP] log of the camera center-of-projection offset from the
-	// eye, settled frames only (ADS transitions blow up ratio_magnification)
-	if (ps_r__svp_cop_diag && params.eyepiece.radius > EPS && ratio_magnification > 1.0f && ratio_magnification < ratio_cap)
+	// pip [SVP-CAM]/[SVP-RAY] the camera domain, near plane and objective registration this frame
+	if (scope_svp_enabled >= 2)
 	{
-		static u32 s_last_ms = 0;
-		static float s_last_mag = 0.f;
-		const float eff_mag = ratio_magnification * scope_magnification;
-		const bool mag_moved = (s_last_mag < EPS) || (fabsf(eff_mag - s_last_mag) > 0.03f * s_last_mag);
-		if (Device.dwTimeGlobal - s_last_ms > 400 || mag_moved)
+		static u32 s_frontcam_ms = 0;
+		if (ps_r__svp_cop_diag && Device.dwTimeGlobal - s_frontcam_ms > 500)
 		{
-			s_last_ms = Device.dwTimeGlobal;
-			s_last_mag = eff_mag;
-			Fmatrix eyeW;
-			eyeW.invert(Device.matrices[0].mView);
-			Fvector camdir;
-			camdir.set(eyeW.k);
-			camdir.normalize();
-			Fvector d;
-			d.sub(m_W_svpcam.c, eyeW.c);
-			const float fwd = d.dotproduct(camdir);
-			Fvector fwd_v;
-			fwd_v.set(camdir);
-			fwd_v.mul(fwd);
-			Fvector lat_v;
-			lat_v.sub(d, fwd_v);
-			Fvector eyefwd;
-			eyefwd.set(params.eyepiece.m_W.k);
-			eyefwd.normalize();
-			Fvector od;
-			od.sub(params.objective.m_W.c, params.eyepiece.m_W.c);
-			// signed scope cant vs world up, proves whether lean actually rolls the weapon on a rig
-			float cant = 0.f;
-			{
-				Fvector jup;
-				jup.set(params.eyepiece.m_W.j);
-				jup.normalize();
-				Fvector lvl;
-				lvl.set(0.f, 1.f, 0.f);
-				lvl.mad(eyefwd, -lvl.dotproduct(eyefwd));
-				if (lvl.magnitude() > EPS)
-				{
-					lvl.normalize();
-					Fvector cx;
-					cx.crossproduct(lvl, jup);
-					cant = rad2deg(atan2f(cx.dotproduct(eyefwd), lvl.dotproduct(jup)));
-				}
-			}
-			PipMsg(
-				"[SVPCOP] mode=%d mag=%.3f eff=%.3f min=%.3f max=%.3f ratio=%.3f svpfov=%.2f vfov=%.2f cop_cm=%.2f fwd_cm=%.2f lat_cm=%.2f eye_r_cm=%.2f obj_fwd_cm=%.2f obj_r_cm=%.2f cant=%.1f",
-				scope_svp_enabled, scope_magnification, eff_mag, g_pip_scope_min_mag, g_pip_scope_max_mag, ratio_magnification, svp_fov,
-				rad2deg(vFov), d.magnitude() * 100.f, fwd * 100.f, lat_v.magnitude() * 100.f, params.eyepiece.radius * 100.f,
-				od.dotproduct(eyefwd) * 100.f, params.objective.radius * 100.f, cant);
+			s_frontcam_ms = Device.dwTimeGlobal;
+			const SSvpEyeSample& eye_sample = frame.eye_sample;
+			const auto& registration = frame.registration;
+			Fvector ax;
+			ax.set(params.eyepiece.m_W.k);
+			ax.normalize_safe();
+			Fvector axis_center;
+			axis_center.mad(params.eyepiece.m_W.c, ax, params.svp_front_use_m);
+			Fvector eye_to_eyepiece;
+			eye_to_eyepiece.sub(params.eyepiece.m_W.c, frame.main_eye);
+			const float eye_axial = eye_to_eyepiece.dotproduct(ax);
+			Fvector eye_axis;
+			eye_axis.mad(frame.main_eye, ax, eye_axial);
+			PipMsg("[SVP-CAM] domain=%s front=%.1fcm near=%.1fcm nearMode=%s minAxial=%.4fm nearFresh=%d "
+				   "nearBones=%u nearSkip=%u hybridFront=%.4fm eyeCoupling=%d objectiveLateral=%.1fcm eyeOff=%.1fcm "
+				   "raw=(%.1f,%.1f)mm principal=(%.5f,%.5f) entranceScale=%.2f parity=%.2f enabled=%d mag=%.2f "
+				   "opticEpoch=%u cameraEpoch=%u",
+				svp_camera_domain_name(params.svp_camera_domain), params.svp_front_use_m * 100.f, frame.near_plane * 100.f,
+				frame.near_manual ? "manual" : "auto", frame.near_min_axial, frame.near_fresh ? 1 : 0, frame.hud_min_bones,
+				frame.hud_axis_skip, params.svp_hybrid_front, svp_optic_eye_coupled() ? 1 : 0,
+				params.objective.m_W.c.distance_to(axis_center) * 100.f, params.eyepiece.m_W.c.distance_to(eye_axis) * 100.f,
+				eye_sample.raw_mm.x, eye_sample.raw_mm.y, frame.principal_ndc.x, frame.principal_ndc.y, eye_sample.entrance_scale,
+				std::clamp(frame.pupil_parity, -1.f, 1.f), frame.entrance_enabled ? 1 : 0, frame.scope_magnification,
+				params.RenderOpticConfig().generation, params.svp_camera_epoch);
+			const char* ray_mode = frame.entrance_enabled ? "objective-register" : "fixed";
+			Fvector handed;
+			handed.crossproduct(frame.m_W_svpcam.i, frame.m_W_svpcam.j);
+			Fvector base_forward = params.eyepiece.m_W.k;
+			base_forward.normalize_safe();
+			PipMsg("[SVP-RAY] control=%d mode=%s registerVersion=1 raw=(%.2f,%.2f)mm eyeLocal=(%.5f,%.5f,%.5f) "
+				   "objectiveLocal=(%.5f,%.5f,%.5f) hit=(%.5f,%.5f) principal=(%.5f,%.5f) fraction=%.5f valid=%d "
+				   "inside=%d pupilMag=%.3f renderMag=%.3f fwdDot=%.5f handed=%.5f session=%u epoch=%u frame=%u",
+				2, ray_mode, eye_sample.raw_mm.x, eye_sample.raw_mm.y, frame.registration_eye_local.x, frame.registration_eye_local.y,
+				frame.registration_eye_local.z, frame.registration_objective_local.x, frame.registration_objective_local.y,
+				frame.registration_objective_local.z, registration.hit.x, registration.hit.y, frame.principal_ndc.x, frame.principal_ndc.y,
+				registration.fraction, registration.valid ? 1 : 0, registration.inside_aperture ? 1 : 0, eye_sample.entrance_scale,
+				frame.scope_magnification, base_forward.dotproduct(frame.m_W_svpcam.k), handed.dotproduct(frame.m_W_svpcam.k),
+				frame.camera_session, params.svp_camera_epoch, Device.dwFrame);
 		}
 	}
 
@@ -394,7 +468,7 @@ void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 	if (ps_r__svp_cop_diag >= 2 && params.eyepiece.radius > EPS)
 	{
 		Fmatrix vpm;
-		vpm.mul(Device.matrices[0].mProjectHud, Device.matrices[0].mView);
+		vpm.mul(Device.matrices[0].mProjectHud, Device.mViewHud); // F8: projects HUD-frame lens points
 		auto project_screen = [&](const Fvector& point, Fvector2& screen)
 		{
 			Fvector4 clip;
@@ -406,13 +480,14 @@ void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 			return _valid(screen.x) && _valid(screen.y);
 		};
 		Fvector mapped_local;
-		mapped_local.set(principal_ndc.x * params.eyepiece.radius, principal_ndc.y * params.eyepiece.radius, 0.f);
+		mapped_local.set(frame.principal_ndc.x * params.eyepiece.radius, frame.principal_ndc.y * params.eyepiece.radius, 0.f);
 		Fvector mapped_world;
 		params.eyepiece.m_W.transform_tiny(mapped_world, mapped_local);
-		Fvector camera_forward = m_W_svpcam.k;
+		Fvector camera_forward = frame.m_W_svpcam.k;
 		camera_forward.normalize_safe();
 		Fvector forward_world;
-		forward_world.mad(m_W_svpcam.c, camera_forward, 1.f);
+		forward_world.mad(frame.m_W_svpcam.c, camera_forward, 1.f);
+		forward_world = Device.hud_frame_to_world(forward_world); // the SVP view is world
 		Fmatrix svp_vpm;
 		svp_vpm.mul(Device.matrices[1].mProject, Device.matrices[1].mView);
 		Fvector4 forward_clip;
@@ -440,13 +515,16 @@ void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 			const Fvector2 applied = { mapped_screen.x - lens_screen.x, mapped_screen.y - lens_screen.y };
 			const Fvector2 residual = { mapped_screen.x - objective_screen.x, mapped_screen.y - objective_screen.y };
 			const Fvector2 rendered_residual = { rendered_screen.x - objective_screen.x, rendered_screen.y - objective_screen.y };
-			PipMsg(
-				"[SVP-AIM] lens=(%.1f,%.1f) objective=(%.1f,%.1f) target=(%.1f,%.1f)px mapped=(%.1f,%.1f) applied=(%.1f,%.1f)px geometricResidual=(%.2f,%.2f)px forwardNdc=(%.5f,%.5f) rendered=(%.1f,%.1f) renderResidual=(%.2f,%.2f)px jitter=(%.3f,%.3f)px raw=(%.2f,%.2f)mm principal=(%.5f,%.5f) valid=%d mode=%d session=%u opticEpoch=%u cameraEpoch=%u frame=%u",
+			PipMsg("[SVP-AIM] lens=(%.1f,%.1f) objective=(%.1f,%.1f) target=(%.1f,%.1f)px mapped=(%.1f,%.1f) "
+				   "applied=(%.1f,%.1f)px geometricResidual=(%.2f,%.2f)px forwardNdc=(%.5f,%.5f) "
+				   "rendered=(%.1f,%.1f) renderResidual=(%.2f,%.2f)px raw=(%.2f,%.2f)mm "
+				   "principal=(%.5f,%.5f) valid=%d mode=%d session=%u opticEpoch=%u cameraEpoch=%u frame=%u",
 				lens_screen.x, lens_screen.y, objective_screen.x, objective_screen.y, target.x, target.y, mapped_screen.x, mapped_screen.y,
 				applied.x, applied.y, residual.x, residual.y, forward_ndc.x, forward_ndc.y, rendered_screen.x, rendered_screen.y,
-				rendered_residual.x, rendered_residual.y, Device.m_SecondViewport.svp_jitter_px.x, Device.m_SecondViewport.svp_jitter_px.y,
-				eye_sample.raw_mm.x, eye_sample.raw_mm.y, principal_ndc.x, principal_ndc.y, registration_valid ? 1 : 0, entrance_ray_mode,
-				camera_session, params.svp_optic_epoch, params.svp_camera_epoch, Device.dwFrame);
+				rendered_residual.x, rendered_residual.y,
+				frame.eye_sample.raw_mm.x, frame.eye_sample.raw_mm.y, frame.principal_ndc.x, frame.principal_ndc.y,
+				frame.registration.valid ? 1 : 0, frame.entrance_enabled ? 2 : 0, frame.camera_session, params.RenderOpticConfig().generation,
+				params.svp_camera_epoch, Device.dwFrame);
 		}
 	}
 
@@ -459,8 +537,7 @@ void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 			// the sight line from the stable published copy, else the eyepiece axis
 			Fvector s_org, saxis;
 			CSecondVPParams::SightSnapshot sight;
-			const bool sight_ok = vp.ReadSight(sight) && vp.SnapshotExact(sight.frame, sight.session, Device.dwFrame) &&
-				sight.optic_epoch == vp.svp_optic_epoch;
+			const bool sight_ok = vp.ReadSight(sight) && vp.SnapshotExact(sight.frame, sight.session, Device.dwFrame);
 			if (sight_ok)
 			{
 				s_org.set(sight.position);
@@ -468,12 +545,14 @@ void svp_camera_diagnostics(const SSvpCameraDiagnostics& frame)
 			}
 			else
 			{
-				s_org.set(params.eyepiece.m_W.c);
+				s_org = Device.hud_frame_to_world(params.eyepiece.m_W.c);
 				saxis.set(params.eyepiece.m_W.k);
 			}
 			saxis.normalize_safe();
 			const bool has_obj = (params.objective.radius > EPS || params.dbg_objective_r > EPS);
-			svp_3db_overlay(fNearPlane, true, s_org, saxis, true, params.eyepiece.m_W.c, has_obj, params.objective.m_W.c);
+			// F8: the overlay draws world lines next to the world pose snapshot
+			svp_3db_overlay(frame.fNearPlane, true, s_org, saxis, true, Device.hud_frame_to_world(params.eyepiece.m_W.c), has_obj,
+				Device.hud_frame_to_world(params.objective.m_W.c));
 		}
 	}
 

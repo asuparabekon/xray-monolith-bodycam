@@ -2,6 +2,7 @@
 // and the input and fire events the engine forwards.
 #include "../xrEngine/stdafx.h"
 #include "player_hud.h"
+#include "bodycam_reference_hud_state.h"
 #include "bodycam_reference_host.h"
 #include "bodycam_reference/automatic_binding.h"
 #include "pch_script.h"
@@ -39,7 +40,8 @@ std::vector<std::string> TuningList(const char* key)
 	std::istringstream stream(BodycamReference::ReadEngineReferenceSetting(kTuningSection, key));
 	for (std::string item; std::getline(stream, item, ',');)
 	{
-		const auto begin = item.find_first_not_of(" \t"), end = item.find_last_not_of(" \t");
+		const auto begin = item.find_first_not_of(" \t");
+		const auto end = item.find_last_not_of(" \t");
 		if (begin != std::string::npos)
 			result.push_back(item.substr(begin, end - begin + 1));
 	}
@@ -60,27 +62,38 @@ std::array<double, N> TuningNumbers(const char* key)
 		throw std::invalid_argument(std::string("Trailing tuning values: ") + kTuningSection + "." + key);
 	return result;
 }
-BodycamReference::EngineReferenceTuning ReadTuning()
+// Each key is validated on its own: a bad key keeps its neutral value and is
+// reported, the other keys keep theirs.
+template <typename Read>
+void ReadTuningKey(Read&& read)
 {
-	BodycamReference::EngineReferenceTuning tuning;
 	try
 	{
-		tuning.extraReloadAliases = TuningList("extra_reload_aliases");
-		const auto pistol = TuningNumbers<3>("pistol_hip_offset_m");
-		tuning.pistolHipOffset = { pistol[0], pistol[1], pistol[2] };
-		auto& budgets = tuning.recoilBudgets;
-		budgets.pistol = TuningNumbers<1>("recoil_budget_pistol")[0];
-		budgets.smg = TuningNumbers<1>("recoil_budget_smg")[0];
-		budgets.rifle = TuningNumbers<1>("recoil_budget_rifle")[0];
-		budgets.shotgun = TuningNumbers<1>("recoil_budget_shotgun")[0];
-		budgets.sniper = TuningNumbers<1>("recoil_budget_sniper")[0];
-		tuning.scriptLayers.referenceSkipped = TuningList("reference_skipped_script_layers");
+		read();
 	}
 	catch (const std::exception& e)
 	{
-		Msg("! Reference tuning unavailable, using neutral values: %s", e.what());
-		tuning = {};
+		Msg("! Reference tuning key unavailable, using its neutral value: %s", e.what());
 	}
+}
+BodycamReference::EngineReferenceTuning ReadTuning()
+{
+	BodycamReference::EngineReferenceTuning tuning;
+	ReadTuningKey([&] { tuning.extraReloadAliases = TuningList("extra_reload_aliases"); });
+	ReadTuningKey(
+		[&]
+		{
+			const auto pistol = TuningNumbers<3>("pistol_hip_offset_m");
+			tuning.pistolHipOffset = { pistol[0], pistol[1], pistol[2] };
+		});
+	auto& budgets = tuning.recoilBudgets;
+	ReadTuningKey([&] { budgets.pistol = TuningNumbers<1>("recoil_budget_pistol")[0]; });
+	ReadTuningKey([&] { budgets.smg = TuningNumbers<1>("recoil_budget_smg")[0]; });
+	ReadTuningKey([&] { budgets.rifle = TuningNumbers<1>("recoil_budget_rifle")[0]; });
+	ReadTuningKey([&] { budgets.shotgun = TuningNumbers<1>("recoil_budget_shotgun")[0]; });
+	ReadTuningKey([&] { budgets.sniper = TuningNumbers<1>("recoil_budget_sniper")[0]; });
+	ReadTuningKey([&] { tuning.scriptLayers.referenceSkipped = TuningList("reference_skipped_script_layers"); });
+	ReadTuningKey([&] { tuning.scriptLayers.classicAdsLean = TuningList("classic_ads_lean_script_layers"); });
 	return tuning;
 }
 
@@ -122,7 +135,8 @@ void MapArm(BodycamReference::ArmCalibration& calibration, const BodycamReferenc
 	const auto end = tracks.begin() + BodycamReference::kPhysicalBoneCount;
 	for (const auto& bone : bones)
 	{
-		const auto referenceName = std::string(bone.first) + "_" + side, engineName = std::string(side) + "_" + bone.second;
+		const auto referenceName = std::string(bone.first) + "_" + side;
+		const auto engineName = std::string(side) + "_" + bone.second;
 		const auto found = std::find_if(tracks.begin(), end, [&](const auto& track) { return track.name == referenceName; });
 		if (found == end || !rig.FindBone(engineName.c_str()))
 			throw std::invalid_argument("Unsupported arm topology: " + engineName);
@@ -181,8 +195,17 @@ bool player_hud::EngineAdsCameraFromWeapon(unsigned zoomType, Fmatrix& result)
 		return false;
 	try
 	{
-		const auto name = CalibrationMotion(*m_model, AimedIdleAlias(*item, *weapon));
-		if (m_engine_ads_sample_motion != name)
+		const auto* alias = AimedIdleAlias(*item, *weapon);
+		const shared_str aliasMotion = alias && !alias->m_animations.empty() ? alias->m_animations.front().name : shared_str();
+		auto& reference = *m_reference;
+		if (!aliasMotion.size() || reference.adsMotionModel != m_model || reference.adsMotionAlias != aliasMotion)
+		{
+			reference.adsMotion = CalibrationMotion(*m_model, alias);
+			reference.adsMotionModel = m_model;
+			reference.adsMotionAlias = aliasMotion;
+		}
+		const auto& name = reference.adsMotion;
+		if (m_reference->engineAdsSampleMotion != name)
 		{
 			const EngineBasis engineBasis(kIdentityMatrix);
 			EngineSkeletonAdapter rig(*m_model->dcast_PKinematics(), engineBasis);
@@ -190,8 +213,8 @@ bool player_hud::EngineAdsCameraFromWeapon(unsigned zoomType, Fmatrix& result)
 			if (!anchor)
 				return false;
 			const auto sample = rig.SampleAuthoredPose(name.c_str());
-			m_engine_ads_sample_gun = Bodycam::FromRows(engineBasis.ToEngine(sample.Component(*anchor)));
-			m_engine_ads_sample_motion = name;
+			m_reference->engineAdsSampleGun = Bodycam::FromRows(engineBasis.ToEngine(sample.Component(*anchor)));
+			m_reference->engineAdsSampleMotion = name;
 		}
 		Fvector position, rotation, aimRotation;
 		auto* launcher = smart_cast<CWeaponMagazinedWGrenade*>(weapon);
@@ -206,7 +229,7 @@ bool player_hud::EngineAdsCameraFromWeapon(unsigned zoomType, Fmatrix& result)
 		offset.mulA_43(part);
 		offset.translate_over(position);
 		const auto hands = Bodycam::AttachTransform(item->m_measures.m_hands_attach[0], item->m_measures.m_hands_attach[1]);
-		gun.mul_43(m_engine_ads_sample_gun, ItemOffset(*item));
+		gun.mul_43(m_reference->engineAdsSampleGun, ItemOffset(*item));
 		result.mul_43(aim, offset);
 		result.mulB_43(hands);
 		result.mulB_43(gun);
@@ -223,27 +246,28 @@ bool player_hud::EngineAdsCameraFromWeapon(unsigned zoomType, Fmatrix& result)
 void player_hud::RefreshReferenceEquipment()
 {
 	using namespace BodycamReference;
-	if (!m_reference_host || !m_reference_host->HasWeaponBinding())
+	if (!m_reference->host || !m_reference->host->HasWeaponBinding())
 		return;
 	Fmatrix aim, canted;
 	if (!EngineAdsCameraFromWeapon(0, aim) || !EngineAdsCameraFromWeapon(1, canted))
 		return;
-	if (m_reference_pose_aim_motion != m_engine_ads_sample_motion)
+	if (m_reference->poseAimMotion != m_reference->engineAdsSampleMotion)
 	{
 		const auto anchor = m_model->dcast_PKinematics()->LL_GetData(m_ancors[0]).name;
-		m_reference_host->CalibrateWeapon(
-			m_engine_ads_sample_motion.c_str(), anchor.c_str(), Bodycam::ToRows(ItemOffset(*m_attached_items[0])));
-		m_reference_pose_aim_motion = m_engine_ads_sample_motion;
+		m_reference->host->CalibrateWeapon(
+			m_reference->engineAdsSampleMotion.c_str(), anchor.c_str(), Bodycam::ToRows(ItemOffset(*m_attached_items[0])));
+		m_reference->poseAimMotion = m_reference->engineAdsSampleMotion;
 	}
-	if (Bodycam::ToRows(aim) == Bodycam::ToRows(m_reference_last_aim) &&
-		Bodycam::ToRows(canted) == Bodycam::ToRows(m_reference_last_canted))
+	if (Bodycam::ToRows(aim) == Bodycam::ToRows(m_reference->lastAim) &&
+		Bodycam::ToRows(canted) == Bodycam::ToRows(m_reference->lastCanted))
 		return;
-	const auto& basis = m_reference_host->Basis();
-	m_reference_host->SetEquipment(AutomaticEquipment(basis.ToReference(Bodycam::ToRows(aim)), basis.ToReference(Bodycam::ToRows(canted))));
+	const auto& basis = m_reference->host->Basis();
+	m_reference->host->SetEquipment(
+		AutomaticEquipment(basis.ToReference(Bodycam::ToRows(aim)), basis.ToReference(Bodycam::ToRows(canted))));
 	if (auto* weapon = smart_cast<CWeapon*>(m_attached_items[0]->m_parent_hud_item))
-		SeedWeaponPosition(*m_reference_host, *weapon);
-	m_reference_last_aim = aim;
-	m_reference_last_canted = canted;
+		SeedWeaponPosition(*m_reference->host, *weapon);
+	m_reference->lastAim = aim;
+	m_reference->lastCanted = canted;
 }
 
 // Binds the primary item, which the caller has checked is this weapon on both
@@ -259,8 +283,8 @@ void player_hud::BindReferenceWeapon(CWeapon& weapon)
 		auto* item = m_attached_items[0];
 		auto& rightModel = *m_model->dcast_PKinematics();
 		auto& leftModel = *m_model_2->dcast_PKinematics();
-		const auto& basis = m_reference_host->Basis();
-		const auto& rifle = m_reference_host->RifleAssets();
+		const auto& basis = m_reference->host->Basis();
+		const auto& rifle = m_reference->host->RifleAssets();
 		EngineSkeletonAdapter rightRig(rightModel, basis), leftRig(leftModel, basis);
 		const auto* idle = item->m_hand_motions->find_motion("anm_idle");
 		ArmCalibration right, left;
@@ -282,22 +306,22 @@ void player_hud::BindReferenceWeapon(CWeapon& weapon)
 		if (!EngineAdsCameraFromWeapon(0, aim) || !EngineAdsCameraFromWeapon(1, canted))
 			throw std::invalid_argument("Aimed camera unavailable");
 		const auto equipment = AutomaticEquipment(basis.ToReference(Bodycam::ToRows(aim)), basis.ToReference(Bodycam::ToRows(canted)));
-		m_reference_host->BindArms(rightModel, leftModel, right, left);
+		m_reference->host->BindArms(rightModel, leftModel, right, left);
 		ConfigureReferenceActions();
 		const auto aimMotion = CalibrationMotion(*m_model, AimedIdleAlias(*item, weapon));
-		m_reference_host->CalibrateWeapon(aimMotion.c_str(), anchorName.c_str(), Bodycam::ToRows(itemOffset));
-		m_reference_pose_aim_motion = aimMotion;
-		m_reference_host->SetEquipment(equipment);
-		SeedWeaponPosition(*m_reference_host, weapon);
-		m_reference_last_aim = aim;
-		m_reference_last_canted = canted;
+		m_reference->host->CalibrateWeapon(aimMotion.c_str(), anchorName.c_str(), Bodycam::ToRows(itemOffset));
+		m_reference->poseAimMotion = aimMotion;
+		m_reference->host->SetEquipment(equipment);
+		SeedWeaponPosition(*m_reference->host, weapon);
+		m_reference->lastAim = aim;
+		m_reference->lastCanted = canted;
 	}
 	catch (const std::exception& e)
 	{
 		UnbindReferenceWeapon();
 		Msg("! Reference weapon binding unavailable: section=%s reason=%s", weapon.cNameSect().c_str(), e.what());
 	}
-	m_reference_profile_attempted = true;
+	m_reference->profileAttempted = true;
 }
 
 // Tells the host which motion of each arm model plays for which alias of the bound weapon.
@@ -331,7 +355,7 @@ void player_hud::ConfigureReferenceActions()
 		if (id.valid())
 			aliases.push_back({ HandMotionKey(side, id.val), "anm_idle" });
 	}
-	m_reference_host->ConfigureActions(aliases,
+	m_reference->host->ConfigureActions(aliases,
 		ReadEngineReferencePacket(ReadEngineReferenceSetting(kCharacterSection, "native_action_semantics")),
 		ReferenceTuning().extraReloadAliases);
 }
@@ -340,46 +364,57 @@ void player_hud::ConfigureReferenceActions()
 void player_hud::UnbindReferenceWeapon()
 {
 	svp_reference_optics_clear();
-	m_reference_profile_attempted = false;
-	m_engine_ads_sample_motion.clear();
-	m_reference_pose_aim_motion.clear();
+	m_reference->profileAttempted = false;
+	m_reference->engineAdsSampleMotion.clear();
+	m_reference->poseAimMotion.clear();
+	m_reference->adsMotionModel = nullptr;
 	Device.reference_hud_projection_frame = u32(-1);
-	if (m_reference_host)
-		m_reference_host->UnbindWeapon();
+	if (m_reference->host)
+		m_reference->host->UnbindWeapon();
+}
+
+CActor* player_hud::ReferenceActor() const
+{
+	return m_reference->actor;
+}
+
+BodycamReference::EngineCharacterHost* player_hud::ReferenceHost() const
+{
+	return m_reference->host.get();
 }
 
 void player_hud::ResetReferenceHost()
 {
 	svp_reference_optics_clear();
-	m_reference_profile_attempted = false;
-	if (!m_reference_host)
+	m_reference->profileAttempted = false;
+	if (!m_reference->host)
 		return;
 	Device.reference_hud_projection_frame = u32(-1);
 	Bodycam::GetMotionSelection().DetachActor();
-	delete m_reference_host;
-	m_reference_host = nullptr;
-	m_reference_actor = nullptr;
+	m_reference->host.reset();
+	m_reference->actor = nullptr;
+	m_reference->actor_id = u16(-1);
 }
 
 bool player_hud::ReferenceOwnsCamera() const
 {
-	return m_reference_host && Bodycam::ReferenceActive();
+	return m_reference->host && Bodycam::ReferenceActive();
 }
 
 // True when the Reference host poses the primary item; with an item, when it is that item.
 bool player_hud::ReferenceOwnsMotion(const CHudItem* item) const
 {
-	return ReferenceOwnsCamera() && m_reference_host->HasWeaponBinding() && m_attached_items[0] &&
+	return ReferenceOwnsCamera() && m_reference->host->HasWeaponBinding() && m_attached_items[0] &&
 		(!item || m_attached_items[0]->m_parent_hud_item == item);
 }
 
 void player_hud::ReferenceSelectPlayedAction(std::uint64_t motion, const char* alias)
 {
-	if (!m_reference_host || !m_reference_host->HasWeaponBinding() || !alias)
+	if (!m_reference->host || !m_reference->host->HasWeaponBinding() || !alias)
 		return;
 	HudHandPlayback playback;
 	if (HandPlaybackSnapshot(playback) && playback.motion.val == motion)
-		m_reference_host->SelectAction(BodycamReference::HandMotionKey(playback.model, playback.motion.val), playback.generation, alias);
+		m_reference->host->SelectAction(BodycamReference::HandMotionKey(playback.model, playback.motion.val), playback.generation, alias);
 }
 
 bool player_hud::ReferenceMouse(int dx, int dy)
@@ -387,7 +422,7 @@ bool player_hud::ReferenceMouse(int dx, int dy)
 	if (!ReferenceOwnsCamera())
 		return false;
 	if (!Device.Paused())
-		m_reference_host->AddMouse(double(dx) * kMouseScale, -double(dy) * kMouseScale);
+		m_reference->host->AddMouse(double(dx) * kMouseScale, -double(dy) * kMouseScale);
 	return true;
 }
 
@@ -406,17 +441,19 @@ bool player_hud::ReferenceFire(bool firing, bool aiming, const CHudItem* item, b
 		if (firing)
 		{
 			const auto metadata = EngineRecoilMetadata(*firearm);
-			m_reference_host->ConfigureRecoil(metadata);
-			m_reference_host->BeginShot(aiming, metadata.automatic);
+			m_reference->host->ConfigureRecoil(metadata);
+			m_reference->host->BeginShot(aiming, metadata.automatic);
 		}
 		else
-			m_reference_host->StopFire(cancelled);
+			m_reference->host->StopFire(cancelled);
 		return true;
 	}
 	catch (const std::exception& error)
 	{
 		Msg("! Reference fire event failed: %s", error.what());
 	}
+	// The binding's failure path: not bound again until the weapon is equipped again.
 	UnbindReferenceWeapon();
+	m_reference->profileAttempted = true;
 	return false;
 }

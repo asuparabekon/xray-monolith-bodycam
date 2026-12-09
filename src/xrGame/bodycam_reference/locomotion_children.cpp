@@ -48,8 +48,10 @@ std::optional<ChildTransition> Select(const ChildMachineDefinition& m, unsigned 
 }
 std::array<bool, 12> DetailRuleResults(const DetailRuleInputs& in)
 {
-	const bool running = in.gait == 1 || in.gait == 2, late = float(in.stateElapsed) > .1f;
-	const float main = float(in.mainGroundedWeight), detail = float(in.detailWeight);
+	const bool running = in.gait == 1 || in.gait == 2;
+	const bool late = float(in.stateElapsed) > .1f;
+	const float main = float(in.mainGroundedWeight);
+	const float detail = float(in.detailWeight);
 	return { running && main != 1, running && main == 1, float(in.relevantRemaining[0]) == 0, in.pivot,
 		in.gait == 0 && float(in.publishedWeightGait) < 1.2f, in.pivot && late, float(in.relevantRemaining[1]) == 0,
 		float(in.relevantRemaining[2]) == 0, in.pivot && late, detail != 1, detail == 1, float(in.relevantRemaining[3]) == 0 };

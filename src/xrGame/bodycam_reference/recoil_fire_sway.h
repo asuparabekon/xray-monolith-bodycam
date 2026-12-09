@@ -6,12 +6,16 @@ namespace BodycamReference
 {
 struct FireSwayConfig
 {
-	std::array<float, 2> step{ 1.f, 1.f }, limit{};
-	double damping = 0, interpolation = 0;
+	std::array<float, 2> step{ 1.f, 1.f };
+	std::array<float, 2> limit{};
+	double damping = 0;
+	double interpolation = 0;
 };
 struct FireSwayState
 {
-	std::array<double, 2> target{}, current{}, value{};
+	std::array<double, 2> target{};
+	std::array<double, 2> current{};
+	std::array<double, 2> value{};
 	std::uint32_t shotIndex = 0;
 	float gate = 0;
 	bool holdTargets = false;

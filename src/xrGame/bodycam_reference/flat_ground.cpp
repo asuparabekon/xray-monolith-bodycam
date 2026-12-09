@@ -6,14 +6,19 @@ namespace BodycamReference
 {
 namespace
 {
-constexpr float kMinFloorDistance = 1.9f, kMaxFloorDistance = 2.4f, kFloorDistance = 2.15f;
+constexpr float kMinFloorDistance = 1.9f;
+constexpr float kMaxFloorDistance = 2.4f;
+constexpr float kFloorDistance = 2.15f;
 // The floor counts as hit from 50 cm above to 45 cm below the root.
-constexpr double kFloorSearchAbove = 50, kFloorSearchBelow = 45;
-constexpr float kPelvisRaiseSpeed = 10, kPelvisLowerSpeed = 15;
+constexpr double kFloorSearchAbove = 50;
+constexpr double kFloorSearchBelow = 45;
+constexpr float kPelvisRaiseSpeed = 10;
+constexpr float kPelvisLowerSpeed = 15;
 }
 FlatFloorAdjustment AdjustFlatFloorDistance(double distance)
 {
-	const float d = float(distance), move = d < kMinFloorDistance || d > kMaxFloorDistance ? kFloorDistance - d : 0;
+	const float d = float(distance);
+	const float move = d < kMinFloorDistance || d > kMaxFloorDistance ? kFloorDistance - d : 0;
 	return { d + move, move };
 }
 const FlatGroundState& FlatGroundPelvis::Update(double dt, double left, double right, double rootZ, double floorZ, bool walkable)

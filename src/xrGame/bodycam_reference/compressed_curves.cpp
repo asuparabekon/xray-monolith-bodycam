@@ -72,7 +72,8 @@ CompressedLocomotionCurves::CompressedLocomotionCurves(const std::vector<std::ui
 			for (std::size_t k = 0; k < count; ++k)
 			{
 				const std::uint8_t mode = mixed ? bytes[keyOffset + k] : kLinearKey;
-				const float time = scalar(times + 4 * k), value = scalar(values + stride * k);
+				const float time = scalar(times + 4 * k);
+				const float value = scalar(values + stride * k);
 				if ((mode != kConstantKey && mode != kLinearKey && mode != kCubicKey) || (k && !(time > curve.keys.back().time)))
 					throw std::invalid_argument("Curve keys must be constant, linear or cubic and ordered in time");
 				curve.keys.push_back(
@@ -100,7 +101,9 @@ float CompressedLocomotionCurves::Curve::Sample(float time) const
 	const float alpha = (time - left.time) / dt;
 	if (left.mode == kLinearKey)
 		return ((right.value - left.value) * alpha + left.value) + 0.f;
-	const float third = dt * (1.f / 3.f), c1 = third * left.leave + left.value, c2 = right.value - third * right.arrive;
+	const float third = dt * (1.f / 3.f);
+	const float c1 = third * left.leave + left.value;
+	const float c2 = right.value - third * right.arrive;
 	return CubicBezier(left.value, c1, c2, right.value, alpha) + 0.f;
 }
 NamedCurves CompressedLocomotionCurves::Sample(float time, const std::set<std::string>& names) const

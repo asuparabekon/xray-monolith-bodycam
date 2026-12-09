@@ -7,7 +7,10 @@
 #include "bodycam_reference_arms.h"
 #include "bodycam_reference/camera_intensity.h"
 #include "bodycam_reference/stance_clearance.h"
+#include <memory>
+#include <optional>
 
+class CActor;
 class CWeapon;
 
 namespace BodycamReference
@@ -49,7 +52,8 @@ struct EngineCharacterView
 {
 	CameraActorPosition actor;
 	double horizontalFov = 90;
-	bool scopeCapture = false, cameraHit = false;
+	bool scopeCapture = false;
+	bool cameraHit = false;
 	double cameraHitDistanceCm = 0;
 	// The engine's left hand relative to its right hand.
 	std::optional<EngineRowMatrix> leftHandFromRight;
@@ -61,7 +65,8 @@ struct EngineCharacterView
 		Vector hip, ads;
 	};
 	std::optional<WeaponPosition> weaponPosition;
-	bool crouched = false, lowCrouched = false;
+	bool crouched = false;
+	bool lowCrouched = false;
 	double lookDownRadians = 0;
 };
 
@@ -99,8 +104,8 @@ public:
 	bool ActionIsReload(std::uint64_t motion) const { return actions_.IsReload(motion); }
 	bool ActionPreservesAim(std::uint64_t motion) const { return actions_.PreservesAim(motion); }
 	// False when this playback of the motion has been admitted already.
-	bool AdmitAction(std::uint64_t motion, std::uint64_t generation, bool crouched, bool empty, bool aimed);
-	void SetActionSamples(std::vector<ActionSample> samples);
+	bool AdmitAction(std::uint64_t motion, std::uint64_t generation, bool crouched, bool aimed);
+	void SetActionSamples(const std::vector<ActionSample>& samples);
 	void SetReloadPhase(ReloadPhase phase);
 	AnimationCurves ActionCurves(const AnimationCurves& base) const;
 
@@ -111,9 +116,6 @@ public:
 	void AddMouse(double x, double y);
 	// Replaces the aim direction. Call before BeginFrame.
 	void SetAimControl(const Rotation&);
-	// The actor's velocity after a physics step, in Reference X/Z metres per
-	// second. The next BeginFrame takes it, once per step.
-	void ObserveVelocity(std::uint64_t physicsStep, double x, double z);
 
 	bool CompletedFrame(std::uint32_t frame) const { return completedFrame_ && *completedFrame_ == frame; }
 	void BeginFrame(std::uint32_t frame, double applicationSeconds, bool aiming, bool magnified, const CharacterMovementInput&);
@@ -160,13 +162,9 @@ private:
 	std::optional<std::uint32_t> completedFrame_;
 	std::optional<EngineCharacterPose> pose_;
 	double frameSeconds_ = 0;
-	bool aiming_ = false, magnified_ = false, firing_ = false;
-	struct Velocity
-	{
-		double x, z;
-	};
-	std::optional<Velocity> observedVelocity_;
-	std::optional<std::uint64_t> observedVelocityStep_;
+	bool aiming_ = false;
+	bool magnified_ = false;
+	bool firing_ = false;
 	CameraIntensity intensity_{ 2, 0 }; // Animation scale 2 and no regrip before the first frame.
 	StanceClearance stanceClearance_;
 };

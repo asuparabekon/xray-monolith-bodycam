@@ -15,6 +15,7 @@
 #include "aimers_bone.h"
 #include "stalker_animation_manager.h"
 #include "weapon.h"
+#include "bodycam_npc_handling.h"
 
 using MonsterSpace::SBoneRotation;
 
@@ -102,7 +103,7 @@ static inline float select_speed(float const distance, float const speed, float 
 
 void CSightManager::Exec_Look(float time_delta)
 {
-	START_PROFILE("Sight Manager")
+	START_PROFILE("Sight Manager", PROF_CAT(AI))
 		SBoneRotation& body = object().movement().m_body;
 		SBoneRotation& head = object().movement().m_head;
 
@@ -176,6 +177,8 @@ void CSightManager::Exec_Look(float time_delta)
 		                            select_speed(angle_difference(head.current.pitch, head.target.pitch), head_speed,
 		                                         m_object->aim_min_speed(), m_object->aim_min_angle(), m_object->aim_max_angle()),
 		                            time_delta);
+		if (Bodycam::NpcHandlingActive())
+			Bodycam::NpcAimEnd(object(), head, head_speed, time_delta);
 
 #ifdef DEBUG
 	if ( g_ai_dbg_sight )
@@ -244,7 +247,7 @@ void CSightManager::setup(const CSightAction& sight_action)
 
 void CSightManager::update()
 {
-	START_PROFILE("Sight Manager")
+	START_PROFILE("Sight Manager", PROF_CAT(AI))
 		if (!enabled())
 			return;
 
@@ -615,6 +618,13 @@ Fvector CSightManager::aiming_position() const
 		)
 	);
 	VERIFY(_valid(result));
+	// Bodycam NPC handling: the weapon and bone aimers point along the NPC rules' aim offset too.
+	if (Bodycam::NpcHandlingActive())
+	{
+		Fvector direction = Fvector().sub(result, object().Position());
+		Bodycam::NpcAimDirection(object(), direction);
+		result.add(object().Position(), direction);
+	}
 	return (result);
 }
 
@@ -673,10 +683,14 @@ void CSightManager::process_action(float const time_delta)
 	m_current.m_spine.m_factor = lerp(m_current.m_spine.m_factor, factors.z, s_factor_lerp_speed * time_delta);
 	VERIFY(_valid(m_current.m_spine.m_factor));
 
+	// Bodycam NPC handling: the aim pose shows the NPC rules' aim offset; the engine's head stays stock.
+	float aim_yaw = 0.f, aim_pitch = 0.f;
+	if (Bodycam::NpcHandlingActive())
+		Bodycam::NpcAimOffset(object(), aim_yaw, aim_pitch);
 	Fvector const angles =
 		Fvector().set(
-			angle_normalize_signed(-(head.current.pitch - body.current.pitch)),
-			angle_normalize_signed(-(head.current.yaw - body.current.yaw)),
+			angle_normalize_signed(-(head.current.pitch + aim_pitch - body.current.pitch)),
+			angle_normalize_signed(-(head.current.yaw + aim_yaw - body.current.yaw)),
 			angle_normalize_signed(head.current.roll - body.current.roll)
 		);
 

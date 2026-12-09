@@ -12,6 +12,7 @@
 #include "PHShell.h"
 #include "matrix_utils.h"
 #include "iphysicsshellholder.h"
+#include "../xrGame/Iscript_attachment.h"
 
 //#include "ai/stalker/ai_stalker.h"
 #include "GeometryBits.h"
@@ -62,8 +63,15 @@ static void cammera_shell_collide_callback_common(bool& do_collide, bool bo1, dC
 	dxGeomUserData* oposite_data = retrieveGeomUserData(bo1 ? c.geom.g2 : c.geom.g1);
 
 	VERIFY(my_data);
-	if (oposite_data && oposite_data->ph_ref_object == my_data->ph_ref_object)
+    if (oposite_data)
+    {
+        if (oposite_data->ph_ref_object == my_data->ph_ref_object)
 		return;
+
+        if (oposite_data->ph_ref_attachment && !oposite_data->ph_ref_attachment->GetCamCollide())
+            return;
+    }
+
 	if (c.geom.depth > camera_collision_sckin_depth / 2.f)
 		cam_collided = true;
 
@@ -98,15 +106,17 @@ static void cammera_shell_collide_callback(bool& do_collide, bool bo1, dContact&
 	dxGeomUserData* oposite_data = retrieveGeomUserData(bo1 ? c.geom.g2 : c.geom.g1);
 
 	if (oposite_data && oposite_data->ph_object && oposite_data->ph_object->CastType() == CPHObject::tpCharacter)
-    {
-        c.surface.soft_cfm = soft_cfm_for_controllers;
-        if(camera_viewport_query_depth)++camera_viewport_character_contacts;
-        if(NativeCameraSweep::IgnoreCharacterControllerContact(camera_viewport_query_depth!=0,true)){
-            ++camera_ignored_viewport_character_contacts;
-            do_collide=false;
-            return; // The actor controller owns NPC separation, not the eye rig.
-        }
-    }
+	{
+		c.surface.soft_cfm = soft_cfm_for_controllers;
+		if (camera_viewport_query_depth)
+			++camera_viewport_character_contacts;
+		if (NativeCameraSweep::IgnoreCharacterControllerContact(camera_viewport_query_depth != 0, true))
+		{
+			++camera_ignored_viewport_character_contacts;
+			do_collide = false;
+			return; // The actor controller owns NPC separation, not the eye rig.
+		}
+	}
 
 	cammera_shell_collide_callback_common(do_collide, bo1, c, material_1, material_2);
 }
@@ -122,10 +132,11 @@ static void cammera_shell_character_collide_callback(bool& do_collide, bool bo1,
 	if (!oposite_data->ph_ref_object || !(oposite_data->ph_ref_object->IsStalker()))
 		return;
 
-    if(NativeCameraSweep::IgnoreCharacterControllerContact(camera_viewport_query_depth!=0,true)){
-        ++camera_ignored_character_proxy_contacts;
-        return; // Same policy as the viewport; Classic retains both colliders.
-    }
+	if (NativeCameraSweep::IgnoreCharacterControllerContact(camera_viewport_query_depth != 0, true))
+	{
+		++camera_ignored_character_proxy_contacts;
+		return; // Same policy as the viewport; Classic retains both colliders.
+	}
 	do_collide = true;
 	c.surface.soft_cfm = soft_cfm_for_controllers;
 	cammera_shell_collide_callback_common(do_collide, bo1, c, material_1, material_2);
@@ -430,13 +441,15 @@ void collide_camera_swept(CCameraBase& camera, float viewport_near, IPhysicsShel
 	Fvector size;
 	Fmatrix transform;
 	get_camera_box(size, transform, camera, viewport_near);
-	float bx = size.x, by = size.y * 1.5f;
+	float bx = size.x;
+	float by = size.y * 1.5f;
 	if (g_clamp_actor_camera_collision)
 	{
 		bx = std::min(bx, .10f);
 		by = std::min(by, .23f);
 	}
-	const float supportY = by + size.y * .5f, supportZ = size.z * 2.f + camera_collision_sckin_depth;
+	const float supportY = by + size.y * .5f;
+	const float supportZ = size.z * 2.f + camera_collision_sckin_depth;
 	const float allowance = std::sqrt(bx * bx + supportY * supportY + supportZ * supportZ);
 	// Resolve today's anchor independently. An old safe eye must never become
 	// the spatial authority for a moving actor, even if it remains unoccupied.
@@ -490,7 +503,14 @@ void collide_camera_swept(CCameraBase& camera, float viewport_near, IPhysicsShel
 	}
 	if (releaseOffset)
 		releaseOffset->sub(camera.vPosition, requested);
-	static u32 lastReport = 0, calls = 0, queries = 0, blocked = 0, invalidAnchors = 0, limited = 0, maxQueries = 0, rebases = 0;
+	static u32 lastReport = 0;
+	static u32 calls = 0;
+	static u32 queries = 0;
+	static u32 blocked = 0;
+	static u32 invalidAnchors = 0;
+	static u32 limited = 0;
+	static u32 maxQueries = 0;
+	static u32 rebases = 0;
 	if (!diagnostics)
 	{
 		lastReport = inl_ph_world().Device().dwFrame;
@@ -508,7 +528,11 @@ void collide_camera_swept(CCameraBase& camera, float viewport_near, IPhysicsShel
 	const u32 frame = inl_ph_world().Device().dwFrame;
 	if (frame - lastReport >= 120)
 	{
-		Msg("[REFERENCE-CAMERA-SWEEP] frame=%u calls=%u queries=%u max_queries=%u blocked=%u anchor_blocked=%u limited=%u requested_y=%.6f resolved_y=%.6f release_offset=%.6f rig_radius=%.6f rig_rebases=%u requested_xz=%.6f,%.6f resolved_xz=%.6f,%.6f anchor_xyz=%.6f,%.6f,%.6f ignored_character_proxy=%u viewport_character_contacts=%u ignored_viewport_character=%u",
+		Msg("[REFERENCE-CAMERA-SWEEP] frame=%u calls=%u queries=%u max_queries=%u blocked=%u "
+			"anchor_blocked=%u limited=%u requested_y=%.6f resolved_y=%.6f release_offset=%.6f "
+			"rig_radius=%.6f rig_rebases=%u requested_xz=%.6f,%.6f resolved_xz=%.6f,%.6f "
+			"anchor_xyz=%.6f,%.6f,%.6f ignored_character_proxy=%u viewport_character_contacts=%u "
+			"ignored_viewport_character=%u",
 			frame, calls, queries, maxQueries, blocked, invalidAnchors, limited, requested.y, camera.vPosition.y,
 			releaseOffset ? releaseOffset->magnitude() : 0.f, allowance, rebases, requested.x, requested.z, camera.vPosition.x,
 			camera.vPosition.z, localAnchor.x, localAnchor.y, localAnchor.z, camera_ignored_character_proxy_contacts,

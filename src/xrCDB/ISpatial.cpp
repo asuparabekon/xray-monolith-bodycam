@@ -24,6 +24,11 @@ Fvector c_spatial_offset [8] =
 	{1, 1, 1}
 };
 
+ICollidable* ISpatial::dcast_Collidable()
+{
+	return RawOwner ? RawOwner->dcast_Collidable() : nullptr;
+}
+
 CObject* ISpatial::dcast_CObject()
 {
 	return RawOwner ? RawOwner->dcast_CObject() : nullptr;
@@ -70,7 +75,8 @@ ISpatial::ISpatial(ISpatial_DB* space, ISpatialOwner* Owner)
 
 ISpatial::~ISpatial(void)
 {
-	Unregister();
+	if (spatial.node_ptr)
+		Unregister();
 }
 
 BOOL ISpatial::spatial_inside()
@@ -99,15 +105,10 @@ BOOL verify_sp(ISpatialShared sp, Fvector& node_center, float node_radius)
 
 void ISpatial::Register()
 {
-	if (spatial.node_ptr)
+	R_ASSERT(spatial.space);
+	xrSRWLockGuard guard(&spatial.space->db_lock, false);
+	if (!spatial.node_ptr)
 	{
-		// already registered - nothing to do
-	}
-	else 
-	{
-		// register
-		R_ASSERT(spatial.space);
-		xrSRWLockGuard guard(&spatial.space->db_lock, false);
 		spatial.space->insert(this);
 		spatial.sector = 0;
 	}
@@ -115,42 +116,33 @@ void ISpatial::Register()
 
 void ISpatial::Unregister()
 {
+	if (!spatial.space)
+		return;
+	// Declare self before guard so ~ISpatial() (if this was the last ref) runs after db_lock is released.
+	ISpatialShared self;
+	xrSRWLockGuard guard(&spatial.space->db_lock, false);
 	if (spatial.node_ptr)
 	{
-		// remove
-		xrSRWLockGuard guard(&spatial.space->db_lock, false);
-        if (spatial.node_ptr)
-        {
-            spatial.space->remove(this);
-            spatial.node_ptr = nullptr;
-            spatial.sector = nullptr;
-        }
-	}
-	else
-	{
-		// already unregistered
+		self = this;
+		spatial.space->remove(self);
+		spatial.node_ptr = nullptr;
+		spatial.sector = nullptr;
 	}
 }
 
 void ISpatial::Move()
 {
+	if (!spatial.space)
+		return;
+	xrSRWLockGuard guard(&spatial.space->db_lock, false);
 	if (spatial.node_ptr)
 	{
-        xrSRWLockGuard guard(&spatial.space->db_lock, false);
-        if (spatial.node_ptr)
-        {
-            //*** check if we are supposed to correct it's spatial location
-            if (spatial_inside())
-                return;		// ???
+		//*** check if we are supposed to correct it's spatial location
+		if (spatial_inside())
+			return;		// ???
 
-            spatial.space->remove(this);
-            spatial.space->insert(this);
-        }
-	}
-	else
-	{
-		//*** we are not registered yet, or already unregistered
-		//*** ignore request
+		spatial.space->remove(this);
+		spatial.space->insert(this);
 	}
 }
 
@@ -165,7 +157,6 @@ Fvector ISpatial::OwnerSectorPoint()
     ISpatialOwner* owner = RawOwner;
     if (owner)
     {
-        ISpatialShared ptr = owner->SpatialComponent;
         result = owner->spatial_sector_point();
     }
 
@@ -188,7 +179,7 @@ void ISpatial::spatial_updatesector()
 
 	if ((FALSE == curr_sector_point.similar(spatial.last_sector_point) || spatial.sector == nullptr))
 	{
-		PROF_EVENT("spatial_updatesector");
+		PROF_EVENT("spatial_updatesector", PROF_CAT(Scene));
 		if (IRender_Sector* S = ::Render->detectSector(curr_sector_point))
 			spatial.sector = S;
 	}
@@ -237,15 +228,30 @@ ISpatial_DB::ISpatial_DB()
 
 ISpatial_DB::~ISpatial_DB()
 {
-	if (m_root)
+	m_root = nullptr;
+	rt_insert_object = nullptr;
+	// Detach every spatial entry before deleting nodes so ~ISpatial()->Unregister() never re-enters a dying DB/node.
+	for (ISpatial_NODE* N : nodes)
 	{
-		_node_destroy(m_root);
+		if (!N)
+			continue;
+		for (ISpatialShared& item : N->items)
+		{
+			if (item)
+			{
+				item->spatial.node_ptr = nullptr;
+				item->spatial.space = nullptr;
+				item->spatial.sector = nullptr;
+			}
+		}
 	}
-
 	while (!nodes.empty())
 	{
+		ISpatial_NODE* N = nodes.back();
 		nodes.pop_back();
+		xr_delete(N);
 	}
+	stat_nodes = 0;
 }
 
 void ISpatial_DB::initialize(Fbox& BB)
@@ -280,7 +286,10 @@ void ISpatial_DB::_node_destroy(ISpatial_NODE* &P)
 	stat_nodes--;
 	auto it = std::find(nodes.begin(), nodes.end(), P);
 	if (it != nodes.end())
-		nodes.erase(it);
+	{
+		*it = nodes.back();
+		nodes.pop_back();
+	}
 
 	xr_delete(P);
 }
@@ -342,6 +351,7 @@ void ISpatial_DB::insert(ISpatialShared S)
 		// Object inside our DB
 		rt_insert_object = S;
 		_insert(m_root, m_center, m_bounds);
+		rt_insert_object = nullptr;
 		VERIFY(S->spatial_inside());
 	}
 	else

@@ -31,23 +31,16 @@ static void svp_update_focal_planes()
 		e.m_W.transform(p_o);
 	}
 
-	{
-		// reproject the objective directly in front of the eyepiece (not all scopes are inline)
-		float distance = p_o.distance_to(p_e);
-		Fvector dir = { 0, 0, 1 };
-		o.m_W.transform_dir(dir);
-		p_o.set(dir.mul(distance).add(p_e));
-	}
-
 	Fvector p_d = Fvector(p_o).sub(p_e);
 
 	// each focal anchor sits one eyepiece focal length inside its end of the tube (f_e ~ the
-	// authored eye relief, symmetric focal model), the old 0.2/0.8 split stays as the cvar fallback
-	float t1 = 0.2f, t2 = 0.8f;
+	// authored eye relief, symmetric focal model), the old 0.2/0.8 split stays as the fallback
+	float t1 = 0.2f;
+	float t2 = 0.8f;
 	{
 		const float L = p_d.magnitude();
 		const float fe = svp_eye_relief_mm() * 0.001f;
-		if (ps_r__svp_focal_derive && L > EPS && fe > 0.01f)
+		if (L > EPS && fe > 0.01f)
 		{
 			t1 = clampr(fe / L, 0.05f, 0.45f);
 			t2 = clampr(1.f - fe / L, 0.55f, 0.95f);
@@ -90,26 +83,17 @@ void svp_snapshot_hud_geom()
 static void svp_optics_resolve(CSecondVPParams* p, float er)
 {
 	const auto& config = p->RenderOpticConfig();
-	Fvector4 off;
-	if (ps_r__svp_authored_optics)
-	{
-		if (config.typed_route)
-			off = config.has_objective_offset ? config.objective_offset : Fvector4{};
-		else
-			off = scope_objective_lens_offset;
-	}
-	else
-		off.set(0.f, 0.f, 0.f, 0.f);
+	const Fvector4 off = ps_r__svp_authored_optics && config.has_objective_offset ? config.objective_offset : Fvector4{};
 	p->svp_opt_offset = off;
 	float mm = 0.f;
-	const float authored_mm = config.typed_route ? (config.has_objective_mm ? config.objective_mm : 0.f) : ps_s3ds_objective_mm;
+	const float authored_mm = config.has_objective_mm ? config.objective_mm : 0.f;
 	if (authored_mm > EPS)
 		mm = authored_mm;
 	else if (off.w > EPS)
 		mm = 2000.f * off.w * er; // authored w radius in eyepiece radii to mm
 	p->svp_opt_obj_mm = mm;
 	if (ps_r__svp_stats)
-		++svp_stats_optic_resolve;
+		++svp_counters.optic_resolve;
 	if (ps_r__svp_cop_diag)
 	{
 		static u32 s_opt_ms = 0;
@@ -117,11 +101,10 @@ static void svp_optics_resolve(CSecondVPParams* p, float er)
 		{
 			s_opt_ms = Device.dwTimeGlobal;
 			PipMsg("[SVP-OPTICS] off %.2f,%.2f,%.2f,%.2f mm %.1f src %s", off.x, off.y, off.z, off.w, mm,
-				(authored_mm > EPS) ? (config.typed_route ? (config.source[CSecondVPParams::optic_objective_mm][0]
-																	? config.source[CSecondVPParams::optic_objective_mm]
-																	: "typed_default")
-														  : "legacy")
-									: ((off.w > EPS) ? "w" : "none"));
+				(authored_mm > EPS)
+					? (config.source[CSecondVPParams::optic_objective_mm][0] ? config.source[CSecondVPParams::optic_objective_mm]
+																			 : "typed_default")
+					: ((off.w > EPS) ? "w" : "none"));
 		}
 	}
 }
@@ -177,14 +160,15 @@ void CRender::deriveScopeLens()
 	viewport.svp_panel_flat = false;
 
 	// multi-lens weapons carry several scope-lens meshes, pick the visible lens nearest the camera
-	const void* best = nullptr;
+	const R_dsgraph::DSGraphItem<float, true>* best = nullptr;
 	{
 		static u32 s_lens_diag_ms = 0;
 		const bool diag = ps_r__svp_cop_diag && (Device.dwTimeGlobal - s_lens_diag_ms > 3000);
 		if (diag)
 			s_lens_diag_ms = Device.dwTimeGlobal;
 		float best_score = 1e9f;
-		const Fvector cam_p = Device.vCameraPosition;
+		// F8: the lens matrices are in the HUD frame; the branch keeps O == 0 on the exact old eye
+		const Fvector cam_p = Device.hud_frame_relative() ? Device.vCameraPositionHud : Device.vCameraPosition;
 		const Fvector cam_f = Device.vCameraDirection;
 		for (auto& N : GMBase.RGraph.mapScopeHUDSorted)
 		{
@@ -220,7 +204,7 @@ void CRender::deriveScopeLens()
 				PipMsg("[SVP-LENS] %s dist=%.1fcm fwd=%.3f r=%.1fcm box=%.1fx%.1fx%.1fcm %s", bone_vis ? "vis " : "HIDE", dist * 100.f, fwd,
 					V.sphere.R * 100.f, bd.x * 100.f, bd.y * 100.f, bd.z * 100.f, tx ? tx->cName.c_str() : "?");
 			}
-			if (!bone_vis)
+			if (!bone_vis || fwd <= 0.f)
 				continue;
 			if (dist < best_score)
 			{
@@ -245,24 +229,18 @@ void CRender::deriveScopeLens()
 		}
 	}
 
-	for (auto& N : GMBase.RGraph.mapScopeHUDSorted)
+	if (best)
 	{
-		if (&N != best)
-			continue;
-
+		const auto& N = *best;
 		// a skinned scope lens is positioned by its bone, the captured matrix is only the kinematics
 		// root, fold in the lens bone skinning matrix so the eyepiece follows the glass on ADS and sway
 		Fmatrix lensX = *GMBase.svp_pose_of(N.pMatrix);
 		CSkeletonX* sk = fast_dynamic_cast<CSkeletonX*>(N.pVisual);
-		bool lens_bone = false;
 		if (sk)
 		{
 			Fmatrix boneR;
 			if (GMBase.svp_lens_bone_of(N.pVisual, boneR) || sk->SVP_LensBoneXform(boneR))
-			{
 				lensX.mulB_43(boneR);
-				lens_bone = true;
-			}
 		}
 
 		auto& V = N.pVisual->getVisData();
@@ -283,65 +261,7 @@ void CRender::deriveScopeLens()
 		// resolve the optics bus from the fresh eyepiece, the consumers below and downstream read
 		// the record instead of the raw cvars
 		svp_optics_resolve(p, radius);
-		svp_epoch_update(N.pVisual, radius, *p);
-
-		{
-			static const void* s_root = nullptr;
-			static const void* s_visual = nullptr;
-			static u32 s_session = 0;
-			static u32 s_epoch = 0;
-			static u32 s_log_ms = 0;
-			static Fvector s_relative_c = {};
-			static Fvector s_relative_i = {};
-			static Fvector s_relative_j = {};
-			static Fvector s_relative_k = {};
-			static bool s_valid = false;
-			if (ps_r__svp_cop_diag >= 2)
-			{
-				Fmatrix root_inverse;
-				root_inverse.invert(*GMBase.svp_pose_of(N.pMatrix));
-				Fmatrix relative;
-				relative.mul_43(root_inverse, m_W);
-				Fvector relative_i = relative.i;
-				Fvector relative_j = relative.j;
-				Fvector relative_k = relative.k;
-				relative_i.normalize_safe();
-				relative_j.normalize_safe();
-				relative_k.normalize_safe();
-				const u32 session = p->GetSVPSession();
-				const bool same =
-					s_valid && s_root == N.pMatrix && s_visual == N.pVisual && s_session == session && s_epoch == p->svp_camera_epoch;
-				const bool linked = same && Device.dwTimeGlobal - s_log_ms <= 500;
-				if (!linked || Device.dwTimeGlobal - s_log_ms > 250)
-				{
-					Fvector relative_delta = {};
-					float angle_delta = 0.f;
-					if (linked)
-					{
-						relative_delta.sub(relative.c, s_relative_c);
-						const float trace =
-							relative_i.dotproduct(s_relative_i) + relative_j.dotproduct(s_relative_j) + relative_k.dotproduct(s_relative_k);
-						angle_delta = rad2deg(acosf(std::clamp((trace - 1.f) * 0.5f, -1.f, 1.f)));
-					}
-					PipMsg(
-						"[SVP-LENSREL] seed=%d dt_ms=%u relC=(%.5f,%.5f,%.5f) dRelC=(%.5f,%.5f,%.5f) relK=(%.5f,%.5f,%.5f) dAngleDeg=%.5f bone=%d root=%p visual=%p owner=%p session=%u epoch=%u frame=%u",
-						linked ? 0 : 1, linked ? Device.dwTimeGlobal - s_log_ms : 0, relative.c.x, relative.c.y, relative.c.z,
-						relative_delta.x, relative_delta.y, relative_delta.z, relative_k.x, relative_k.y, relative_k.z, angle_delta,
-						lens_bone ? 1 : 0, N.pMatrix, N.pVisual, p->svp_lens_owner, session, p->svp_camera_epoch, Device.dwFrame);
-					s_root = N.pMatrix;
-					s_visual = N.pVisual;
-					s_session = session;
-					s_epoch = p->svp_camera_epoch;
-					s_log_ms = Device.dwTimeGlobal;
-					s_relative_c = relative.c;
-					s_relative_i = relative_i;
-					s_relative_j = relative_j;
-					s_relative_k = relative_k;
-					s_valid = true;
-				}
-			}
-		}
-
+		svp_epoch_update(radius, *p);
 		// ballistics sight line publishes as one record
 		if (radius > EPS)
 		{
@@ -354,6 +274,7 @@ void CRender::deriveScopeLens()
 			Fmatrix root_inverse;
 			root_inverse.invert(*GMBase.svp_pose_of(N.pMatrix));
 			root_inverse.transform_tiny(sight.root_local_position, sight.position);
+			sight.position = Device.hud_frame_to_world(sight.position); // F8: the snapshot bus is world
 			root_inverse.transform_dir(sight.root_local_direction, sight.direction);
 			sight.root_local_direction.normalize_safe();
 			sight.root_token = reinterpret_cast<u64>(N.pMatrix);
@@ -366,13 +287,7 @@ void CRender::deriveScopeLens()
 			sight.lens_radius = radius;
 			sight.frame = Device.dwFrame;
 			sight.session = p->GetSVPSession();
-			sight.optic_epoch = p->svp_optic_epoch;
-			const auto& config = p->RenderOpticConfig();
-			sight.optic_typed = config.typed_route;
-			sight.optic_config_valid = config.valid;
-			sight.optic_context_token = config.context_token;
-			sight.optic_config_generation = config.generation;
-			sight.optic_route_epoch = config.route_epoch;
+			sight.optic = CSecondVPParams::StampOf(p->RenderOpticConfig());
 			p->PublishSight(sight);
 		}
 
@@ -387,8 +302,7 @@ void CRender::deriveScopeLens()
 		// pip flat-panel on-screen quad for the binocular brackets, plane half-extent world vectors
 		// (mesh local x = width, y = height, z = normal)
 		{
-			extern Fvector4 ps_s3ds_param_3;
-			if (ps_r__svp_flat_window && (int)ps_s3ds_param_3.y == 8)
+			if (svp_flat_window())
 			{
 				Fvector we, he;
 				m_W.transform_tiny(we, Fvector().set(bsz.x * 0.5f, 0.f, 0.f));
@@ -457,7 +371,7 @@ void CRender::deriveScopeLens()
 				p->objective.m_W.c.mad(fwd, off.z * er);
 				p->objective.m_W.c.mad(ri, off.x * er);
 				p->objective.m_W.c.mad(up, off.y * er);
-				p->objective.radius = (off.w > EPS) ? off.w * er : p->eyepiece.radius * ps_r__svp_obj_size;
+				p->objective.radius = (off.w > EPS) ? off.w * er : p->eyepiece.radius;
 				have_obj = true;
 			}
 			// authored objective already placed, else the first captured objective mesh is the next fallback
@@ -495,10 +409,11 @@ void CRender::deriveScopeLens()
 				fwd.set(p->eyepiece.m_W.k);
 				fwd.normalize();
 				p->objective.m_W = p->eyepiece.m_W;
-				const float dist_r = (geom_front > 0.f ? geom_front : svp_fallback_objective_radii) * ps_r__svp_obj_dist;
+				const float dist_r = geom_front > 0.f ? geom_front : svp_fallback_objective_radii;
 				p->objective.m_W.c.mad(fwd, p->eyepiece.radius * dist_r);
-				p->objective.radius = p->eyepiece.radius *
-					ps_r__svp_obj_size; // eyepiece-relative objective radius (one global knob): the front-node geomscan swung ~6x conflating glass vs bell housing, eyepiece radius is the only mesh-scale-stable unit
+				// eyepiece-relative objective radius: the front-node geomscan swung ~6x conflating glass vs bell housing,
+				// eyepiece radius is the only mesh-scale-stable unit
+				p->objective.radius = p->eyepiece.radius;
 			}
 			svp_update_focal_planes(); // focal-plane points for the scope shader
 
@@ -526,8 +441,8 @@ void CRender::deriveScopeLens()
 							s_detect_last = N.pVisual;
 							SLensDetection d;
 							const bool have = sk && sk->SVP_GetLensDetection(d);
-							PipMsg(
-								"[SVP-DETECT] switch=%d er=%.4f | authored z=%.2f w=%.3f mm=%.1f | live z=%.2f w=%.3f | detected ok=%d z=%.2f w=%.3f mm=%.1f src=%d",
+							PipMsg("[SVP-DETECT] switch=%d er=%.4f | authored z=%.2f w=%.3f mm=%.1f | live z=%.2f w=%.3f | detected "
+								   "ok=%d z=%.2f w=%.3f mm=%.1f src=%d",
 								ps_r__svp_measured_optics, er, p->svp_opt_offset.z, auth_w, auth_mm, live_z, live_w, (int)(have && d.ok),
 								(have && d.ok) ? d.offset.z : 0.f, (have && d.ok) ? d.offset.w : 0.f, (have && d.ok) ? d.mm : 0.f,
 								(have && d.ok) ? d.source : -1);
@@ -542,13 +457,5 @@ void CRender::deriveScopeLens()
 				}
 			}
 		}
-		break; // the first captured lens is the eyepiece
 	}
-
-	// pip DLSS reset when the lens first becomes valid (active can flip a frame before the capture),
-	// render-thread edge state, inert at gate 0
-	bool lens_valid = (Device.m_SecondViewport.eyepiece.radius > EPS);
-	if (lens_valid && !Device.m_SecondViewport.m_lens_prev_valid)
-		Device.m_SecondViewport.dlss_reset_next = true;
-	Device.m_SecondViewport.m_lens_prev_valid = lens_valid;
 }

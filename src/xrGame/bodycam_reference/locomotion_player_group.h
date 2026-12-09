@@ -8,8 +8,9 @@ namespace BodycamReference
 struct SprintPlayerState
 {
 	MarkerState marker{ 0, { kNoMarker, 0 }, { kNoMarker, 0 } };
-	SequenceMarkerHistory history;
-	bool relevanceFlag = false, rateClampInitialized = false;
+	SequenceDeltaHistory history;
+	bool relevanceFlag = false;
+	bool rateClampInitialized = false;
 	float rateClampCurrent = 0;
 	float blendWeight = 0;
 	void Initialize(const std::function<void(SprintPlayerState&)>& updateExposedInputs);
@@ -27,7 +28,8 @@ struct PlayerAssetBinding
 	unsigned nodeId;
 	std::string assetIdentity, nodeMarkerIdentity, historyIdentity;
 	std::vector<std::string> markerNames;
-	bool valid = true, skeletonValid = true;
+	bool valid = true;
+	bool skeletonValid = true;
 };
 struct PlayerGraphContext
 {

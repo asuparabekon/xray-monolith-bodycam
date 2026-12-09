@@ -1,0 +1,31 @@
+// PIP_COMPAT_PATCH svp_nearblur 20261115
+
+// one axis of the reach dilation: a tile keeps the largest CoC of any tile along the axis whose
+// disc can cover it; horizontal then vertical is conservative for the round disc
+#include "common.h"
+#include "svp_nearblur_common.h"
+
+Texture2D s_nb_tile;
+
+uniform float4 svp_nb_dilate; // xy axis, z reach in tiles, w unused
+uniform float4 svp_nb_dims; // zw tile grid size
+
+float4 main(p_screen I, float4 pos2d : SV_POSITION) : SV_Target
+{
+	int2 t = int2(pos2d.xy);
+	int2 axis = int2(svp_nb_dilate.xy);
+	int n = int(svp_nb_dilate.z);
+	int2 grid = int2(svp_nb_dims.zw);
+	float m = 0.0f;
+	for (int d = -n; d <= n; d++)
+	{
+		int2 q = t + axis * d;
+		if (any(q < 0) || any(q >= grid))
+			continue;
+		float s = s_nb_tile.Load(int3(q, 0)).x;
+		// closest pixel pair of the two tiles along this axis, one px slack for the sample footprint
+		if (s + 2.0f >= float(max(abs(d) - 1, 0) * NB_TILE))
+			m = max(m, s);
+	}
+	return float4(m, 0.0f, 0.0f, 0.0f);
+}

@@ -83,7 +83,7 @@ public:
 
 	CInifile* pLevel;
 
-    bool schedulerFlush;
+    bool schedulerFlush = false;
 public: // deferred sound events
 	struct _esound_delegate
 	{

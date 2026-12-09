@@ -48,6 +48,8 @@ public:
 	UpperFrameResult Update(const UpperFrameInput&);
 	void PublishPrimaryCurves(NamedCurves);
 	const NamedCurves& PublishedCurves() const { return published_; }
+	// PublishedCurves by name; rebuilt only after a publication.
+	const AnimationCurves& PriorCurves();
 
 private:
 	void Event(const UpperGraphEvent&);
@@ -64,7 +66,6 @@ private:
 	FreshFootRoot footPose_;
 	DetailPlayers detail_;
 	StopPlantDispatch plants_;
-	NormalIdlePoseOwner idle_;
 	RotateInPlaceLatch rotate_;
 	std::map<unsigned, RotateSequencePlayer> rotatePlayers_;
 	std::map<unsigned, float> rotateScales_;
@@ -78,6 +79,7 @@ private:
 	std::vector<RotateSequenceRecord> rotateRecords_;
 	NamedCurves published_;
 	AnimationCurves prior_;
+	bool priorStale_ = true;
 	// The frame being updated; graph events read it.
 	const UpperFrameInput* input_ = nullptr;
 };

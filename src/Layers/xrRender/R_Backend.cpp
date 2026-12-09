@@ -5,9 +5,15 @@
 
 #if defined(USE_DX10) || defined(USE_DX11)
 #include "../xrRenderDX10/dx10BufferUtils.h"
+#include "../xrRenderDX10/StateManager/dx10StateManager.h"
+#include "../xrRenderDX10/StateManager/dx10ShaderResourceStateCache.h"
+#include "../xrRenderDX10/StateManager/dx10SamplerStateCache.h"
 #endif	//	USE_DX11
 
-CBackend RCache;
+CBackend RCacheImm;
+render_context g_render_ctx_imm = { render_context::IMMEDIATE, &RCacheImm, &StateManagerImm, &SRVSManagerImm, &SSManagerImm, nullptr };
+thread_local render_context* g_render_ctx = &g_render_ctx_imm;
+xrCriticalSection g_input_layout_lock;
 
 // Create Quad-IB
 #if defined(USE_DX10) || defined(USE_DX11)

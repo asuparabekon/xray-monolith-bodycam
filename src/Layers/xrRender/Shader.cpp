@@ -120,6 +120,8 @@ ShaderElement::ShaderElement()
 	flags.isWater = FALSE;
 
 	flags.iScopeLense = 0; 	//  Redotix99: for 3D Shader Based Scopes
+	flags.bScopePhysicalGlass = FALSE;
+	flags.bScopeParticleTransfer = FALSE;
 	//	0 = eNoLense, 
 	//  1 = eBackLense, 
 	//  2 = eZwriteLense, 
@@ -225,6 +227,9 @@ void STextureList::_copy(const STextureList& Other)
 
 void Shader::_copy(Shader& Other)
 {
+#ifdef USE_DX11
+    streamHintFrame = u32(-1);
+#endif
 	for (size_t i = 0; i < SHADER_ELEMENTS_MAX; i++)
 	{
 		E[i] = Other.E[i];

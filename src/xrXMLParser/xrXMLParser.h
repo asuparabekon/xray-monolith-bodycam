@@ -102,6 +102,12 @@ private:
 
 	typedef TiXmlElement XML_ELEM;
 	TiXmlDocument m_Doc;
+
+	// Children of large parents indexed by Value() in document order; rebuilt after every (re)load.
+	struct ChildIndex;
+	XML_NODE* IndexedChild(XML_NODE* parent, LPCSTR name, int index);
+	void ResetChildIndex();
+	ChildIndex* m_child_index = nullptr;
 };
 
 #endif //xrXMLParserH

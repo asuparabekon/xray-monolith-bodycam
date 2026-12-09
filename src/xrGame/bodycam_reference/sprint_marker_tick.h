@@ -4,15 +4,10 @@ namespace BodycamReference
 {
 // Length of the sprint cycle; its marker clock wraps here.
 constexpr float kSprintCycleSeconds = .6f;
-struct SequenceMarkerHistory
-{
-	float previousTime = 0, delta = 0;
-	bool valid = false;
-};
 struct SprintMarkerResult
 {
 	MarkerState state;
-	SequenceMarkerHistory history;
+	SequenceDeltaHistory history;
 	CandidateContext context;
 	bool notifyRootMotionPending = true;
 };

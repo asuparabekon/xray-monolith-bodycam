@@ -6,6 +6,9 @@
 // AlexMX - Alexander Maksimchuk
 //-----------------------------------------------------------------------------
 #include "stdafx.h"
+#include "../xrCore/perf_alloc.h"
+#include "Render.h"
+#include "../xrCore/perf_slow_event.h"
 #include "igame_level.h"
 #include "igame_persistent.h"
 
@@ -33,6 +36,8 @@
 #include "xrSash.h"
 #include "MonitorList.h"
 #include "renderdoc_integration.h"
+#include "GameMtlLib.h"
+#include "../xrSound/steam_audio.h"
 
 extern "C" void XR_EARLY_INIT();
 
@@ -148,8 +153,12 @@ struct _SoundProcessor : public pureFrame
 	virtual void _BCL OnFrame()
 	{
 		//Msg ("------------- sound: %d [%3.2f,%3.2f,%3.2f]",u32(Device.dwFrame),VPUSH(Device.vCameraPosition));
+		PERF_SCOPE("frame_mt_entry", "sound update");
 		Device.Statistic->Sound.Begin();
-		::Sound->update(Device.vCameraPosition, Device.vCameraDirection, Device.vCameraTop);
+		// The frame's main camera: the render thread rewrites the camera fields per viewport and pass meanwhile, and a
+		// listener read mid-pass (at the world origin) cut every sound off for an update
+		::Sound->set_listener_object(g_pGameLevel ? g_pGameLevel->CurrentViewEntity() : nullptr);
+		::Sound->update(Device.frame_camera.position, Device.frame_camera.direction, Device.frame_camera.top);
 		Device.Statistic->Sound.End();
 	}
 } SoundProcessor;
@@ -172,6 +181,7 @@ ENGINE_API string_path g_sLaunchWorkingFolder;
 // startup point
 void InitEngine()
 {
+	PERF_SCOPE("boot_engine", "InitEngine()");
 	PROF_EVENT("InitEngine");
 	DevicePtr = &Device;
 
@@ -202,6 +212,7 @@ extern float g_fTimeFactor;
 
 PROTECT_API void InitSettings()
 {
+	PERF_SCOPE("boot_settings", "InitSettings()");
 	PROF_EVENT("InitSettings");
 	string_path fname;
 	FS.update_path(fname, "$game_config$", "system.ltx");
@@ -238,6 +249,7 @@ PROTECT_API void InitSettings()
 
 PROTECT_API void InitConsole()
 {
+	PERF_SCOPE("boot_console", "InitConsole()");
 	////SECUROM_MARKER_SECURITY_ON(5)
 
 #ifdef DEDICATED_SERVER
@@ -265,6 +277,7 @@ PROTECT_API void InitConsole()
 
 PROTECT_API void InitInput()
 {
+	PERF_SCOPE("boot_input", "InitInput()");
 	PROF_EVENT("InitInput");
 	BOOL bCaptureInput = FALSE;
 
@@ -278,11 +291,13 @@ void destroyInput()
 
 PROTECT_API void InitSound1()
 {
+	PERF_SCOPE("boot_sound_phase1", "InitSound1()");
 	CSound_manager_interface::_create(0);
 }
 
 PROTECT_API void InitSound2()
 {
+	PERF_SCOPE("boot_sound_phase2", "InitSound2()");
 	CSound_manager_interface::_create(1);
 }
 
@@ -320,6 +335,7 @@ void destroyEngine()
 
 void execUserScript()
 {
+	PERF_SCOPE("boot_user_config", "execUserScript()");
 	Console->Execute("default_controls");
 	Console->ExecuteScript(Console->ConfigFile);
 	// re-apply -gpu_markers / -shader_debug after user.ltx so a saved cvar value can't override them
@@ -331,7 +347,7 @@ void execUserScript()
 
 void slowdownthread(void*)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(Debug));
 
 	// Sleep (30*1000);
 	for (;;)
@@ -405,7 +421,7 @@ void DiscordLog(discord::LogLevel level, std::string message)
 
 void updateDiscordPresence()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(Network));
 
 	if (!use_discord)
 		return;
@@ -648,14 +664,20 @@ void Startup()
 	}
 
 	// Initialize APP
-	Device.Create();
+	{
+		PERF_SCOPE("boot_device_create", "Device.Create");
+		Device.Create();
+	}
 
-	LALib.OnCreate();
-	pApp = xr_new<CApplication>();
-	g_pGamePersistent = (IGame_Persistent*)NEW_INSTANCE(CLSID_GAME_PERSISTANT);
-	g_SpatialSpace = xr_new<ISpatial_DB>();
-	g_SpatialSpacePhysic = xr_new<ISpatial_DB>();
-	g_SpatialSpaceLights = xr_new<ISpatial_DB>();
+	{
+		PERF_SCOPE("boot_application_create", "Startup application objects");
+		LALib.OnCreate();
+		pApp = xr_new<CApplication>();
+		g_pGamePersistent = (IGame_Persistent*)NEW_INSTANCE(CLSID_GAME_PERSISTANT);
+		g_SpatialSpace = xr_new<ISpatial_DB>();
+		g_SpatialSpacePhysic = xr_new<ISpatial_DB>();
+		g_SpatialSpaceLights = xr_new<ISpatial_DB>();
+	}
 
 	// Destroy LOGO
 	DestroyWindow(logoWindow);
@@ -672,6 +694,8 @@ void Startup()
 		Msg("[ReShade]: ReShade not installed or version too old - didn't load compatibility addon");
 
 	// Main cycle
+	if (perf_capture::enabled())
+		Msg("[PERF-BOOT] stage=main_loop_begin async=%u", timeGetTime());
 	Msg("* [x-ray]: Starting Main Loop");
 	//Memory.mem_usage();
 
@@ -1108,10 +1132,28 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 
 	compute_build_id();
 	Core._initialize("xray", NULL, TRUE, fsgame[0] ? fsgame : NULL);
+	if (perf_capture::enabled())
+		Msg("[PERF-BOOT] stage=core_ready async=%u", timeGetTime());
 	renderdoc_initialize();
 
 	InitSettings();
 	Msg(XRAY_MONOLITH_VERSION);
+
+	// -steam_audio_bake <level>: bake the level's Steam Audio data and quit; the engine never starts.
+	// -steam_audio_bake_coarse <level>: only its coarse path layer.
+	const bool coarse_only = strstr(Core.Params, "-steam_audio_bake_coarse ") != nullptr;
+	LPCSTR flag = coarse_only ? "-steam_audio_bake_coarse " : "-steam_audio_bake ";
+	if (LPCSTR bake = strstr(Core.Params, flag))
+	{
+		string64 level{};
+		sscanf(bake + xr_strlen(flag), "%63s", level);
+		GMLib.Load(false);
+		xr_vector<SteamAudio::BakeMaterial> library;
+		for (GameMtlIt m = GMLib.FirstMaterial(); m != GMLib.LastMaterial(); ++m)
+			library.push_back({ u32((*m)->GetID()), (*m)->m_Name.c_str(), !!(*m)->Flags.test(SGameMtl::flPassable),
+				!!(*m)->Flags.test(SGameMtl::flDynamic) });
+		return SteamAudio::BakeLevel(level, coarse_only, library.data(), u32(library.size()));
+	}
 
 	{
 		FS_FileSet fset;
@@ -1214,7 +1256,10 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
         Console->Execute("renderer renderer_r1");
 #endif
 		//. InitInput ( );
-		Engine.External.Initialize();
+		{
+			PERF_SCOPE("boot_external_initialize", "Engine.External.Initialize");
+			Engine.External.Initialize();
+		}
 		Console->Execute("stat_memory_async");
 
 		Startup();
@@ -1315,9 +1360,10 @@ int APIENTRY WinMain(HINSTANCE hInstance,
 
 	DllMainXrCore(NULL, DLL_THREAD_ATTACH, NULL);
 
+	int result = 0;
 	__try
 	{
-		WinMain_impl(hInstance, hPrevInstance, lpCmdLine, nCmdShow);
+		result = WinMain_impl(hInstance, hPrevInstance, lpCmdLine, nCmdShow);
 	}
 	__except (stack_overflow_exception_filter(GetExceptionCode()))
 	{
@@ -1329,7 +1375,7 @@ int APIENTRY WinMain(HINSTANCE hInstance,
 	DllMainXrCore(NULL, DLL_PROCESS_DETACH, NULL);
 	//DllMainOpenAL32(NULL, DLL_PROCESS_DETACH, NULL);
 
-	return (0);
+	return result;
 }
 
 LPCSTR _GetFontTexName(LPCSTR section) { return GetFontTextureName(section); }
@@ -1432,7 +1478,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 	}
 	else if (E == eStart)
 	{
-		PROF_EVENT("CApplication::OnEvent: eStart");
+		PROF_EVENT("CApplication::OnEvent: eStart", PROF_CAT(Scene));
 		LPSTR op_server = LPSTR(P1);
 		LPSTR op_client = LPSTR(P2);
 		Level_Current = u32(-1);
@@ -1473,6 +1519,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 	}
 	else if (E == eDisconnect)
 	{
+		if (!Engine.Event.Peek("KERNEL:start")) Render->FinishLevelTransition();
 		ls_header[0] = '\0';
 		ls_tip_number[0] = '\0';
 		ls_tip[0] = '\0';
@@ -1527,13 +1574,16 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 }
 
 static CTimer phase_timer;
+static unsigned perf_load_session = 0;
 extern ENGINE_API BOOL g_appLoaded = FALSE;
+ENGINE_API int psLoadingScreenEarly = 0;
 //AVO: used by SPAWN_ANTIFREEZE (by alpet)
 extern ENGINE_API BOOL g_bootComplete = FALSE;
 //-AVO
 
 void CApplication::LoadBegin()
 {
+	perf_alloc_refresh();
 	ll_dwReference++;
 	if (1 == ll_dwReference)
 	{
@@ -1547,9 +1597,13 @@ void CApplication::LoadBegin()
 		_InitializeFont(pFontSystem, "ui_font_letterica18_russian", 0);
 
 		m_pRender->LoadBegin();
+		if (psLoadingScreenEarly)
+			m_pRender->setLevelLogo(m_loading_logo);
 #endif
 		phase_timer.Start();
 		load_stage = 0;
+		if (perf_capture::enabled())
+			Msg("[PERF-LOAD] event=begin session=%u async=%u", ++perf_load_session, Device.TimerAsync_MMT());
 	}
 }
 
@@ -1559,9 +1613,31 @@ void CApplication::LoadEnd()
 	if (0 == ll_dwReference)
 	{
 		Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
-		Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
-		Console->Execute("stat_memory");
+		if (perf_capture::enabled())
+			Msg("[PERF-LOAD] event=end session=%u stage=%u async=%u elapsed_ms=%u", perf_load_session, load_stage, Device.TimerAsync_MMT(),
+				phase_timer.GetElapsed_ms());
+		{
+			PERF_SCOPE("load_tail", "load-end memory diagnostics");
+			// Heap/VM walks take seconds under Wine and grow with session length, so they are opt-in.
+			// stat_memory also compacts; compact directly when it is skipped.
+			if (Core.isDebug() || strstr(Core.Params, "-perf_load_memory_diag"))
+			{
+				Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
+				Console->Execute("stat_memory");
+			}
+			else
+				Memory.mem_compact();
+		}
+		{
+			PERF_SCOPE("load_tail", "FinishLevelTransition");
+			Render->FinishLevelTransition();
+		}
+		if (perf_capture::enabled())
+			Msg("[LOAD-READY] event=transition_finished async=%u", Device.TimerAsync_MMT());
+		perf_alloc_snapshot("load_end");
 		g_appLoaded = TRUE;
+		m_loading_logo_level[0] = 0;
+		m_loading_logo[0] = 0;
 		// DUMP_PHASE;
 	}
 }
@@ -1583,7 +1659,7 @@ void CApplication::destroy_loading_shaders()
 
 PROTECT_API void CApplication::LoadDraw()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(UI));
 
 	if (g_appLoaded) return;
 	Device.dwFrame += 1;
@@ -1601,6 +1677,8 @@ PROTECT_API void CApplication::LoadDraw()
 
 void CApplication::LoadTitleInt(LPCSTR str1, LPCSTR str2, LPCSTR str3)
 {
+	if (perf_capture::enabled())
+		Msg("[PERF-LOAD] event=title session=%u stage=%u async=%u title=%s", perf_load_session, load_stage, Device.TimerAsync_MMT(), str1);
 	xr_strcpy(ls_header, str1);
 	xr_strcpy(ls_tip_number, str2);
 	xr_strcpy(ls_tip, str3);
@@ -1612,6 +1690,9 @@ void CApplication::LoadStage()
 	load_stage++;
 	VERIFY(ll_dwReference);
 	Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
+	if (perf_capture::enabled())
+		Msg("[PERF-LOAD] event=stage session=%u stage=%u async=%u elapsed_ms=%u", perf_load_session, load_stage, Device.TimerAsync_MMT(),
+			phase_timer.GetElapsed_ms());
 	phase_timer.Start();
 	//Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
 
@@ -1629,7 +1710,7 @@ void CApplication::LoadSwitch()
 // Sequential
 void CApplication::OnFrame()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	Engine.Event.OnFrame();
 	g_SpatialSpace->update();
@@ -1638,7 +1719,7 @@ void CApplication::OnFrame()
 
 void CApplication::Level_Append(LPCSTR folder)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	string_path N1, N2, N3, N4;
 	strconcat(sizeof(N1), N1, folder, "level");
@@ -1661,7 +1742,7 @@ void CApplication::Level_Append(LPCSTR folder)
 
 void CApplication::Level_Scan()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	//SECUROM_MARKER_PERFORMANCE_ON(8)
 
@@ -1686,7 +1767,7 @@ void CApplication::Level_Scan()
 
 void gen_logo_name(string_path& dest, LPCSTR level_name, int num)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	strconcat(sizeof(dest), dest, "intro\\intro_", level_name);
 
@@ -1699,19 +1780,60 @@ void gen_logo_name(string_path& dest, LPCSTR level_name, int num)
 	xr_strcat(dest, sizeof(dest), itoa(num + 1, buff, 10));
 }
 
+void CApplication::LoadScreenSetLevelLogo(LPCSTR level_name)
+{
+	if (!psLoadingScreenEarly)
+	{
+		m_loading_logo_level[0] = 0;
+		m_loading_logo[0] = 0;
+		return;
+	}
+
+	if (!level_name || !level_name[0])
+		return;
+
+	string_path folder;
+	xr_strcpy(folder, level_name);
+	if (folder[xr_strlen(folder) - 1] != '\\')
+		xr_strcat(folder, "\\");
+	if (!stricmp(m_loading_logo_level, folder))
+		return;
+
+	xr_strcpy(m_loading_logo_level, folder);
+	m_loading_logo[0] = 0;
+	int count = 0;
+	string_path candidate, file;
+	while (true)
+	{
+		gen_logo_name(candidate, folder, count);
+		if (!FS.exist(file, "$game_textures$", candidate, ".dds"))
+			break;
+		++count;
+	}
+	if (count)
+	{
+		// Preview a cosmetic choice; Level_Set retains the original gameplay RNG draw.
+		CRandom preview_random = ::Random;
+		gen_logo_name(m_loading_logo, folder, preview_random.randI(count));
+	}
+	if (ll_dwReference && !g_dedicated_server)
+		m_pRender->setLevelLogo(m_loading_logo);
+}
+
 void CApplication::Level_Set(u32 L)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	//SECUROM_MARKER_PERFORMANCE_ON(9)
 
 	if (L >= Levels.size()) return;
-	FS.get_path("$level$")->_set(Levels[L].folder);
 
 	static string_path path;
 
 	if (Level_Current != L)
 	{
+		// The level_load worker calls this too (IGame_Level::Load), never re-point $level$ for an unchanged level
+		FS.get_path("$level$")->_set(Levels[L].folder);
 		path[0] = 0;
 
 		Level_Current = L;
@@ -1732,9 +1854,20 @@ void CApplication::Level_Set(u32 L)
 			int num = ::Random.randI(count);
 			gen_logo_name(path, Levels[L].folder, num);
 		}
+		else if (psLoadingScreenEarly)
+			path[0] = 0;
 	}
 
-	if (path[0])
+	// Keep the early image through level activation; the legacy selection above
+	// preserves RNG ordering and supports level-local artwork once $level$ changes.
+	if (psLoadingScreenEarly)
+	{
+		LPCSTR logo = path;
+		if (!stricmp(m_loading_logo_level, Levels[L].folder) && m_loading_logo[0])
+			logo = m_loading_logo;
+		m_pRender->setLevelLogo(logo);
+	}
+	else if (path[0])
 		m_pRender->setLevelLogo(path);
 
 	//SECUROM_MARKER_PERFORMANCE_OFF(9)
@@ -1742,7 +1875,7 @@ void CApplication::Level_Set(u32 L)
 
 int CApplication::Level_ID(LPCSTR name, LPCSTR ver, bool bSet)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	int result = -1;
 
@@ -1794,7 +1927,7 @@ int CApplication::Level_ID(LPCSTR name, LPCSTR ver, bool bSet)
 
 CInifile* CApplication::GetArchiveHeader(LPCSTR name, LPCSTR ver)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	CLocatorAPI::archives_it it = FS.m_archives.begin();
 	CLocatorAPI::archives_it it_e = FS.m_archives.end();
@@ -1815,7 +1948,7 @@ CInifile* CApplication::GetArchiveHeader(LPCSTR name, LPCSTR ver)
 
 void CApplication::LoadAllArchives()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 
 	if (FS.load_all_unloaded_archives())
 	{
@@ -1914,7 +2047,10 @@ void doBenchmark(LPCSTR name)
 		}
 
 
-		Engine.External.Initialize();
+		{
+			PERF_SCOPE("boot_external_initialize", "Engine.External.Initialize");
+			Engine.External.Initialize();
+		}
 
 		xr_strcpy(Console->ConfigFile, "user.ltx");
 		if (Core.ParamsData.test(ECoreParams::ltx))

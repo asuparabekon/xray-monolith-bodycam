@@ -7,10 +7,13 @@ namespace BodycamReference
 {
 // Regrip clips blend in and out over this many seconds.
 constexpr double kRegripBlendSeconds = .2;
+// A switch between magnified and unmagnified sights requests a regrip after this delay.
+constexpr double kSightSwitchDelaySeconds = .1;
 struct RegripEventState
 {
 	std::optional<float> forcedDelay, endFireDelay, cooldown;
-	bool idleRegripBlocked = false, aiming = false;
+	bool idleRegripBlocked = false;
+	bool aiming = false;
 };
 class RegripEvents
 {
@@ -47,10 +50,12 @@ public:
 
 private:
 	// Seconds between automatic shots, and the scale of the end-of-burst regrip probability.
-	static constexpr float kFireInterval = float(.09), kInstability = 1.5f;
+	static constexpr float kFireInterval = float(.09);
+	static constexpr float kInstability = 1.5f;
 	RecoilRandom& random_;
 	std::function<void()> request_;
-	double fireStartTime_ = 0, lastFireTime_ = 0;
+	double fireStartTime_ = 0;
+	double lastFireTime_ = 0;
 	std::optional<float> lastProbability_;
 };
 struct RegripMontageInstance

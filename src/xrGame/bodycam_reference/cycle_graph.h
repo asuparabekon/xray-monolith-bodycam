@@ -19,9 +19,19 @@ struct CyclePlayerEvent
 	std::optional<CycleContext> context;
 	std::optional<DirectionCacheContext> directionContext;
 };
+// Layer and Cache events take their trace name from the payload's own kind.
+enum class CycleGraphEventKind
+{
+	Layer,
+	Cache,
+	DirectionalMachineInitialize,
+	SprintTwoWayUpdate,
+	DirectionalUpdate
+};
 struct CycleGraphEvent
 {
-	std::string kind, reason;
+	CycleGraphEventKind kind;
+	const char* reason = nullptr;
 	std::optional<CycleLayerEvent> layer;
 	std::optional<DirectionCacheEvent> cache;
 	std::optional<unsigned> state;
@@ -33,6 +43,7 @@ struct CycleGraphTrace
 	std::vector<CycleGraphEvent> events;
 	std::vector<CyclePlayerEvent> players;
 };
+const char* CycleGraphEventName(const CycleGraphEvent&);
 struct CycleGraphHooks
 {
 	std::function<bool(unsigned, const std::string&)> resolveCacheInitialize;
@@ -56,8 +67,8 @@ public:
 private:
 	CycleGraphTrace Run(const std::function<void()>&);
 	void LayerEvent(const CycleLayerEvent&);
-	void InitializeDirectional(const std::string&);
-	void InitializeState(unsigned, const std::string&);
+	void InitializeDirectional(const char* reason);
+	void InitializeState(unsigned, const char* reason);
 	void TargetUpdate(CycleContext);
 	void Player(CyclePlayerEvent);
 	void InputInitialize(unsigned, CycleContext);
@@ -69,7 +80,8 @@ private:
 	OuterCycleLayer layer_;
 	std::optional<GraphEpoch> lastTarget_;
 	GraphEpoch sourceTuple_;
-	bool firstTarget_ = true, resetRelevance_ = true;
+	bool firstTarget_ = true;
+	bool resetRelevance_ = true;
 	std::int64_t globalMarker_ = -1;
 	const CycleProperties* properties_ = nullptr;
 	const AnimationCurves* curves_ = nullptr;

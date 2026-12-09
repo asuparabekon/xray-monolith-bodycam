@@ -33,7 +33,7 @@ struct SFeelParam
 IC BOOL feel_vision_test_callback(const collide::ray_defs& rd, CObject* object, LPVOID user_data)
 {
 	/* Return FALSE to see through object. */
-	if (object->SpatialComponent->spatial.type & STYPE_FEELVISIONIGNORE)
+	if (object && object->SpatialComponent && (object->SpatialComponent->spatial.type & STYPE_FEELVISIONIGNORE))
 	{
 		return FALSE;
 	}
@@ -130,7 +130,7 @@ void Vision::feel_vision_query(Fmatrix& mFull)
 
 void Vision::feel_vision_update(Fvector& P, float dt, float vis_threshold)
 {
-	PROF_EVENT("feel_vision_update");
+	PROF_EVENT("feel_vision_update", PROF_CAT(AI));
 	{
 		xrSRWLockGuard guard(&lock_query, false);
 		// B-A = objects, that become visible
@@ -173,7 +173,7 @@ void Vision::feel_vision_update(Fvector& P, float dt, float vis_threshold)
 void Vision::o_trace(Fvector& P, float dt, float vis_threshold)
 {
 	RQR.r_clear();
-	xrSRWLockGuard guard(&lock_visible, true);
+	xrSRWLockGuard guard(&lock_visible, false);
 	xr_vector<feel_visible_Item>::iterator I = feel_visible.begin(), E = feel_visible.end();
 	for (; I != E; I++)
 	{
@@ -194,13 +194,13 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold)
 		//
 		Fvector D, OP = I->cp_LAST;
 		D.sub(OP, P);
-		if (fis_zero(D.magnitude()))
+		float f = D.magnitude();
+		if (fis_zero(f))
 		{
 			I->fuzzy = 1.f;
 			continue;
 		}
 
-		float f = D.magnitude() + .2f;
 		if (f > fuzzy_guaranteed)
 		{
 			D.div(f);
@@ -274,14 +274,11 @@ void Vision::o_trace(Fvector& P, float dt, float vis_threshold)
 			{
 				CObject const* object = Ptr->dcast_CObject();
 
-				if (object == m_owner)
-					continue;
-
-				if (object == I->O)
+				if (!object || object == m_owner || object == I->O)
 					continue;
 
 #ifdef SPATIAL_CHANGE
-				if (object->SpatialComponent->spatial.type & STYPE_FEELVISIONIGNORE)
+				if (object && object->SpatialComponent && (object->SpatialComponent->spatial.type & STYPE_FEELVISIONIGNORE))
 					/* See through objects that have the flag. */
 					continue;
 #endif

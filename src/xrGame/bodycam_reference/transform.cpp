@@ -1,5 +1,4 @@
-#include "spring.h"
-#include <algorithm>
+#include "transform.h"
 #include <cmath>
 #include <stdexcept>
 
@@ -7,7 +6,14 @@ namespace BodycamReference
 {
 Quaternion QuaternionProduct(const Quaternion& a, const Quaternion& b)
 {
-	const auto x = a[0], y = a[1], z = a[2], w = a[3], bx = b[0], by = b[1], bz = b[2], bw = b[3];
+	const auto x = a[0];
+	const auto y = a[1];
+	const auto z = a[2];
+	const auto w = a[3];
+	const auto bx = b[0];
+	const auto by = b[1];
+	const auto bz = b[2];
+	const auto bw = b[3];
 	return { x * bw + w * bx + y * bz - z * by, y * bw + w * by + z * bx - x * bz, z * bw + w * bz + x * by - y * bx,
 		w * bw - x * bx - y * by - z * bz };
 }
@@ -23,7 +29,9 @@ Quaternion NormalizeQuaternion(Quaternion q)
 }
 Vector RotateVector(const Vector& v, const Quaternion& q)
 {
-	const double tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+	const double tx = 2 * (q[1] * v[2] - q[2] * v[1]);
+	const double ty = 2 * (q[2] * v[0] - q[0] * v[2]);
+	const double tz = 2 * (q[0] * v[1] - q[1] * v[0]);
 	return { v[0] + q[3] * tx + q[1] * tz - q[2] * ty, v[1] + q[3] * ty + q[2] * tx - q[0] * tz, v[2] + q[3] * tz + q[0] * ty - q[1] * tx };
 }
 Quaternion SlerpQuaternion(const Quaternion& from, const Quaternion& to, double alpha)
@@ -41,7 +49,8 @@ Quaternion SlerpQuaternion(const Quaternion& from, const Quaternion& to, double 
 	const bool spherical = dot < .9995;
 	if (spherical)
 	{
-		const double angle = std::acos(dot), sine = std::sin(angle);
+		const double angle = std::acos(dot);
+		const double sine = std::sin(angle);
 		weight = std::sin(weight * angle) / sine;
 		alpha = std::sin(alpha * angle) / sine;
 	}
@@ -59,10 +68,25 @@ double Determinant3(const Matrix& m)
 }
 Matrix Compose(const LocalPose& p)
 {
-	const auto x = p.rotation[0], y = p.rotation[1], z = p.rotation[2], w = p.rotation[3];
-	const auto x2 = x + x, y2 = y + y, z2 = z + z;
-	const auto xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
-	const auto sx = p.scale[0], sy = p.scale[1], sz = p.scale[2];
+	const auto x = p.rotation[0];
+	const auto y = p.rotation[1];
+	const auto z = p.rotation[2];
+	const auto w = p.rotation[3];
+	const auto x2 = x + x;
+	const auto y2 = y + y;
+	const auto z2 = z + z;
+	const auto xx = x * x2;
+	const auto xy = x * y2;
+	const auto xz = x * z2;
+	const auto yy = y * y2;
+	const auto yz = y * z2;
+	const auto zz = z * z2;
+	const auto wx = w * x2;
+	const auto wy = w * y2;
+	const auto wz = w * z2;
+	const auto sx = p.scale[0];
+	const auto sy = p.scale[1];
+	const auto sz = p.scale[2];
 	return { (1 - (yy + zz)) * sx, (xy + wz) * sx, (xz - wy) * sx, 0, (xy - wz) * sy, (1 - (xx + zz)) * sy, (yz + wx) * sy, 0,
 		(xz + wy) * sz, (yz - wx) * sz, (1 - (xx + yy)) * sz, 0, p.position[0], p.position[1], p.position[2], 1 };
 }
@@ -79,14 +103,24 @@ LocalPose Decompose(const Matrix& m)
 		p.scale[0] = -p.scale[0];
 	if (p.scale[0] == 0 || p.scale[1] == 0 || p.scale[2] == 0)
 		throw std::invalid_argument("Nonzero skeletal scale required");
-	const double sx = 1 / p.scale[0], sy = 1 / p.scale[1], sz = 1 / p.scale[2];
+	const double sx = 1 / p.scale[0];
+	const double sy = 1 / p.scale[1];
+	const double sz = 1 / p.scale[2];
 	p.rotation = RotationMatrixQuaternion(
 		{ m[0] * sx, m[1] * sx, m[2] * sx, 0, m[4] * sy, m[5] * sy, m[6] * sy, 0, m[8] * sz, m[9] * sz, m[10] * sz, 0, 0, 0, 0, 1 });
 	return p;
 }
 Quaternion RotationMatrixQuaternion(const Matrix& m)
 {
-	const double a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], g = m[9], h = m[2], i = m[6], j = m[10];
+	const double a = m[0];
+	const double b = m[4];
+	const double c = m[8];
+	const double d = m[1];
+	const double e = m[5];
+	const double g = m[9];
+	const double h = m[2];
+	const double i = m[6];
+	const double j = m[10];
 	const double trace = a + e + j;
 	if (trace > 0)
 	{
@@ -114,6 +148,7 @@ Matrix Multiply(const Matrix& a, const Matrix& b)
 			out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
 	return out;
 }
+// Not InverseAffine: a different operation order with different bits.
 Matrix InverseMatrix(const Matrix& m)
 {
 	// Inverse by 2x2 cofactors; aCR is column C, row R. The operation order is part of the bit-exact result,
@@ -148,63 +183,5 @@ Matrix InverseAffine(const Matrix& m)
 	for (int r = 0; r < 3; ++r)
 		out[12 + r] = -(out[r] * m[12] + out[4 + r] * m[13] + out[8 + r] * m[14]);
 	return out;
-}
-namespace
-{
-Matrix ApplySpringControl(const Matrix& current, const Matrix& delta, int space, const Matrix& parent, double alpha)
-{
-	const float weight = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
-	if (weight <= kBlendEpsilon)
-		return current;
-	auto p = Decompose(current);
-	const auto d = Decompose(delta);
-	Vector translation = d.position;
-	if (space == kBoneSpace)
-	{
-		for (int i = 0; i < 3; ++i)
-			translation[i] *= p.scale[i];
-		translation = RotateVector(translation, p.rotation);
-		p.rotation = NormalizeQuaternion(QuaternionProduct(p.rotation, d.rotation));
-	}
-	else
-		p.rotation = NormalizeQuaternion(QuaternionProduct(d.rotation, p.rotation));
-	for (int i = 0; i < 3; ++i)
-	{
-		p.position[i] += translation[i];
-		p.scale[i] *= d.scale[i];
-	}
-	const Matrix target = Compose(p);
-	if (weight >= kBlendFull)
-		return target;
-	const Matrix inverse = InverseAffine(parent);
-	const auto blended = BlendSkeletalControl(Decompose(Multiply(inverse, current)), Decompose(Multiply(inverse, target)), weight);
-	return Multiply(parent, Compose(blended));
-}
-}
-Matrix ApplySpringStack(const Matrix& current, const Matrix& parent, const std::array<SwayNode, 10>& nodes, const Vector& pivotCm)
-{
-	Matrix result = current;
-	const Vector pivot = SourceToReference(pivotCm);
-	for (int index : SwayRig::kGraphOrder)
-	{
-		const auto& node = nodes[index];
-		LocalPose delta;
-		if (node.axis == SwayAxis::X)
-			delta.position[0] = double(node.value) * kMetresPerCentimetre;
-		else if (node.axis == SwayAxis::Z)
-			delta.position[1] = double(node.value) * kMetresPerCentimetre;
-		else
-		{
-			const double half = (double(node.value) * kPi / 180 * (node.axis == SwayAxis::Yaw ? -1 : 1)) / 2;
-			const double sine = std::sin(half);
-			delta.rotation = { 0, 0, 0, std::cos(half) };
-			delta.rotation[node.axis == SwayAxis::Roll ? 0 : node.axis == SwayAxis::Yaw ? 1 : 2] = sine;
-			delta.position = RotateVector(pivot, delta.rotation);
-			for (int i = 0; i < 3; ++i)
-				delta.position[i] -= pivot[i];
-		}
-		result = ApplySpringControl(result, Compose(delta), node.targetSpace, parent, node.alpha);
-	}
-	return result;
 }
 }

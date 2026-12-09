@@ -21,6 +21,9 @@ MovementCurveSampler LoadMovementSampler(const std::vector<std::uint8_t>& bytes)
 	std::array<RecoilCurve, 3> curves{ read(), read(), read() };
 	if (!r.Done())
 		throw std::invalid_argument("Trailing movement package data");
-	return [curves = std::move(curves)](unsigned axis, double time) { return double(curves.at(axis).Sample(float(time))); };
+	return [curves = std::move(curves)](unsigned axis, double time)
+	{
+		return double(curves.at(axis).Sample(float(time)));
+	};
 }
 }

@@ -791,6 +791,12 @@
     <ClCompile Include="..\xrRender\xrRender_console.cpp">
       <Filter>Kernel</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRender\render_counters.cpp">
+      <Filter>Kernel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRender\render_settings.cpp">
+      <Filter>Kernel</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRender\svp_console.cpp">
       <Filter>Kernel</Filter>
     </ClCompile>
@@ -1280,6 +1286,9 @@
     <ClCompile Include="..\xrRender\dxRenderDeviceRender.cpp">
       <Filter>Interfase implementations\RenderDeviceRender</Filter>
     </ClCompile>
+    <ClCompile Include="..\xrRender\dxRenderDeviceRender_bus.cpp">
+      <Filter>Interfase implementations\RenderDeviceRender</Filter>
+    </ClCompile>
     <ClCompile Include="..\xrRender\dxConsoleRender.cpp">
       <Filter>Interfase implementations\ConsoleRender</Filter>
     </ClCompile>
@@ -1416,6 +1425,9 @@
       <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRender\rendertarget_phase_smaa.cpp">
+      <Filter>Core_Target</Filter>
+    </ClCompile>
+    <ClCompile Include="..\xrRender\rendertarget_phase_bus.cpp">
       <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="blender_smaa.cpp">

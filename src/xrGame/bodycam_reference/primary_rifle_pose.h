@@ -6,14 +6,19 @@ namespace BodycamReference
 {
 struct PrimaryRifleInput
 {
-	bool hasUpdate = false, coherent = false;
-	float amount = 0, weightGait = 0, basePoseClf = 0, sprintWeight = 0;
+	bool hasUpdate = false;
+	bool coherent = false;
+	float amount = 0;
+	float weightGait = 0;
+	float basePoseClf = 0;
+	float sprintWeight = 0;
 	const PoseCurveBundle* locomotion = nullptr;
 	bool recordDiagnostics = true;
 };
 struct PrimaryRifleOutput
 {
-	bool applied = false, regional = false;
+	bool applied = false;
+	bool regional = false;
 	std::vector<LocalPose> physical;
 	AnimationCurves overlayCurves, publishedCurves;
 	std::map<std::string, double> properties;
@@ -33,6 +38,8 @@ public:
 		std::vector<RifleTrack>, RifleLocalPose, std::vector<LocalPose> retargetedCclamp, RegionalManifest, PackedPose standingBase);
 	void BeginUpdate();
 	void PublishCompletedCurves(AnimationCurves);
+	// Writes each curve over the published value of the same name, adding the new names.
+	void MergeCompletedCurves(const NamedCurves&);
 	PrimaryRifleOutput Apply(const PrimaryRifleInput&, const std::vector<LocalPose>& currentPhysical, const OverlayMontages& montages = {},
 		const ActionCurvePublication& actionCurves = {}, const RegionalStage& stage = {});
 	std::vector<Matrix> IncomingVirtualComponents(const std::vector<LocalPose>& currentPhysical) const;

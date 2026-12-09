@@ -10,7 +10,7 @@ uniform float4 svp_exposure; // x = 0 off else 2^bias, y = twilight dim, zw = cr
 #endif
 #ifndef SVP_APERTURE_DECLARED
 #define SVP_APERTURE_DECLARED
-uniform float4 svp_aperture; // x enabled, y current magnification, z min, w max
+uniform float4 svp_aperture; // x 1 once the lens constants are bound, y current magnification, z min, w max
 #endif
 #ifndef SVP_EYEBOX_DECLARED
 #define SVP_EYEBOX_DECLARED
@@ -24,6 +24,25 @@ uniform float4 svp_pupil_model; // x field decenter, y pupil sensitivity, z tunn
 
 // shader_scope_params.w below -1.5 marks a true PiP scope
 #define SVP_TRUE_PIP (shader_scope_params.w < -1.5)
+
+// True PiP: the capture is pre-tonemap and the main pass grades it with the MAIN exposure, so the image is rescaled
+// by the scope's own measured exposure (x), then dimmed by the exit-pupil twilight (y). 1 outside true PiP.
+// s_tonemap_svp is bound by the packed scope_color_write.s; the 0 guard keeps a foreign loose copy (if one ever
+// wins the VFS) from flooring the image. shortcut: the 0.25-4 bounds are tuned, not derived from the adaptation.
+float svp_scope_exposure_scale()
+{
+	float scale = 1.0;
+	if (SVP_TRUE_PIP && svp_exposure.x > 0)
+	{
+		const float lm = s_tonemap.Load(int3(0, 0, 0)).x;
+		const float ls = s_tonemap_svp.Load(int3(0, 0, 0)).x;
+		if (lm > 0.0001 && ls > 0.0001)
+			scale = clamp(svp_exposure.x * ls / lm, 0.25, 4.0);
+	}
+	if (SVP_TRUE_PIP && svp_exposure.y > 0)
+		scale *= svp_exposure.y;
+	return scale;
+}
 
 bool svp_physical_optics_active()
 {
@@ -52,13 +71,11 @@ uniform float4 svp_lens_tuning; // environment, direct, ghosts, reserved
 uniform float4 svp_lens_control; // opacity, debug channel, reserved, reserved
 uniform float4 svp_lens_environment; // rgb radiance scale, w weather blend
 #include "svp_lens_object_light.h"
-uniform float4 svp_lens_probe_positive; // raw object probe: +X, +Y, +Z
-uniform float4 svp_lens_probe_negative; // raw object probe: -X, -Y, -Z
 uniform float4 svp_lens_deadzone;
 #endif
 #ifndef SVP_OPTICS_DECLARED
 #define SVP_OPTICS_DECLARED
-uniform float4 svp_optics; // x lens geometry, y reticle parallax, z legacy depth, w optical ratio
+uniform float4 svp_optics; // x lens geometry, y reticle parallax, z sine-exact reticle slope, w optical ratio
 #endif
 #ifndef SVP_CONTROL_DECLARED
 #define SVP_CONTROL_DECLARED
@@ -78,15 +95,16 @@ uniform float4 svp_glass; // engine glass tunables, y = field curvature, w = aut
 #endif
 #ifndef SVP_ENV_DECLARED
 #define SVP_ENV_DECLARED
-uniform float4 svp_env; // engine glass environment, x = veiling glare, y = rain intensity
+uniform float4 svp_env; // engine glass environment, x = 0 (retired), y = rain intensity, z = r__svp_uv_debug, w = auto lens flip
 #endif
 #ifndef SVP_GLASS2_DECLARED
 #define SVP_GLASS2_DECLARED
-uniform float4 svp_glass2; // engine glass optics 2, x = coating, y = heat mirage, w = flat-panel V-crop
+uniform float4 svp_glass2; // engine glass optics 2, w = flat-panel V-crop (x, y retired, 0)
 #endif
 #ifndef SVP_GLASS3_DECLARED
 #define SVP_GLASS3_DECLARED
-uniform float4 svp_glass3; // engine glass optics 3, x = sharpen amount, y = field-stop onset, z = sharpen radial falloff, w = sharpen inner crisp radius
+// engine glass optics 3, x = sharpen amount, y = field-stop onset (z, w retired, 0)
+uniform float4 svp_glass3;
 #endif
 #ifndef SVP_GLASS4_DECLARED
 #define SVP_GLASS4_DECLARED

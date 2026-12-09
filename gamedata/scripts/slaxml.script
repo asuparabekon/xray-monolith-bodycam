@@ -102,25 +102,24 @@ function SLAXML()
 		return line
 	end
 
+	-- Lines are collected and joined once; repeated concatenation copied the whole text per line.
 	parse_includes = function(s, rootFile)
-		local res = ""
+		local res = {}
 		if rootFile then
 			for line in s:gmatch('[^\r\n]+') do
-				res = res .. parse_include_line(line) .. "\n"
+				res[#res + 1] = parse_include_line(line) .. "\n"
 			end
 		else
-			local lua_s = ""
+			local bytes = {}
 			while not s:r_eof() do
-				lua_s = lua_s .. string.char(s:r_u8())
+				bytes[#bytes + 1] = string.char(s:r_u8())
 			end
 			-- getFS():r_close(s)
-			for line in lua_s:gmatch('[^\r\n]+') do
-				res = res .. parse_include_line(line) .. "\n"
+			for line in table.concat(bytes):gmatch('[^\r\n]+') do
+				res[#res + 1] = parse_include_line(line) .. "\n"
 			end
 		end
-		-- res = sanitize(res)
-		-- printf_me("%s", res)
-		return res
+		return table.concat(res)
 	end
 
 	function SLAXML:parse(xml, options)

@@ -8,9 +8,16 @@ namespace BodycamReference
 MovementBasis YawMovementBasis(double cachedYaw);
 struct GroundedInput
 {
-	double dt = 0, worldDelta = 0, right = 0, forward = 0, weaponSpeed = 1, bombDefuse = 0;
+	double dt = 0;
+	double worldDelta = 0;
+	double right = 0;
+	double forward = 0;
+	double weaponSpeed = 1;
+	double bombDefuse = 0;
 	Rotation engineControl;
-	bool aiming = false, sprintRequested = false, canAccelerate = true;
+	bool aiming = false;
+	bool sprintRequested = false;
+	bool canAccelerate = true;
 	std::optional<int> desiredGait;
 	unsigned stance = 0; // 0 standing, 1 crouched.
 	bool engineGaitPresentation = true;
@@ -21,10 +28,16 @@ struct GroundedInput
 struct GroundedState
 {
 	Rotation cachedControl;
-	double actorYaw = 0, analogInputModifier = 0, inputAmount = 0;
+	double actorYaw = 0;
+	double analogInputModifier = 0;
+	double inputAmount = 0;
 	PlanarVector velocity, acceleration, position;
-	Vector actorAcceleration{}, previousVelocity{};
-	int rotationMode = 1, allowedGait = 0, actualGait = 0, desiredGait = 0;
+	Vector actorAcceleration{};
+	Vector previousVelocity{};
+	int rotationMode = 1;
+	int allowedGait = 0;
+	int actualGait = 0;
+	int desiredGait = 0;
 	std::optional<int> engineRifleGait; // With a host velocity: 0 walk/jog clips, 1 sprint clips.
 	MovementRow currentRow = TargetMovementSettings(1, 0);
 	MovementSettings settings;

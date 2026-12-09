@@ -8,12 +8,24 @@ constexpr float kAccelerationPerSpeed = 10;
 // script changes are measured against.
 struct SpeedCoefficients
 {
-	float walk = 0, run = 1, runBack = 1, walkBack = 1, crouch = 1, sprint = 1;
-	float walkStrafe = 1, runStrafe = 1, sprintStrafe = 1;
+	float walk = 0;
+	float run = 1;
+	float runBack = 1;
+	float walkBack = 1;
+	float crouch = 1;
+	float sprint = 1;
+	float walkStrafe = 1;
+	float runStrafe = 1;
+	float sprintStrafe = 1;
 };
 struct SpeedState
 {
-	bool accelerated = false, aiming = false, back = false, crouched = false, sprinting = false, strafe = false;
+	bool accelerated = false;
+	bool aiming = false;
+	bool back = false;
+	bool crouched = false;
+	bool sprinting = false;
+	bool strafe = false;
 };
 inline float SpeedBudget(const SpeedCoefficients& c, const SpeedState& s)
 {

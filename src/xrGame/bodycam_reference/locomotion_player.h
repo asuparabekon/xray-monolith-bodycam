@@ -9,9 +9,11 @@ struct LocomotionPlayerState
 {
 	BlendMarkerNode node;
 	std::vector<CachedBlendSample> samples;
-	float historyDelta = 0, previousTime = 0;
+	float historyDelta = 0;
+	float previousTime = 0;
 	float blendWeight = 0;
-	bool markerFlag = false, relevanceFlag = false;
+	bool markerFlag = false;
+	bool relevanceFlag = false;
 };
 struct LocomotionPlayerTick
 {

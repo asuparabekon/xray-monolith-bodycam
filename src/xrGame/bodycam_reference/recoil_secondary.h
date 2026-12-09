@@ -5,15 +5,20 @@ namespace BodycamReference
 {
 struct TranslationRecoilConfig
 {
-	std::array<double, 4> acceleration{}, damping{};
+	std::array<double, 4> acceleration{};
+	std::array<double, 4> damping{};
 	std::array<double, 2> noiseAmplitude{};
-	double pushback = 0, progressAmount = 0;
-	float noiseAimScalar = 1, progressAimAlpha = 1;
+	double pushback = 0;
+	double progressAmount = 0;
+	float noiseAimScalar = 1;
+	float progressAimAlpha = 1;
 };
 struct TranslationRecoilState
 {
 	// Noise X, noise Y, automatic pushback, vertical progression.
-	std::array<double, 4> target{}, value{}, acceleration{};
+	std::array<double, 4> target{};
+	std::array<double, 4> value{};
+	std::array<double, 4> acceleration{};
 };
 class TranslationRecoil
 {
@@ -32,7 +37,9 @@ private:
 struct SwayRecoilConfig
 {
 	std::array<std::array<double, 2>, 2> range{};
-	double acceleration = 0, damping = 0, rollMultiplier = 0;
+	double acceleration = 0;
+	double damping = 0;
+	double rollMultiplier = 0;
 	float adsScale = 1;
 };
 struct SwayRecoilState

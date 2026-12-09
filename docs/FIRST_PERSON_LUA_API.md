@@ -30,6 +30,9 @@ not use them.
 
 ## Reading a transform
 
+`first_person.get_pose(source, slot, bone, output_pose)` copies the current transform into
+`output_pose`, a `first_person.pose()` object:
+
 ```lua
 local pose = first_person.pose()
 if first_person.get_pose("camera_aim", -1, "", pose) then
@@ -37,24 +40,14 @@ if first_person.get_pose("camera_aim", -1, "", pose) then
 end
 ```
 
-A pose contains primitive vectors plus its publication `frame` and level
-`generation`:
+A pose has the vectors `position`, `right`, `up` and `forward`, the `frame` it was published in and
+the level `generation`. It holds plain values, never a Lua game object. Positions are in world
+space; the engine stores the HUD relative to its camera and converts before publishing, as
+`level.get_hud_transform()` does.
 
-- `position`
-- `right`
-- `up`
-- `forward`
-- `frame`
-- `generation`
-
-`get_pose` returns `false` when the source is unavailable or stale, the slot is
-empty, or the requested bone does not exist. It never retains a Lua game object.
-
-## Functions
-
-| Function | Result |
-|---|---|
-| `get_pose(source, slot, bone, output_pose)` | Copy a current transform into `output_pose`; returns `false` when unavailable. |
+`get_pose` returns `false` when the source is unavailable or stale, the slot is empty or outside the
+source's slot range, or the bone does not exist. Out-of-range slot numbers never wrap into a valid
+HUD slot, and sources that take no slot ignore it.
 
 The HUD fire and shell-ejection points are calculated on the first request in a frame and
 reused for later requests in the same frame.

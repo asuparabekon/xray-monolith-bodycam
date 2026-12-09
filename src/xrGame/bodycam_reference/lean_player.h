@@ -6,16 +6,23 @@ namespace BodycamReference
 struct LeanSample
 {
 	unsigned sampleIndex;
-	float weight, time = 0, historyDelta = 0, historyPreviousTime = 0;
+	float weight;
+	float time = 0;
+	float historyDelta = 0;
+	float historyPreviousTime = 0;
 	bool historyFlag = false;
 };
 struct LeanPlayerState
 {
 	BlendMarkerNode node;
 	std::vector<LeanSample> samples;
-	float blendWeight = 0, historyDelta = 0, previousTime = 0;
-	bool relevanceFlag = false, markerFlag = false;
-	std::array<float, 2> inputs{}, filteredInputs{};
+	float blendWeight = 0;
+	float historyDelta = 0;
+	float previousTime = 0;
+	bool relevanceFlag = false;
+	bool markerFlag = false;
+	std::array<float, 2> inputs{};
+	std::array<float, 2> filteredInputs{};
 };
 struct LeanRegistration
 {
@@ -50,13 +57,15 @@ public:
 		const std::function<void(const LocomotionStateUpdate&)>& base, const std::function<void()>& exposed,
 		const std::function<double()>& previousWeightGait, const std::function<void(const LocomotionStateUpdate&)>& lean);
 	bool initialized = false;
-	float cached = 0, actual = 0;
+	float cached = 0;
+	float actual = 0;
 };
 class FootRootAlpha
 {
 public:
 	float Update(const LocomotionStateUpdate& context, bool lod, const std::function<void(const LocomotionStateUpdate&)>& child,
 		const std::function<double()>& diagonal);
-	float alpha = 1, actual = 0;
+	float alpha = 1;
+	float actual = 0;
 };
 }

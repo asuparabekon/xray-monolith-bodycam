@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "r4.h"
+#include "upscaler/upscaler.h"
 #include "../xrRender/fbasicvisual.h"
 #include "../../xrEngine/xr_object.h"
 #include "../../xrEngine/CustomHUD.h"
@@ -13,13 +14,16 @@
 #include "../xrRender/xrRender_console.h" // r__shader_debug
 #include "svp_stats.h" // pip render-stats overlay, query pool release on reset/destroy
 #include "svp_lens_lighting.h"
-#include "r4_shader_warmup.h" // pip/3DSS scope shaders compiled ahead while the level loads
+#include "r4_shader_compile_screen.h"
+#include "r4_shader_warmup.h" // pip/3DSS scope shaders compiled ahead at device creation and level load
 
 #include "../xrRenderDX10/3DFluid/dx103DFluidManager.h"
+#include "../xrRenderDX10/dx10GpuTimeline.h"
 #include "../xrRender/ShaderResourceTraits.h"
 
 #include "../../xrCore/profiler.h"
 #include "../../xrCore/ShaderSourceCRC.h"
+#include "../../xrCore/perf_slow_event.h"
 
 #include "D3DX10Core.h"
 
@@ -79,7 +83,7 @@ ShaderElement* CRender::rimp_select_sh_dynamic(dxRender_Visual* pVisual, float c
 	{
 		id = ((_sqrt(cdist_sq) - pVisual->vis.sphere.R) < r_dtex_range) ? SE_R2_NORMAL_HQ : SE_R2_NORMAL_LQ;
 	}
-	return pVisual->shader->E[id]._get();
+	return pVisual->DrawShader()->E[id]._get();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -88,7 +92,7 @@ ShaderElement* CRender::rimp_select_sh_static(dxRender_Visual* pVisual, float cd
 	int id = SE_R2_SHADOW;
 	if (CRender::PHASE_NORMAL == RImplementation.phase)
 	{
-		if (pVisual->shader->E[0]->flags.isLandscape)
+		if (pVisual->DrawShader()->E[0]->flags.isLandscape)
 		{
 			float sec_dist = _sqrt(cdist_sq) - pVisual->vis.sphere.R;
 			id = (sec_dist < ps_ssfx_terrain_quality.x * 10) ? SE_R2_NORMAL_HQ : SE_R2_NORMAL_LQ;
@@ -102,7 +106,7 @@ ShaderElement* CRender::rimp_select_sh_static(dxRender_Visual* pVisual, float cd
 			id = ((_sqrt(cdist_sq) - pVisual->vis.sphere.R) < r_dtex_range) ? SE_R2_NORMAL_HQ : SE_R2_NORMAL_LQ;
 		}
 	}
-	return pVisual->shader->E[id]._get();
+	return pVisual->DrawShader()->E[id]._get();
 }
 
 static class cl_parallax : public R_constant_setup
@@ -127,9 +131,9 @@ static class cl_pos_decompress_params : public R_constant_setup
 	virtual void setup(R_constant* C)
 	{
 		const Fmatrix& projection = Device.mProject;
-		const bool svp_projection = Device.true_pip_on
-			&& Device.m_SecondViewport.m_render_pass_is_svp;
-		if (svp_projection && _valid(projection._11) && _valid(projection._22)
+		const bool offcenter_projection = (Device.true_pip_on && CRender::svp_pass_now())
+			|| (Upscaler::Enabled() && RImplementation.TargetMain && !RImplementation.TargetMain->upscaler_post);
+		if (offcenter_projection && _valid(projection._11) && _valid(projection._22)
 			&& _abs(projection._11) > EPS && _abs(projection._22) > EPS)
 		{
 			const float inv_x = 1.f / projection._11;
@@ -359,11 +363,8 @@ void CRender::create()
 	o.nvdbt = false;
 	if (o.nvdbt) Msg("* NV-DBT supported and used");
 
-	o.no_ram_textures = Core.ParamsData.test(ECoreParams::noramtex) ? TRUE : ps_r__common_flags.test(RFLAG_NO_RAM_TEXTURES);
-	if (o.no_ram_textures)
-		Msg("* Managed textures disabled");
-	else
-		Msg("* Managed textures enabled");
+	// no_ram_textures stays off: DX11 textures stream and never keep a CPU copy (dx11TextureStreaming.inl)
+
 
 	// options (smap-pool-size)
 	if (Core.ParamsData.test(ECoreParams::smap1536)) o.smapsize = 1536;
@@ -549,6 +550,8 @@ void CRender::create()
 
 	m_bMakeAsyncSS = false;
 
+	Upscaler::Configure(Device.dwWidth, Device.dwHeight);
+	shader_warmup_start(); // before the main target, which probes the lens glass shaders
 	Target = xr_new<CRenderTarget>(); // Main target
 	TargetMain = Target;
 	TargetSVP = nullptr; // created lazily on first SVP use
@@ -565,6 +568,7 @@ void CRender::create()
 	FluidManager.SetScreenSize(Device.dwWidth, Device.dwHeight);
 
 	Device.ModelDefferClear = xr_make_delegate(Models, &CModelPool::DeleteQueuedDeffer);
+	shader_warmup_finish();
 }
 
 void CRender::destroy()
@@ -572,13 +576,18 @@ void CRender::destroy()
 	m_bMakeAsyncSS = false;
 	FluidManager.Destroy();
 	GMBase.destroy();
+	CDSGraphManager::tree_inst_release();
 
 	HWOCC.occq_destroy();
 	svp_stats::release(); // pip drop the stats query pool + font with the device
+	shader_warmup_stop(); // a warm-up from device creation when no level loaded since
+	shader_compile_screen_close();
 	xr_delete(Models);
 	xr_delete(TargetMain); // pip delete by owner, Target may still point at the SVP after an aborted pass
 	Target = nullptr;
 	xr_delete(TargetSVP); // pip: only non-null if an SVP pass ran
+	Upscaler::Shutdown();
+	gpu_timeline::destroy();
 	PSLibrary.OnDestroy();
 	Device.seqFrame.Remove(this);
 	Device.ModelDefferClear = nullptr;
@@ -596,6 +605,7 @@ void CRender::reset_begin()
 	//-AVO
 
 	xr_delete(TargetMain); // pip delete by owner, as in destroy()
+	Upscaler::ReleaseFeature();
 	Target = nullptr;
 	xr_delete(TargetSVP); // pip: drop the SVP target across vid_restart, re-lazy-alloc after reset
 	HWOCC.occq_destroy();
@@ -606,6 +616,7 @@ void CRender::reset_end()
 {
 	HWOCC.occq_create(occq_size);
 
+	Upscaler::Configure(Device.dwWidth, Device.dwHeight);
 	Target = xr_new<CRenderTarget>();
 	TargetMain = Target;
 
@@ -627,9 +638,18 @@ void CRender::reset_end()
 
 void CRender::OnFrame()
 {
-	PROF_EVENT("CRender::OnFrame()");
+	PROF_EVENT("CRender::OnFrame()", PROF_CAT(Rendering));
+	shader_warmup_save_boot_list();
+    texture_stream::tick();
 	
 	Models->DeleteQueue();
+
+	if (details_reload_pending)
+	{
+		details_reload_pending = false;
+		if (b_loaded)
+			details_reload(Details);
+	}
 
 	//Lights Delete queue
 	for (light* L : v_all_lights_dque)
@@ -719,8 +739,13 @@ IRenderVisual* CRender::model_CreateParticles(LPCSTR name)
 
 void CRender::models_Prefetch() { Models->Prefetch(); }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
+void CRender::scope_glass_flipped(IRenderVisual* instance, LPCSTR up_visual)
+{
+	extern void scope_glass_mark_flipped(IRenderVisual*, LPCSTR, CModelPool&);
+	scope_glass_mark_flipped(instance, up_visual, *Models);
+}
 void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
-bool CRender::models_Exists(LPCSTR name) { return Models->Exists(name); }
+bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
 
 ref_shader CRender::getShader(int id)
 {
@@ -886,7 +911,7 @@ void CRender::rmNear()
 	IRender_Target* T = Target;
 	D3D_VIEWPORT VP = {0, 0, (float)T->get_width(), (float)T->get_height(), 0, 0.02f};
 
-	HW.pContext->RSSetViewports(1, &VP);
+	RContext()->RSSetViewports(1, &VP);
 	//CHK_DX				(HW.pDevice->SetViewport(&VP));
 }
 
@@ -895,7 +920,7 @@ void CRender::rmFar()
 	IRender_Target* T = Target;
 	D3D_VIEWPORT VP = {0, 0, (float)T->get_width(), (float)T->get_height(), 0.99999f, 1.f};
 
-	HW.pContext->RSSetViewports(1, &VP);
+	RContext()->RSSetViewports(1, &VP);
 	//CHK_DX				(HW.pDevice->SetViewport(&VP));
 }
 
@@ -904,7 +929,7 @@ void CRender::rmNormal()
 	IRender_Target* T = Target;
 	D3D_VIEWPORT VP = {0, 0, (float)T->get_width(), (float)T->get_height(), 0, 1.f};
 
-	HW.pContext->RSSetViewports(1, &VP);
+	RContext()->RSSetViewports(1, &VP);
 	//CHK_DX				(HW.pDevice->SetViewport(&VP));
 }
 
@@ -928,6 +953,11 @@ CRender::~CRender()
 }
 
 #include "../../xrEngine/GameFont.h"
+
+#if XRCORE_PROFILER == PROFILER_OPTICK
+// Render counters at the last profiler tag, copied again after the stats screen zeroes them
+CRender::_stats g_prof_stats_tagged = {};
+#endif
 
 void CRender::Statistics(CGameFont* _F)
 {
@@ -971,6 +1001,9 @@ void CRender::Statistics(CGameFont* _F)
 	stats.ic_culled = 0;
 #ifdef DEBUG
 	HOM.stats	();
+#endif
+#if XRCORE_PROFILER == PROFILER_OPTICK
+	g_prof_stats_tagged = stats;
 #endif
 }
 
@@ -1060,6 +1093,20 @@ static HRESULT create_shader(
 		{
 			//	Let constant table parse it's data
 			sps_result->constants.parse(pReflection, RC_dest_pixel);
+			// a freshly parsed table is in string order while get() searches by pointer, so scan it
+			const R_constant* b = nullptr;
+			const R_constant* s = nullptr;
+			for (const ref_constant& c : sps_result->constants.table)
+				if (!xr_strcmp(c->name, "s_base"))
+					b = c._get();
+				else if (!xr_strcmp(c->name, "smp_base"))
+					s = c._get();
+			sps_result->bus_base = b && s && b->type == RC_dx10texture && s->type == RC_sampler;
+			if (sps_result->bus_base)
+			{
+				sps_result->bus_base_t = u8(b->samp.index);
+				sps_result->bus_base_s = u8(s->samp.index);
+			}
 
 			_RELEASE(pReflection);
 		}
@@ -1110,6 +1157,10 @@ static HRESULT create_shader(
 
 			//	Let constant table parse it's data
 			svs_result->constants.parse(pReflection, RC_dest_vertex);
+			D3D11_SIGNATURE_PARAMETER_DESC d;
+			svs_result->bus_uv_first = SUCCEEDED(pReflection->GetOutputParameterDesc(0, &d)) &&
+				0 == xr_strcmp(d.SemanticName, "TEXCOORD") && d.SemanticIndex == 0 && d.Register == 0 &&
+				(d.Mask & 3) == 3 && !(d.ReadWriteMask & 3);
 
 			_RELEASE(pReflection);
 		}
@@ -2001,10 +2052,12 @@ HRESULT CRender::shader_compile(
 	LPCSTR pFunctionName,
 	LPCSTR pTarget,
 	DWORD Flags,
+	int skinning,
 	void*& result)
 {
+	PERF_SCOPE("shader_setup", name);
 	ShaderCompileOptions options;
-	shader_compile_options(options, Engine.External.GetSkinningMode());
+	shader_compile_options(options, skinning);
 	D3D_SHADER_MACRO* const defines = options.defines;
 	LPCSTR const sh_name = options.sh_name;
 
@@ -2019,6 +2072,7 @@ HRESULT CRender::shader_compile(
 
 	char extension[3];
 	strncpy_s(extension, pTarget, 2);
+	shader_warmup_record(name, extension, skinning, pFunctionName, Flags);
 	xr_strcat(folder, extension);
 
 	FS.update_path(folder_name, "$game_shaders$", folder);
@@ -2049,11 +2103,15 @@ HRESULT CRender::shader_compile(
 
 	u32 source_crc = 0;
 	if (useGeneratedShaderCache)
+	{
+		PERF_SCOPE("shader_source_validation", name);
 		source_crc = getShaderSourceCrc32(pSrcData, SrcDataLen, ::Render->getShaderPath());
+	}
 
 	// r__shader_debug skips the cache read so a cached optimized blob does not shadow the debug build
 	if (!r__shader_debug && FS.exist(file_name))
 	{
+		PERF_SCOPE("shader_cached_creation", name);
 		IReader* file = FS.r_open(file_name);
 		if (useGeneratedShaderCache)
 		{
@@ -2094,7 +2152,7 @@ HRESULT CRender::shader_compile(
 	if (FAILED(_result))
 	{
 		includer Includer;
-		// pip/3DSS a scope shader the warm-up compiled while the level loaded
+		// compiled ahead by the warm-up (r4_shader_warmup.cpp)
 		LPD3DBLOB pShaderBuf = useGeneratedShaderCache && !r__shader_debug
 			? shader_warmup_take(file_name, source_crc, pFunctionName, Flags) : NULL;
 		LPD3DBLOB pErrorBuf = NULL;
@@ -2102,7 +2160,11 @@ HRESULT CRender::shader_compile(
 		DWORD compileFlags = Flags;
 		if (r__shader_debug)
 			compileFlags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
-		_result = pShaderBuf ? S_OK :
+		{ PERF_SCOPE("shader_d3d_compile", name);
+		// at boot on a worker, with the compile screen up (r4_shader_compile_screen.cpp)
+		string256 compile_label;
+		std::snprintf(compile_label, sizeof(compile_label), "%s (%s)", name ? name : "", pTarget ? pTarget : "");
+		_result = pShaderBuf ? S_OK : shader_compile_screen_run([&] { return
 			D3DCompile(
 				pSrcData,
 				SrcDataLen,
@@ -2112,7 +2174,8 @@ HRESULT CRender::shader_compile(
 				compileFlags, 0,
 				&pShaderBuf,
 				&pErrorBuf
-			);
+			); }, compile_label);
+		}
 
 		if (SUCCEEDED(_result))
 		{

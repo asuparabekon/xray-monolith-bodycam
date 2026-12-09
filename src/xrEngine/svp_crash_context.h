@@ -6,10 +6,10 @@
 // and dumped into the crash log on the crash path (cvar values ride the existing dump_cvar dump)
 struct SvpCrashFrame
 {
-	u32   frame;
-	int   mode;               // r__svpscope
-	bool  active;             // IsSVPActive
-	bool  render_pass_is_svp;
+	u32 frame;
+	int mode; // r__svpscope
+	bool active; // IsSVPActive
+	bool render_pass_is_svp;
 	float hud_front_m;
 	float mag;
 	float fov_deg;

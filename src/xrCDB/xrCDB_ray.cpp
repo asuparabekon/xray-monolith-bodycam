@@ -187,11 +187,6 @@ public:
 
 void _stab(const AABBNoLeafNode* node)
 {
-    PROF_EVENT("xrCDB_ray::_stab")
-	// Intersection filter stoping 
-	//if (!continue_work)
-	//	return;
-
 	// Actual ray/aabb test
 	if (bSSE)
 	{
@@ -227,12 +222,13 @@ void _stab(const AABBNoLeafNode* node)
 void COLLIDER::ray_query(const MODEL* m_def, const Fvector& r_start, const Fvector& r_dir, float r_range)
 {
 	PROF_EVENT("COLLIDER::ray_query");
+	r_clear();
 	if (!m_def)
 		return;
 
     if (!_finite(r_start.x) || !_finite(r_start.y) || !_finite(r_start.z))
     {
-        VERIFY("![COLLIDER::ray_query] r_start has NaN members, abort ray_query");
+        VERIFY(!"[COLLIDER::ray_query] r_start has NaN members, abort ray_query");
         return;
     }
 
@@ -241,15 +237,8 @@ void COLLIDER::ray_query(const MODEL* m_def, const Fvector& r_start, const Fvect
 	// Get nodes
 	const AABBNoLeafTree* T = (const AABBNoLeafTree*)m_def->tree->GetTree();
 	const AABBNoLeafNode* N = T->GetNodes();
-	r_clear();
 
-	// SSE
-	// Binary dispatcher
-	const bool OptCull    = ray_mode & OPT_CULL;
-	const bool OptFirst   = ray_mode & OPT_ONLYFIRST;
-	const bool OptNearest = ray_mode & OPT_ONLYNEAREST;
-
-	cform_ray_collider RC(CPU::ID.feature && _CPU_FEATURE_SSE, !!(ray_mode&OPT_CULL), !!(ray_mode&OPT_ONLYFIRST), !!(ray_mode&OPT_ONLYNEAREST));
+	cform_ray_collider RC(!!(CPU::ID.feature & _CPU_FEATURE_SSE), !!(ray_mode&OPT_CULL), !!(ray_mode&OPT_ONLYFIRST), !!(ray_mode&OPT_ONLYNEAREST));
 	RC._init(this, m_def->verts, m_def->tris, r_start, r_dir, r_range);
 	RC._stab(N);
 }

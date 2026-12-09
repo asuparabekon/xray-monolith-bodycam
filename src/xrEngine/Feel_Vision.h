@@ -64,10 +64,9 @@ namespace Feel
             xrSRWLockGuard guard(&lock_visible, true);
             if (feel_visible.size() > 0xffff)
             {
-                Msg("![feel_vision_get] abnormally high size of feel_visible, clear and skip");
-                feel_visible.clear_and_free();
+                Msg("![feel_vision_get] abnormally high size of feel_visible, skip");
                 return;
-            }			
+            }
 			for (const feel_visible_Item& item : feel_visible)
 			{
 				if (item.O && !item.O->getDestroy() && positive(item.fuzzy))
@@ -78,10 +77,12 @@ namespace Feel
 		Fvector feel_vision_get_vispoint(CObject* _O)
 		{
 			Fvector feel_zero_point = { 0.f,0.f,0.f };
-			if (!_O || _O->getDestroy() || feel_visible.empty())
+			if (!_O || _O->getDestroy())
 				return feel_zero_point;
 
 			xrSRWLockGuard guard(&lock_visible, true);
+			if (feel_visible.empty())
+				return feel_zero_point;
 			auto it = std::find_if(feel_visible.begin(), feel_visible.end(),
 				[_O](const feel_visible_Item& item) {
                     if (g_ai_enhanced_vision)

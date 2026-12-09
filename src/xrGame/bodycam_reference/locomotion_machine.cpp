@@ -6,7 +6,9 @@ namespace BodycamReference
 {
 float LocomotionTransitionDuration(double duration, double destinationWeight)
 {
-	const float u = 1.f - float(destinationWeight), u2 = u * u, u3 = u2 * u;
+	const float u = 1.f - float(destinationWeight);
+	const float u2 = u * u;
+	const float u3 = u2 * u;
 	const float scale = (u3 * (4.f / 3) - u2 * 2.f) + u * (5.f / 3);
 	return std::max(float(duration), 0.f) * scale;
 }
@@ -15,8 +17,11 @@ LocomotionMachine::LocomotionMachine(unsigned state, std::vector<float> weights,
 {
 }
 LocomotionMachine::LocomotionMachine(unsigned count, unsigned state, std::vector<float> weights, bool first, unsigned limit)
-	: stateCount_(count), currentState_(state), transitionLimit_(limit), firstUpdate_(first),
-	  banks_{ std::vector<float>(count), std::move(weights) }
+	: stateCount_(count),
+	  currentState_(state),
+	  transitionLimit_(limit),
+	  firstUpdate_(first),
+	  banks_(count, std::move(weights))
 {
 }
 void LocomotionMachine::Reinitialize(unsigned initial)
@@ -27,7 +32,7 @@ void LocomotionMachine::Reinitialize(unsigned initial)
 }
 float LocomotionMachine::PublicWeight(unsigned state) const
 {
-	return state < stateCount_ ? banks_[1 - writeBank_][state] : 0;
+	return state < stateCount_ ? banks_.Read(state) : 0;
 }
 float LocomotionMachine::InternalWeight(unsigned state) const
 {
@@ -76,18 +81,19 @@ float LocomotionMachine::StackAlpha(const LocomotionTransitionRecord& record) co
 }
 LocomotionMachineTrace LocomotionMachine::Update(double seconds, bool shouldMove, double parentWeight, bool activeBranch)
 {
-	const float dt = float(seconds), parent = float(parentWeight);
+	const float dt = float(seconds);
+	const float parent = float(parentWeight);
 	LocomotionMachineTrace trace;
 	if (recordDiagnostics_)
-		trace.publishedBefore = banks_[1 - writeBank_];
-	std::fill(banks_[writeBank_].begin(), banks_[writeBank_].end(), 0.f);
-	pendingPublication_ = true;
+		trace.publishedBefore = banks_.Published();
+	banks_.Prepare();
 	for (unsigned count = 0; count < transitionLimit_; ++count)
 	{
 		const auto choice = SelectTransition(shouldMove);
 		if (!choice)
 			break;
-		const float oldWeight = InternalWeight(choice->next), duration = Duration(*choice, oldWeight);
+		const float oldWeight = InternalWeight(choice->next);
+		const float duration = Duration(*choice, oldWeight);
 		const unsigned previous = currentState_, id = nextRecordId_++;
 		records_.push_back({ id, previous, choice->next, duration, 0, 0, true, NewBlend(*choice, duration) });
 		currentState_ = choice->next;
@@ -105,13 +111,11 @@ LocomotionMachineTrace LocomotionMachine::Update(double seconds, bool shouldMove
 		records_.clear();
 		firstUpdate_ = false;
 	}
-	std::vector<bool> visited(stateCount_, false);
+	// Each state is updated once; trace.updates holds the states visited so far.
 	const auto visit = [&](unsigned state)
 	{
-		if (visited[state])
-			return;
-		visited[state] = true;
-		trace.updates.push_back({ state, InternalWeight(state) });
+		if (std::none_of(trace.updates.begin(), trace.updates.end(), [&](const LocomotionStateUpdate& u) { return u.state == state; }))
+			trace.updates.push_back({ state, InternalWeight(state) });
 	};
 	for (auto& record : records_)
 	{
@@ -155,10 +159,10 @@ LocomotionMachineTrace LocomotionMachine::Update(double seconds, bool shouldMove
 	{
 		const float weight = InternalWeight(state);
 		if (weight > 0)
-			banks_[writeBank_][state] = weight;
+			banks_.Write(state, weight);
 	}
 	if (recordDiagnostics_)
-		trace.currentWeights = banks_[writeBank_];
+		trace.currentWeights = banks_.Current();
 	trace.currentState = currentState_;
 	for (const auto& update : trace.updates)
 	{
@@ -170,19 +174,48 @@ LocomotionMachineTrace LocomotionMachine::Update(double seconds, bool shouldMove
 }
 bool LocomotionMachine::Publish()
 {
-	if (!pendingPublication_)
-		return false;
-	writeBank_ = 1 - writeBank_;
-	pendingPublication_ = false;
-	return true;
+	return banks_.Publish();
 }
 void LocomotionMachine::PrepareProxyUpdate()
 {
-	std::fill(banks_[writeBank_].begin(), banks_[writeBank_].end(), 0.f);
+	banks_.Clear();
 }
 void LocomotionMachine::PublishProxyUpdate()
 {
-	writeBank_ = 1 - writeBank_;
-	pendingPublication_ = false;
+	banks_.Flip();
+}
+void MachineWeightPublication::Initialize(unsigned count)
+{
+	for (auto& bank : banks_)
+		bank.assign(count, 0);
+}
+void MachineWeightPublication::Clear()
+{
+	std::fill(banks_[current_].begin(), banks_[current_].end(), 0.f);
+}
+void MachineWeightPublication::Prepare()
+{
+	Clear();
+	pending_ = true;
+}
+void MachineWeightPublication::Write(unsigned index, double weight)
+{
+	banks_[current_].at(index) = float(weight);
+}
+float MachineWeightPublication::Read(unsigned index) const
+{
+	return banks_[1 - current_].at(index);
+}
+bool MachineWeightPublication::Publish()
+{
+	if (!pending_)
+		return false;
+	Flip();
+	return true;
+}
+void MachineWeightPublication::Flip()
+{
+	current_ = 1 - current_;
+	pending_ = false;
 }
 }

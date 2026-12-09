@@ -10,7 +10,8 @@ namespace BodycamReference
 inline Vector ClassicArmSettlePole(
 	const Vector& shoulder, const Vector& wrist, const Vector& pole, const Matrix& baselineGun, const Matrix& animatedGun)
 {
-	Vector axis{}, offset{};
+	Vector axis{};
+	Vector offset{};
 	double length2 = 0;
 	for (unsigned i = 0; i < 3; ++i)
 	{

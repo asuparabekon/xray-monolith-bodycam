@@ -41,7 +41,7 @@ const PortalTraverseDebugStats& PortalTraverseDbg_Peek()
 void CDSGraphManager::traverse(CSector* start, CFrustum& F, Fvector& vBase, Fmatrix& mXFORM)
 {
 	if (!start) return;
-	PROF_EVENT("CDSGraphManager::traverse")
+	PROF_EVENT("CDSGraphManager::traverse", PROF_CAT(Visibility))
 
 	if (i_options & VQ_FADE)
 	{
@@ -72,9 +72,15 @@ void CDSGraphManager::traverse(CSector* start, CFrustum& F, Fvector& vBase, Fmat
 	i_start->traverse(std::move(F),*this);
 }
 
+u32 CDSGraphManager::bus_live_bits = 0;
+u32 CDSGraphManager::bus_layer_bits = 0;
+u32 CDSGraphManager::bus_hidden_bits = 0;
+u32 CDSGraphManager::bus_forward_bits = 0;
+
 void CDSGraphManager::set_Object(IRenderable* O)
 {
 	val_pObject = O;		// nullptr is OK, trust me :)
+	val_busTag = O ? O->renderable.bus_mask & bus_live_bits : 0;
 #if RENDER==R_R1
 	if (val_pObject)
 	{
@@ -133,7 +139,7 @@ void CDSGraphManager::fade_render	()
 		{
 			float		d1 = i_vBase.distance_to_sqr(_1.key->S.P);
 			float		d2 = i_vBase.distance_to_sqr(_2.key->S.P);
-			return		d2 > d1;	// descending, back to front
+			return		d1 > d2;	// descending, back to front
 		});
 	}
 	

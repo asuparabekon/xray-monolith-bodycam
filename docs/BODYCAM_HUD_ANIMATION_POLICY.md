@@ -40,12 +40,12 @@ influence when explicit animation layers overlap.
 The original `game.play_hud_motion` and `game.play_hud_anm` functions remain
 unchanged and use an influence of `1`.
 
-LAM2 animation actions may set:
+LAM2 animation actions (`lam2.script`, in the Bodycam GAMMA Patch) may set:
 
 ```lua
 action.bodycam_lowering_influence = 0
 ```
 
-The NVG and headlamp compatibility scripts set it to turn lowering off during their animations.
-Reloads, healing animations, persistent inertia overlays, and other untagged
-HUD actions do not suppress Bodycam lowering.
+Beef's NVG script in the Bodycam GAMMA Patch turns lowering off during its NVG and
+headlamp toggle animations. Reloads, healing animations, persistent inertia overlays and other
+untagged HUD actions keep normal lowering.

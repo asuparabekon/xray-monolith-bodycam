@@ -18,6 +18,7 @@ public:
 
 	virtual void OnDeviceCreate(CEnvDescriptor& owner) = 0;
 	virtual void OnDeviceDestroy() = 0;
+	virtual bool IsLoading() = 0; // its sky or cloud textures are still being loaded
 };
 
 class IEnvDescriptorMixerRender

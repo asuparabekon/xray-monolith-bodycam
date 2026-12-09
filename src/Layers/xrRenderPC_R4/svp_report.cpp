@@ -72,21 +72,23 @@ void svp_report_configuration()
 				static const char* s_scope_files[] = { "scope_color_write.ps", "scope_3dss_common.h", "scope_common.h",
 					"scope_custom_image.h", "scope_custom_reticle.h", "scope_custom_shadow.h", "scope_custom_lens.h", "mark_adjust.h",
 					"svp_hooks_common.h", "svp_hooks_image.h", "svp_hooks_reticle.h", "svp_hooks_lens.h", "svp_hooks_shadow.h",
-					"models_scope_reticle.ps", "models_scope_reticle_precise.ps", "models_reflex_reticle.ps",
-					"models_reflex_reticle_3db.ps", "models_reflex_reticle_simple.ps", "models_reflex_reticle_simple_3db.ps",
-					"models_reflex_lens.ps", "models_scope_zwrite.ps", "models_scope_reticle.s", "models_scope_reticle_precise.s",
-					"models_reflex_reticle.s", "models_reflex_reticle_3db.s", "models_reflex_reticle_simple.s",
-					"models_reflex_reticle_simple_3db.s", "models_reflex_lens.s", "models_scope_zwrite.s", "models_scope_back.s",
-					"models_scope_reticle.vs", "models_reflex_reticle.vs", "models_reflex_lens.vs", "scope_vertex.vs", "scope_defines.h",
-					"svp_nearblur.ps", "scope_depth_write.ps", "svp_taa_stamp.ps", "gbuffer_stage.h", "nv_utils.h", "thermal_utils.h",
-					"night_vision.h", "nightvision_gen_1.ps", "nightvision_gen_2.ps", "nightvision_gen_3.ps", "combine_1.ps",
-					"combine_2_naa.ps", "pp_blur.ps", "sky2.ps" };
+					"svp_hooks_inside.h", "models_scope_reticle.ps", "models_reflex_reticle.ps", "models_reflex_reticle_3db.ps",
+					"models_reflex_reticle_simple.ps", "models_reflex_reticle_simple_3db.ps", "models_reflex_lens.ps",
+					"models_scope_zwrite.ps", "models_scope_reticle.s", "models_scope_reticle_precise.s", "models_reflex_reticle.s",
+					"models_reflex_reticle_3db.s", "models_reflex_reticle_simple.s", "models_reflex_reticle_simple_3db.s",
+					"models_reflex_lens.s", "models_scope_zwrite.s", "models_scope_back.s", "models_scope_reticle.vs",
+					"models_reflex_reticle.vs", "models_reflex_lens.vs", "scope_vertex.vs", "scope_defines.h", "svp_nearblur.ps", "svp_nearblur_common.h", "svp_nearblur_z.ps", "svp_nearblur_tile.ps", "svp_nearblur_dilate.ps",
+					"scope_depth_write.ps", "svp_taa_stamp.ps", "gbuffer_stage.h", "nv_utils.h", "thermal_utils.h", "night_vision.h",
+					"nightvision_gen_1.ps", "nightvision_gen_2.ps", "nightvision_gen_3.ps", "combine_1.ps", "combine_2_naa.ps",
+					"pp_blur.ps", "sky2.ps" };
 				for (const char* fn : s_scope_files)
 				{
 					string_path rel;
 					strconcat(sizeof(rel), rel, "r3\\", fn);
-					const CLocatorAPI::file* f = FS.exist("$game_shaders$", rel);
-					if (!f)
+					string_path full;
+					FS.update_path(full, "$game_shaders$", rel);
+					CLocatorAPI::file f;
+					if (!FS.file_info(full, f))
 					{
 						PipMsg("[SVP-FILES] %-32s MISSING", fn);
 						continue;
@@ -105,7 +107,8 @@ void svp_report_configuration()
 						for (u32 i = 0; n > klen && i <= n - klen; ++i)
 							if (0 == strncmp(p + i, key, klen))
 							{
-								u32 j = i + klen, k = 0;
+								u32 j = i + klen;
+								u32 k = 0;
 								while (j < n && p[j] != '\r' && p[j] != '\n' && k < sizeof(ver) - 1)
 									ver[k++] = p[j++];
 								ver[k] = 0;
@@ -114,9 +117,9 @@ void svp_report_configuration()
 						FS.r_close(r);
 					}
 					const char* src = "loose";
-					if (f->vfs != 0xffffffff && f->vfs < FS.m_archives.size())
-						src = FS.m_archives[f->vfs].path.c_str();
-					PipMsg("[SVP-FILES] %-32s %6u bytes crc %08x ver[%s] %s", fn, f->size_real, crc, ver, src);
+					if (f.vfs != 0xffffffff && f.vfs < FS.m_archives.size())
+						src = FS.m_archives[f.vfs].path.c_str();
+					PipMsg("[SVP-FILES] %-32s %6u bytes crc %08x ver[%s] %s", fn, f.size_real, crc, ver, src);
 				}
 				// shipped precompiled blobs load with no source crc and shadow every source edit
 				FS_FileSet blobs;

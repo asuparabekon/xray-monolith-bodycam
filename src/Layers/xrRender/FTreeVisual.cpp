@@ -148,17 +148,37 @@ struct FTreeVisual_setup
 	}
 };
 
-void FTreeVisual::Render(float LOD)
+static FTreeVisual_setup current_tvs[2], prev_tvs[2];
+
+// The slot of the viewport the calling thread draws: a recorder's own pass, not the main thread's.
+static bool tree_wind_slot()
 {
-	PROF_EVENT("FTreeVisual::Render");
-	const bool svp = Device.m_SecondViewport.IsSVPFrame(); // pip this viewport's prev-wind slot
-	static FTreeVisual_setup current_tvs[2], prev_tvs[2];
+#if RENDER == R_R4
+	return CRender::svp_pass_now();
+#else
+	return Device.m_SecondViewport.IsSVPFrame();
+#endif
+}
+
+// The frame's wind and wave, computed on first use. A shadow recorder draws trees on a worker while the main thread
+// draws the gbuffer, so render_recorder::fork calls this on the main thread first and both only read it.
+void tree_wind_frame_update()
+{
+	const bool svp = tree_wind_slot();
 	FTreeVisual_setup& tvs = current_tvs[svp];
 	if (tvs.dwFrame != Device.dwFrame)
 	{
 		prev_tvs[svp] = tvs; // Save previous frame calculations
 		tvs.calculate();
 	}
+}
+
+void FTreeVisual::Render(float LOD)
+{
+	PROF_EVENT("FTreeVisual::Render");
+	const bool svp = tree_wind_slot();
+	tree_wind_frame_update();
+	FTreeVisual_setup& tvs = current_tvs[svp]; // read only here (set_wave takes a non-const reference)
 	// setup constants
 #if RENDER!=R_R1
 	Fmatrix xform_v;
@@ -246,6 +266,29 @@ void FTreeVisual::Render(float LOD)
 #endif
 }
 
+#ifdef USE_DX11
+// mirrors Render: the matrices as set_c packs a 3x4 and the same scale/bias arithmetic, so the values match bit for bit
+void FTreeVisual::InstanceRows(Fvector4* rows)
+{
+	auto put = [&](const Fmatrix& A)
+	{
+		rows[0].set(A._11, A._21, A._31, A._41);
+		rows[1].set(A._12, A._22, A._32, A._42);
+		rows[2].set(A._13, A._23, A._33, A._43);
+		rows += 3;
+	};
+	Fmatrix xform_v;
+	xform_v.mul_43(RCache.get_xform_view(), xform);
+	put(xform);
+	put(xform_v);
+	float s = ps_r__Tree_SBC;
+	s *= 1.3333f;
+	rows[0].set(s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi);
+	rows[1].set(s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, s * c_bias.hemi);
+	rows[2].set(s * c_scale.sun, s * c_bias.sun, 0, 0);
+}
+#endif
+
 #define PCOPY(a)	a = pFrom->a
 
 void FTreeVisual::Copy(dxRender_Visual* pSrc)
@@ -302,6 +345,17 @@ void FTreeVisual_ST::Render(float LOD)
 	RCache.Render(D3DPT_TRIANGLELIST, vBase, 0, vCount, iBase, dwPrimitives);
 	RCache.stat.r.s_flora.add(vCount);
 }
+
+#ifdef USE_DX11
+// the bound instanced VS reads xform and lighting per instance, Render here only sets what all instances share
+void FTreeVisual_ST::RenderInstances(u32 count)
+{
+	inherited::Render(-1.f);
+	RCache.set_Geometry(rm_geom);
+	RCache.RenderInstanced(D3DPT_TRIANGLELIST, vBase, vCount, iBase, dwPrimitives, count);
+	RCache.stat.r.s_flora.add(vCount * count);
+}
+#endif
 
 void FTreeVisual_ST::Copy(dxRender_Visual* pSrc)
 {

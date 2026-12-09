@@ -3,6 +3,10 @@
 #include "SoundRender.h"
 #include "SoundRender_Environment.h"
 #include "SoundRender_Cache.h"
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 class CNotificationClient;
 
@@ -14,8 +18,8 @@ protected:
 	virtual void _destroy_data(ref_sound_data& S);
 	CNotificationClient* pSysNotification = nullptr;
 public:
-	volatile BOOL bPendingDefaultDeviceSwitch = FALSE;
-	volatile BOOL bPendingDeviceListRefresh = FALSE;
+	std::atomic<bool> bPendingDefaultDeviceSwitch{false};
+	std::atomic<bool> bPendingDeviceListRefresh{false};
 protected:
 	BOOL bListenerMoved;
 
@@ -29,25 +33,33 @@ public:
 public:
 	BOOL bPresent;
 	BOOL bUserEnvironment;
-	BOOL bReady;
-	bool m_is_supported; // Boolean variable to indicate presence of EFX Extension
+	std::atomic<BOOL> bReady; // the audio thread clears it during a device switch
+	bool m_is_supported = false; // Boolean variable to indicate presence of EFX Extension
 
 	CTimer Timer;
-	float fTimer_Value;
+	float fTimer_Value; // game half (SoundRender_Emitter.h)
 	float fTimer_Delta;
+	float r_timer_value = 0.f; // render half: the published copies
+	float r_timer_delta = 0.f;
 	sound_event* Handler;
+	xr_map<int, std::pair<float, float>> s_ai_ranges; // game_type -> (min_m, max_m), written by script, read once at emitter start
 protected:
 	// Collider
 #ifndef _EDITOR
-	CDB::COLLIDER geom_DB;
+	CDB::COLLIDER geom_DB; // game thread (get_occlusion_to, the AI event handler)
+	CDB::COLLIDER geom_DB_render; // audio thread (get_occlusion, get_environment)
 #endif
+	CRandom render_random; // audio thread: ::Random is the game's (Event_Propagade)
 	CDB::MODEL* geom_SOM;
 	CDB::MODEL* geom_MODEL;
 	CDB::MODEL* geom_ENV;
 
 	// Containers
 	xr_unordered_map<xr_string, CSoundRender_Source*> s_sources;
-	xr_vector<CSoundRender_Emitter*> s_emitters;
+	xr_vector<CSoundRender_Emitter*> s_emitters; // game half: the live emitters
+	xr_vector<CSoundRender_Emitter*> s_emitters_ended; // ended this game update: their targets go in its render, then they are deleted
+	xr_vector<CSoundRender_Emitter*> r_emitters; // render half: the published list
+	Fvector g_listener_position{}; // game half: where the listener was at the last update (listener_position)
 	u32 s_emitters_u; // emitter update marker
 	xr_vector<CSoundRender_Target*> s_targets;
 	xr_vector<CSoundRender_Target*> s_targets_defer;
@@ -60,6 +72,31 @@ public:
 	// Cache
 	CSoundRender_Cache cache;
 	u32 cache_bytes_per_line;
+
+	// Audio thread. render_mutex is held by each render and by anything else
+	// that touches render state (targets, OpenAL, cache, geometry); game_mutex by the game update and the API calls
+	// that change the emitter list, which scripts may make from the main thread.
+	std::recursive_mutex render_mutex;
+	std::recursive_mutex game_mutex;
+protected:
+	std::thread audio_thread;
+	std::mutex render_signal_mutex;
+	std::condition_variable render_signal;
+	bool render_pending = false; // with render_signal_mutex: published, not rendered yet
+	bool render_quit = false;
+	Fvector r_P{}, r_D{}, r_N{};
+	float r_dt = 0.f;
+public:
+	// Steam Audio delays world sounds itself (SteamAudio::DelaysWorldSounds), as of the last render: the game half's
+	// distance delay reads it (Steam Audio's state and settings copies are the audio thread's)
+	std::atomic<bool> r_delays_world_sounds{ false };
+protected:
+	void audio_thread_main();
+	void render_update(); // one render of the published frame, render_mutex held
+	void wait_render(); // until the published frame is rendered
+public:
+	void start_audio_thread();
+	void stop_audio_thread();
 
 public:
 	CSoundRender_Core();
@@ -92,13 +129,20 @@ public:
 	virtual void set_geometry_som(IReader* I);
 	virtual void set_geometry_occ(CDB::MODEL* M);
 	virtual void set_handler(sound_event* E);
+	virtual void set_ai_range(int game_type, float min_m, float max_m);
+	virtual void clear_ai_ranges();
+	float ai_range(int game_type, float max_ai_distance) const;
 
 	virtual void update(const Fvector& P, const Fvector& D, const Fvector& N);
+	virtual void set_listener_object(const CObject* O) { listener_object = O; }
+	std::atomic<const CObject*> listener_object{ nullptr }; // game thread sets it, the audio thread's culling reads it
 	virtual void update_events();
 	virtual void statistic(CSound_stats* dest, CSound_stats_ext* ext);
 
 	// listener
 	virtual void update_listener(const Fvector& P, const Fvector& D, const Fvector& N, float dt)=0;
+	virtual const Fvector& listener_position() { return g_listener_position; }
+	virtual const Fvector& render_listener_position() = 0;
 	
 	//  EFX listener
 	virtual void set_listener(const CSoundRender_Environment& env)=0;
@@ -127,8 +171,15 @@ public:
 	virtual void object_relcase(CObject* obj);
 	void i_create_all_sources();
 
+	// An idle target lent to the Steam Audio mix bus and given back (steam_audio.cpp).
+	CSoundRender_Target* steam_audio_borrow_target();
+	void steam_audio_return_target(CSoundRender_Target* T);
+	// How many targets the engine plays sounds on: Steam Audio sizes its voice pool from it.
+	u32 steam_audio_target_count() const { return u32(s_targets.size()); }
+
 	virtual float get_occlusion_to(const Fvector& hear_pt, const Fvector& snd_pt, float dispersion = 0.2f);
 	float get_occlusion(Fvector& P, float R, Fvector* occ) override;
+	bool get_output_loudness(float&, float&, float&) override { return false; }
 	CSoundRender_Environment* get_environment(const Fvector& P);
 
 	void env_load();

@@ -4,6 +4,8 @@
 #define SVP_HOOKS_SHADOW_H
 
 #include "svp_hooks_common.h"
+#include "scope_zoom_vignette.h"
+#include "scope_lens_chart.h"
 
 float2 svp_optical_eye_offset()
 {
@@ -53,7 +55,7 @@ float4 svp_profiled_tunneling_shadow(float2 lens_tc, bool authored_inside)
 
 float2 svp_scope_tunneling_tc(float2 lens_tc)
 {
-	if (ddy(lens_tc.y) < 0.0)
+	if (scope_lens_uv_mirrored(lens_tc))
 		lens_tc.y = 1.0 - lens_tc.y;
 
 	// The reticle and tube are rigid parts of the same optic. The reticle
@@ -166,10 +168,11 @@ float svp_field_stop_alpha(float2 lens_tc)
 		if (band > 0.001)
 		{
 			float r = length((lens_tc - 0.5) * 2.0);
-			return saturate((r - onset) / band);
+			float physical = saturate((r - onset) / band);
+			return physical + svp_zoom_vignette_alpha(lens_tc) * (1.0 - physical);
 		}
 	}
-	return 0.0;
+	return SVP_TRUE_PIP ? svp_zoom_vignette_alpha(lens_tc) : 0.0;
 }
 
 #endif

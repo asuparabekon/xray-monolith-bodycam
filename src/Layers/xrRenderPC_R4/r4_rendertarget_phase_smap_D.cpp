@@ -27,7 +27,7 @@ void CRenderTarget::phase_smap_direct(light* L, u32 sub_phase)
 	//	CHK_DX							(HW.pDevice->Clear( 0L, NULL, D3DCLEAR_ZBUFFER,	0xFFFFFFFF, 1.0f, 0L));
 	//}
 
-	HW.pContext->ClearDepthStencilView(rt_smap_depth->pZRT, D3D_CLEAR_DEPTH, 1.0f, 0L);
+	RContext()->ClearDepthStencilView(rt_smap_depth->pZRT, D3D_CLEAR_DEPTH, 1.0f, 0L);
 
 	//	Prepare viewport for shadow map rendering
 	if (sub_phase != SE_SUN_RAIN_SMAP)
@@ -41,7 +41,7 @@ void CRenderTarget::phase_smap_direct(light* L, u32 sub_phase)
 			0, 1
 		};
 		//CHK_DX								(HW.pDevice->SetViewport(&VP));
-		HW.pContext->RSSetViewports(1, &VP);
+		RContext()->RSSetViewports(1, &VP);
 	}
 
 	// Stencil	- disable
@@ -68,6 +68,23 @@ void CRenderTarget::phase_smap_direct_tsh(light* L, u32 sub_phase)
 	RCache.set_ColorWriteEnable();
 	//	Prepare viewport for shadow map rendering
 	RImplementation.rmNormal();
-	HW.pContext->ClearRenderTargetView(RCache.get_RT(0), ColorRGBA);
+	RContext()->ClearRenderTargetView(RCache.get_RT(0), ColorRGBA);
 	//CHK_DX								(HW.pDevice->Clear( 0L, NULL, D3DCLEAR_TARGET,	_clr,	1.0f, 0L));
+}
+
+// what phase_smap_direct(L, SE_SUN_FAR) does with a hardware shadow map, without writing this target's size or reading
+// the active target: a recorder draws it while the main thread draws other passes
+void CRenderTarget::phase_smap_direct_record()
+{
+	VERIFY(RImplementation.o.HW_smap);
+	RCache.set_RT(rt_smap_surf ? rt_smap_surf->pRT : nullptr, 0);
+	RCache.set_RT(nullptr, 1);
+	RCache.set_RT(nullptr, 2);
+	RCache.set_RT(nullptr, 3); // a recorder forked during the G-buffer still has the motion vector target here
+	RCache.set_ZB(rt_smap_depth->pZRT);
+	RContext()->ClearDepthStencilView(rt_smap_depth->pZRT, D3D_CLEAR_DEPTH, 1.0f, 0L);
+	const ref_rt& sized = rt_smap_surf ? rt_smap_surf : rt_smap_depth;
+	const D3D_VIEWPORT VP = {0, 0, (float)sized->dwWidth, (float)sized->dwHeight, 0, 1.f};
+	RContext()->RSSetViewports(1, &VP);
+	RCache.set_Stencil(FALSE);
 }

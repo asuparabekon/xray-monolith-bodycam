@@ -24,8 +24,7 @@ void svp_crash_context_dump()
 	for (u32 i = 0; i < n; ++i)
 	{
 		const SvpCrashFrame& f = s_ring[(s_pushed - 1 - i) % SVP_CRASH_RING];
-		Msg("[SVP-CRASH]  frame=%u mode=%d active=%d rpass=%d front=%.3fm mag=%.2f fov=%.1fdeg disc=%.0fpx",
-			f.frame, f.mode, f.active ? 1 : 0, f.render_pass_is_svp ? 1 : 0,
-			f.hud_front_m, f.mag, f.fov_deg, f.disc_px);
+		Msg("[SVP-CRASH]  frame=%u mode=%d active=%d rpass=%d front=%.3fm mag=%.2f fov=%.1fdeg disc=%.0fpx", f.frame, f.mode,
+			f.active ? 1 : 0, f.render_pass_is_svp ? 1 : 0, f.hud_front_m, f.mag, f.fov_deg, f.disc_px);
 	}
 }

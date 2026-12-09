@@ -12,6 +12,7 @@ const int lt_hemisamples = 26;
 
 class CROS_impl : public IRender_ObjectSpecific
 {
+    friend class script_attachment;
 public:
 	enum CubeFaces
 	{
@@ -62,7 +63,6 @@ public:
 	u32 shadow_recv_frame;
 	int shadow_recv_slot;
 private:
-	float sky_visibility[NUM_FACES] = {}; // Existing sky rays only; no local lights or radiance floor.
 	float hemi_cube [NUM_FACES];
 	float hemi_cube_smooth[NUM_FACES];
 
@@ -120,7 +120,6 @@ public:
 		return sun_value;
 	}
 
-	const float* get_sky_visibility() const { return sky_visibility; }
 
 	const float* get_hemi_cube_target()
 	{

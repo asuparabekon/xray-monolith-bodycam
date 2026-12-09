@@ -188,6 +188,8 @@ void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 	if (owner.sky_texture_env_name.size())
 	{
 		sky_texture_env.create(owner.sky_texture_env_name.c_str());
+		// The combine pass copies this cube with surface_get and never applies it
+		sky_texture_env->bNoEvict = true;
 		if (g_pGamePersistent->Environment().m_paused)
 		{
 			mixRen.sky_r_textures_env.clear();
@@ -208,6 +210,12 @@ void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 	}
 }
 
+bool dxEnvDescriptorRender::IsLoading()
+{
+	const auto loading = [](const ref_texture& t) { return t && t->IsLoading(); };
+	return loading(sky_texture) || loading(sky_texture_env) || loading(clouds_texture);
+}
+
 void dxEnvDescriptorRender::OnDeviceDestroy()
 {
 	sky_texture.destroy();
@@ -225,7 +233,7 @@ dxEnvironmentRender::dxEnvironmentRender()
 
 void dxEnvironmentRender::OnFrame(CEnvironment& env)
 {
-	PROF_EVENT("EnvironmentRender::OnFrame");
+	PROF_EVENT("EnvironmentRender::OnFrame", PROF_CAT(Rendering));
 	dxEnvDescriptorMixerRender& mixRen = *(dxEnvDescriptorMixerRender*)&*env.CurrentEnv->m_pDescriptorMixer;
 
 	if (::Render->get_generation() == IRender_interface::GENERATION_R2)
@@ -328,7 +336,7 @@ Fmatrix dxEnvironmentRender::PrepareSkyBox(CEnvironment& env, u32& vertex_offset
 
 void dxEnvironmentRender::RenderSky(CEnvironment& env, bool OnlyMV)
 {
-	PROF_EVENT("EnvironmentRender::RenderSky");
+	PROF_EVENT("EnvironmentRender::RenderSky", PROF_CAT(Rendering));
 	// clouds_sh.create		("clouds","null");
 	//. this is the bug-fix for the case when the sky is broken
 	//. for some unknown reason the geoms happen to be invalid sometimes
@@ -395,7 +403,7 @@ void dxEnvironmentRender::RenderSun(CEnvironment& env)
 
 void dxEnvironmentRender::RenderClouds(CEnvironment& env)
 {
-	PROF_EVENT("EnvironmentRender::RenderClouds");
+	PROF_EVENT("EnvironmentRender::RenderClouds", PROF_CAT(Rendering));
 	::Render->rmFar();
 
 	Fmatrix mXFORM, mScale;

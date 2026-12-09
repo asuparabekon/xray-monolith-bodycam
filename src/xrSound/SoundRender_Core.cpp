@@ -8,6 +8,7 @@
 #include "SoundRender_Emitter.h"
 
 #include "NotificationClient.h"
+#include "steam_audio.h"
 
 #include <AL/efx.h>
 
@@ -52,7 +53,7 @@ CSoundRender_Core::CSoundRender_Core()
 	fTimer_Value = Timer.GetElapsed_sec();
 	fTimer_Delta = 0.0f;
 	m_iPauseCounter = 1;
-	pSysNotification = xr_new<CNotificationClient>();
+	pSysNotification = xr_new<CNotificationClient>(*this);
 }
 
 CSoundRender_Core::~CSoundRender_Core()
@@ -107,6 +108,10 @@ void CSoundRender_Core::_clear()
 	for (u32 eit = 0; eit < s_emitters.size(); eit++)
 		xr_delete(s_emitters[eit]);
 	s_emitters.clear();
+	for (u32 eit = 0; eit < s_emitters_ended.size(); eit++)
+		xr_delete(s_emitters_ended[eit]);
+	s_emitters_ended.clear();
+	r_emitters.clear();
 
 	g_target_temp_data.clear();
 	g_target_temp_data_16.clear();
@@ -114,19 +119,35 @@ void CSoundRender_Core::_clear()
 
 void CSoundRender_Core::stop_emitters()
 {
+	std::lock_guard<std::recursive_mutex> game(game_mutex);
 	for (u32 eit = 0; eit < s_emitters.size(); eit++)
 		s_emitters[eit]->stop(FALSE);
+	// Silent at once, as before: a level load follows with no sound update (GamePersistent Disconnect)
+	wait_render();
+	std::lock_guard<std::recursive_mutex> render(render_mutex);
+	const auto steam_audio_update = SteamAudio::EngineUpdateLock();
+	for (u32 eit = 0; eit < r_emitters.size(); eit++)
+	{
+		CSoundRender_Emitter* E = r_emitters[eit];
+		if (E->target)
+			i_stop(E);
+		E->r.state = CSoundRender_Emitter::stStopped;
+	}
 }
 
+// Render half (a device switch): the emitters that had targets get them again.
 void CSoundRender_Core::restart_emitters()
 {
-	for (u32 eit = 0; eit < s_emitters.size(); eit++)
-		if (s_emitters[eit]->target)
-			i_start(s_emitters[eit]);
+	std::lock_guard<std::recursive_mutex> render(render_mutex);
+	const auto steam_audio_update = SteamAudio::EngineUpdateLock();
+	for (u32 eit = 0; eit < r_emitters.size(); eit++)
+		if (r_emitters[eit]->target)
+			i_start(r_emitters[eit]);
 }
 
 int CSoundRender_Core::pause_emitters(bool val)
 {
+	std::lock_guard<std::recursive_mutex> game(game_mutex);
 	m_iPauseCounter += val ? +1 : -1;
 	VERIFY(m_iPauseCounter>=0);
 
@@ -163,6 +184,8 @@ void CSoundRender_Core::env_unload()
 
 void CSoundRender_Core::_restart()
 {
+	std::lock_guard<std::recursive_mutex> render(render_mutex); // the cache is the render's
+	const auto steam_audio_update = SteamAudio::EngineUpdateLock(); // and Steam Audio decodes between renders (steam_audio.cpp)
 	cache.destroy();
 	cache.initialize(psSoundCacheSizeMB * 1024, cache_bytes_per_line);
 	env_apply();
@@ -170,16 +193,45 @@ void CSoundRender_Core::_restart()
 
 void CSoundRender_Core::set_handler(sound_event* E)
 {
+	std::lock_guard<std::recursive_mutex> game(game_mutex);
 	Handler = E;
+}
+
+void CSoundRender_Core::set_ai_range(int game_type, float min_m, float max_m)
+{
+	if (min_m <= 0.f && max_m <= 0.f)
+	{
+		s_ai_ranges.erase(game_type);
+		return;
+	}
+	s_ai_ranges[game_type] = std::make_pair(min_m, max_m);
+}
+
+void CSoundRender_Core::clear_ai_ranges()
+{
+	s_ai_ranges.clear();
+}
+
+float CSoundRender_Core::ai_range(int game_type, float max_ai_distance) const
+{
+	const auto it = s_ai_ranges.find(game_type);
+	if (it == s_ai_ranges.end()) return max_ai_distance;
+	if (it->second.first > 0.f) max_ai_distance = _max(max_ai_distance, it->second.first);
+	if (it->second.second > 0.f) max_ai_distance = _min(max_ai_distance, it->second.second);
+	return max_ai_distance;
 }
 
 void CSoundRender_Core::set_geometry_occ(CDB::MODEL* M)
 {
+	std::lock_guard<std::recursive_mutex> render(render_mutex);
 	geom_MODEL = M;
+	SteamAudio::OnGeometry(M); // Steam Audio scene (steam_audio.cpp)
 }
 
 void CSoundRender_Core::set_geometry_som(IReader* I)
 {
+	std::lock_guard<std::recursive_mutex> game(game_mutex); // get_occlusion_to (the AI event handler) reads it
+	std::lock_guard<std::recursive_mutex> render(render_mutex);
 #ifdef _EDITOR
 	ETOOLS::destroy_model	(geom_SOM);
 #else
@@ -234,6 +286,7 @@ void CSoundRender_Core::set_geometry_som(IReader* I)
 
 void CSoundRender_Core::set_geometry_env(IReader* I)
 {
+	std::lock_guard<std::recursive_mutex> render(render_mutex);
 #ifdef _EDITOR
 	ETOOLS::destroy_model	(geom_ENV);
 #else
@@ -317,7 +370,10 @@ void CSoundRender_Core::attach_tail(ref_sound& S, const char* fName)
 	S._p->dwBytesTotal += s->bytes_total();
 	S._p->fTimeTotal += s->length_sec();
 	if (S._feedback())
+	{
 		((CSoundRender_Emitter*)S._feedback())->fTimeToStop += s->length_sec();
+		++((CSoundRender_Emitter*)S._feedback())->freq_seq;
+	}
 
 	SoundRender->i_destroy_source(s);
 }
@@ -367,7 +423,7 @@ void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, fl
 
 	i_play(&S, flags & sm_Looped, delay);
 
-	if (flags & sm_2D || S._handle()->channels_num() == 2)
+	if (flags & sm_2D || (S._handle()->channels_num() == 2 && !(flags & sm_SteamAudioWorld))) // steam_audio.cpp
 		S._feedback()->switch_to_2D();
 
 	if (flags & sm_Intro)
@@ -376,6 +432,8 @@ void CSoundRender_Core::play_no_feedback(ref_sound& S, CObject* O, u32 flags, fl
 	}
 
 	if (pos) S._feedback()->set_position(*pos);
+	if (pos && (flags & sm_SteamAudioWorld)) // a stereo sound kept in the world keeps its position (steam_audio.cpp)
+		static_cast<CSoundRender_Emitter*>(S._feedback())->p_source.update_position(*pos);
 	if (freq) S._feedback()->set_frequency(*freq);
 	if (range) S._feedback()->set_range((*range)[0], (*range)[1]);
 	if (vol) S._feedback()->set_volume(*vol);
@@ -439,7 +497,7 @@ void CSoundRender_Core::_destroy_data(ref_sound_data& S)
 
 CSoundRender_Environment* CSoundRender_Core::get_environment(const Fvector& P)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(Audio));
 	static CSoundRender_Environment identity;
 
 	if (bUserEnvironment)
@@ -457,11 +515,11 @@ CSoundRender_Environment* CSoundRender_Core::get_environment(const Fvector& P)
 			if (ETOOLS::r_count()){
 				CDB::RESULT*		r	= ETOOLS::r_begin();
 #else
-			geom_DB.ray_options(CDB::OPT_ONLYNEAREST);
-			geom_DB.ray_query(geom_ENV, P, dir, 1000.f);
-			if (geom_DB.r_count())
+			geom_DB_render.ray_options(CDB::OPT_ONLYNEAREST);
+			geom_DB_render.ray_query(geom_ENV, P, dir, 1000.f);
+			if (geom_DB_render.r_count())
 			{
-				CDB::RESULT* r = geom_DB.r_begin();
+				CDB::RESULT* r = geom_DB_render.r_begin();
 #endif
 				CDB::TRI* T = geom_ENV->get_tris() + r->id;
 				Fvector* V = geom_ENV->get_verts();
@@ -504,6 +562,7 @@ void CSoundRender_Core::update_listener(const Fvector& P, const Fvector& D, cons
 
 void CSoundRender_Core::object_relcase(CObject* obj)
 {
+	std::lock_guard<std::recursive_mutex> game(game_mutex);
 	if (obj) {
 		for (u32 eit = 0; eit < s_emitters.size(); eit++) {
 			if (s_emitters[eit] && s_emitters[eit]->owner_data && (obj == s_emitters[eit]->owner_data->g_object))

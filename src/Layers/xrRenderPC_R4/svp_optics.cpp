@@ -12,6 +12,8 @@
 #include "svp_shader_probe.h"
 #include "svp_physical_optics.h"
 #include "svp_optics.h"
+#include "upscaler/upscaler.h"
+#include "../xrRender/svp_console.h"
 #include "svp_target.h"
 #include "svp_lens_lighting.h"
 #include "svp_reference_pupil_tracking.h"
@@ -28,7 +30,8 @@ static SvpReferencePupil::Eye s_reference_pupil;
 // Reference highlight, blur and dispersion filters, rendered at half the size of the capture.
 void CRenderTarget::phase_scope_reference_filters(const ref_rt& source, float threshold, float range, float contrast)
 {
-	const u32 width = source->dwWidth / 2, height = source->dwHeight / 2;
+	const u32 width = source->dwWidth / 2;
+	const u32 height = source->dwHeight / 2;
 	// In filter-mode order: highlights, horizontal blur, vertical blur, dispersion.
 	static const char* names[] = { "$user$svp_reference_high", "$user$svp_reference_high_x", "$user$svp_reference_high_blur",
 		"$user$svp_reference_dispersion" };
@@ -69,18 +72,14 @@ bool CRenderTarget::phase_scope_reference_composite(
 	const auto& ocular = Device.m_SecondViewport.eyepiece;
 	if (!(ocular.radius > EPS))
 		return false;
-	// The shader scales lengths by the radius alone, which holds for a rigid lens transform only.
-	const auto& lensBasis = ocular.m_W;
-	if (_abs(lensBasis.i.square_magnitude() - 1.f) > 0.001f || _abs(lensBasis.j.square_magnitude() - 1.f) > 0.001f ||
-		_abs(lensBasis.k.square_magnitude() - 1.f) > 0.001f || _abs(lensBasis.i.dotproduct(lensBasis.j)) > 0.001f ||
-		_abs(lensBasis.i.dotproduct(lensBasis.k)) > 0.001f || _abs(lensBasis.j.dotproduct(lensBasis.k)) > 0.001f)
+	if (!SvpReferenceAnchor::Rigid(ocular.m_W.i, ocular.m_W.j, ocular.m_W.k))
 		return false;
 
 	static const char* names[] = { "$user$svp_reference_capture", "$user$svp_reference_translucent", "$user$svp_reference_opaque" };
 	for (unsigned i = 0; i < 3; ++i)
 		if (!t_scope_reference_composite[i])
 			t_scope_reference_composite[i].create(names[i]);
-	t_scope_reference_composite[0]->surface_set(RImplementation.TargetSVP->rt_scope_reference_raw->pSurface);
+	t_scope_reference_composite[0]->surface_set(RImplementation.TargetSVP->scope_reference_image()->pSurface);
 	for (unsigned i = 1; i < 3; ++i)
 	{
 		ID3DBaseTexture* surface = scope_reference_packet.materials[i - 1]->surface_get();
@@ -93,9 +92,9 @@ bool CRenderTarget::phase_scope_reference_composite(
 	D3D11_VIEWPORT saved[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
 	UINT count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
 	HW.pContext->RSGetViewports(&count, saved);
-	// a hybrid reflex drawn into the capture this frame needs to know where the image takes the capture
-	const auto* capture = RImplementation.TargetSVP;
-	u_setrt(destination, capture->reticle_capture_light_current() ? rt_scope_reference_capture_tc : ref_rt(), nullptr, depth);
+	// Reticles, hybrid reflex emission and tube lighting share the exact image rays.
+	// Reuse the existing capture-coordinate target; no per-frame allocation.
+	u_setrt(destination, rt_scope_reference_capture_tc, nullptr, depth);
 	set_viewport_size(HW.pContext, float(destination->dwWidth), float(destination->dwHeight));
 	const auto callsBefore = RCache.stat.calls;
 	draw_scope(s_scope_reference_mesh,
@@ -103,7 +102,9 @@ bool CRenderTarget::phase_scope_reference_composite(
 		{
 			const auto& p = scope_reference_packet;
 			const auto& viewport = Device.m_SecondViewport;
-			Fvector right = ocular.m_W.i, up = ocular.m_W.j, forward = ocular.m_W.k;
+			Fvector right = ocular.m_W.i;
+			Fvector up = ocular.m_W.j;
+			Fvector forward = ocular.m_W.k;
 			right.normalize_safe();
 			up.normalize_safe();
 			forward.normalize_safe();
@@ -114,20 +115,29 @@ bool CRenderTarget::phase_scope_reference_composite(
 			eyeDelta.sub(Device.vCameraPosition, ocular.m_W.c);
 			eye.set(eyeDelta.dotproduct(right), eyeDelta.dotproduct(up), eyeDelta.dotproduct(forward));
 			const auto& config = viewport.RenderOpticConfig();
-			const SvpReferencePupil::Identity identity = { p.session, p.routeEpoch, p.opticEpoch, viewport.svp_camera_epoch };
+			const SvpReferencePupil::Identity identity = { p.session, p.generation, viewport.svp_camera_epoch };
 			const auto tracked = s_reference_pupil.Update(p.classicPupilTracking, p.classicFollowEye, p.active, identity, Device.dwFrame,
-				eye.x - p.ocularBaselineEye.x, eye.y - p.ocularBaselineEye.y, -eye.z, svp_eye_relief_mm(),
-				config.typed_route ? config.tracking_limit_mm : ps_s3ds_eye_tracking_limit_mm,
-				config.typed_route ? config.tracking_speed : ps_s3ds_eye_tracking_speed,
-				config.typed_route ? config.tracking_accel_mm_s2 : ps_s3ds_eye_tracking_accel_mm_s2,
-				viewport.svp_eye_tracking_suspended.load(std::memory_order_acquire), Device.dwTimeGlobal);
+				eye.x - p.ocularBaselineEye.x, eye.y - p.ocularBaselineEye.y, -eye.z, svp_eye_relief_mm(), config.tracking_limit_mm,
+				config.tracking_speed, config.tracking_accel_mm_s2, viewport.svp_eye_tracking_suspended.load(std::memory_order_acquire),
+				Device.dwTimeGlobal);
 			RCache.set_c("reference_tracked_pupil", tracked.x, tracked.y, tracked.active ? 1.f : 0.f, 0.f);
 			RCache.set_c("reference_source_socket", p.sourceSocket.x, p.sourceSocket.y, p.sourceSocket.z, 0.f);
 			RCache.set_c("reference_source_tangent", p.sourceTangent.x, p.sourceTangent.y, p.sourceTangent.z, 0.f);
 			RCache.set_c("reference_source_bitangent", p.sourceBitangent.x, p.sourceBitangent.y, p.sourceBitangent.z, 0.f);
 			RCache.set_c("reference_ocular_forward", forward.x, forward.y, forward.z, 0.f);
+			// r__svp_lens_dirt scales the authored dirt intensities, as the source's dirt setting does
 			for (unsigned i = 0; i < SvpReferenceOpticsFrame::ConstantCount; ++i)
-				RCache.set_ca("scope_reference_cb", i, constants[i]);
+			{
+				Fvector4 value = constants[i];
+				if (i == SvpReferenceOpticsFrame::TranslucentDirtConstant)
+				{
+					value.x *= ps_r__svp_lens_dirt;
+					value.y *= ps_r__svp_lens_dirt;
+				}
+				else if (i == SvpReferenceOpticsFrame::OpaqueDirtConstant)
+					value.w *= ps_r__svp_lens_dirt;
+				RCache.set_ca("scope_reference_cb", i, value);
+			}
 			RCache.set_c("scope_reference_active", p.active ? 1.f : 0.f, 0.f, 0.f, 0.f);
 			RCache.set_CullMode(CULL_NONE);
 			RCache.set_Stencil(FALSE);
@@ -145,6 +155,9 @@ void CRenderTarget::EnsureScopeShaders()
 	m_scope_shaders_ready = true;
 	s_scope_debug.create("scope_debug");
 	s_svp_nearblur.create("svp_nearblur");
+	s_svp_nb_z.create("svp_nearblur_z");
+	s_svp_nb_tile.create("svp_nearblur_tile");
+	s_svp_nb_dilate.create("svp_nearblur_dilate");
 	// The lens glue is built on the 3D Shader Scopes framework (scope_3dss_common.h from 3DSS,
 	// scope_common.h from the GAMMA Patch). Without it, as on plain Anomaly, no lens is ever
 	// captured and these stay empty; draw_scope skips an empty shader.
@@ -174,6 +187,27 @@ void CRenderTarget::EnsureScopeShaders()
 	s_reticle_emission_reference.create("scope_reference_reticle_emission");
 	s_reticle_emission_reference_deferred.create("scope_reference_reticle_deferred_emission");
 	s_scope_reference_capture_light.create("scope_reference_capture_light");
+	// The Reference image passes are created with the lens glue as well: created at the first aim they cost a 20-60 ms
+	// frame (D3D shader objects; the targets they name stay allocated on use).
+	auto ensure = [](ref_shader& shader, LPCSTR name, LPCSTR textures = nullptr)
+	{
+		if (!shader)
+			shader.create(name, textures);
+	};
+	ensure(s_scope_reference_filter, "scope_reference_filter");
+	ensure(s_scope_reference_mesh, "scope_reference_mesh");
+	ensure(s_scope_reference_glyph, "scope_reference_glyph");
+	ensure(s_scope_reference_tonemap, "scope_reference_tonemap");
+	ensure(s_scope_reference_weapon_dof, "scope_reference_weapon_dof");
+	ensure(s_scope_reference_weapon_dof_blur[0], "scope_reference_weapon_dof_blur", "$user$svp_reference_raw");
+	ensure(s_scope_reference_weapon_dof_blur[1], "scope_reference_weapon_dof_blur", "$user$svp_reference_weapon_dof_blur_h");
+	ensure(s_scope_reference_distortion, "scope_reference_distortion");
+	ensure(s_scope_reference_volumetric, "scope_reference_volumetric");
+	ensure(s_scope_reference_fog, "scope_reference_fog");
+	ensure(s_scope_reference_fog_blur, "scope_reference_fog_blur");
+	ensure(s_scope_reference_particle_display, "scope_reference_particle_display");
+	ensure(s_scope_reference_particle_baseline, "scope_reference_particle_baseline");
+	ensure(s_scope_reference_particle_resolve, "scope_reference_particle_resolve");
 }
 
 // pip r__scope_debug overlay, a top-left grid of the main + SVP views, their ssfx buffers (prev-frame,
@@ -251,8 +285,7 @@ void CRenderTarget::phase_scope_debug()
 void CRenderTarget::stamp_svp_corner_mask()
 {
 	// square rt only, a flat panel fills the whole rect and has no dead corner
-	extern Fvector4 ps_s3ds_param_3;
-	if (Width != Height || (ps_r__svp_flat_window && (int)ps_s3ds_param_3.y == 8))
+	if (Width != Height || svp_flat_window())
 		return;
 
 	// corner-triangle leg, a quarter of the side stays clear of the inscribed disc edge
@@ -298,38 +331,6 @@ void CRenderTarget::stamp_svp_corner_mask()
 void CRenderTarget::phase_svp_capture()
 {
 	PIX_EVENT(PHASE_SCOPE_SVP_CAPTURE);
-	if (ps_r__svp_dlss != 0)
-	{
-		// Pass the capture targets and cached camera constants to the upscaler.
-		SvpDlssInputs in;
-		auto& vp = Device.m_SecondViewport;
-		in.viewport_id = 1; // stable SVP handle for DLSS history (main = 0), NOT the per-frame dwViewport
-		in.color_srv = rt_Generic_0->pTexture->get_SRView();
-		in.render_extent = { (u32)Width, (u32)Height };
-		in.depth_srv = rt_baseZB ? rt_baseZB->pTexture->get_SRView() : nullptr;
-		in.mvec_srv = rt_ssfx_motion_vectors->pTexture->get_SRView();
-		in.out_rtv = rt_secondVP->pRT;
-		in.out_uav = rt_secondVP->pUAView;
-		in.display_extent = { (u32)Width, (u32)Height }; // The copy backend uses the render extent.
-		in.view = Device.matrices[1].mView;
-		in.proj = Device.matrices[1].mProject;
-		in.view_proj.mul(Device.matrices[1].mProject, Device.matrices[1].mView);
-		in.prev_view = Device.matrices_previous[1].mView;
-		in.prev_proj = Device.matrices_previous[1].mProject;
-		in.prev_view_proj.mul(Device.matrices_previous[1].mProject, Device.matrices_previous[1].mView);
-		in.jitter_px = vp.svp_jitter_px;
-		in.near_plane = vp.svp_near;
-		in.far_plane = vp.svp_far;
-		in.fov = vp.svp_fov;
-		in.aspect = vp.svp_aspect;
-		in.cam_pos = vp.svp_cam_pos;
-		in.up = vp.svp_up;
-		in.right = vp.svp_right;
-		in.fwd = vp.svp_fwd;
-		in.reset = vp.dlss_reset_next.exchange(false);
-		EvalSVP_DLSS(in);
-		return;
-	}
 	// pip near-field defocus, thermal falls through to the plain copy
 	if (svp_nearblur_pass())
 		return;
@@ -356,14 +357,14 @@ void CRenderTarget::phase_scope_glass_deferred()
 	scope_glass_deferred_owner = RImplementation.GMBase.RGraph.mapPhysicalScopeGlass.front().pObject;
 	const auto before = RCache.stat.calls;
 	// The scene G-buffer is bound: the glass is drawn as a material, before light accumulation.
-	RImplementation.GMBase.r_dsgraph_render_physical_glass(true);
+	RImplementation.GMBase.r_dsgraph_render_physical_glass(ScopeGlassPass::gbuffer);
 	if (RCache.stat.calls > before)
 		scope_glass_deferred_frame = Device.dwFrame;
 }
 
 bool CRenderTarget::prepare_scope_physical_glass()
 {
-	if (!ps_r__svp_reference_coating || !scope_reference_material_current() || svp_electronic_image_active())
+	if (!ps_r__svp_reference_coating || !scope_reference_material_current())
 		return false;
 	const char* aliases[] = { "$user$svp_reference_glass_spots", "$user$svp_reference_glass_surface" };
 	for (unsigned i = 0; i < 2; ++i)
@@ -394,27 +395,29 @@ void CRenderTarget::bind_scope_physical_glass(bool enabled)
 
 namespace
 {
-// Lens glass composition (scope_glass_compose.ps, scope_glass_compose_nvg.ps): the G-buffer, the
-// optical image, the weather cubes and the scope reflection capture at glass pixels.
-class SvpGlassComposeBlender final : public IBlender
+// Lens glass shading (models_scope_glass_shade.ps, _nvg.ps, _image.ps, _edge.ps): the glass mesh drawn again over
+// its own depth, with the optical image, the weather cubes and the scope reflection capture. The image and edge
+// passes blend over the upscaled scene by their alpha, without a depth test: the image pass's alpha is zero
+// except inside the glass where the exit pupil shows the image, the edge pass's except on the inked lens edge.
+class SvpGlassShadeBlender final : public IBlender
 {
 public:
-	explicit SvpGlassComposeBlender(LPCSTR pixel_shader) : pixel_shader(pixel_shader) {}
-	LPCSTR getComment() override { return "Lens glass composition"; }
+	SvpGlassShadeBlender(LPCSTR pixel_shader, bool image) : pixel_shader(pixel_shader), image(image) {}
+	LPCSTR getComment() override { return "Lens glass shading"; }
 	BOOL canBeLMAPped() override { return FALSE; }
 	void Compile(CBlender_Compile& C) override
 	{
 		IBlender::Compile(C);
 		if (C.iElement != 0)
 			return;
-		C.r_Pass("scope_screen_quad", pixel_shader, FALSE, FALSE, FALSE, FALSE);
-		C.r_Stencil(TRUE, D3DCMP_LESSEQUAL, 0xff, 0x00);
-		C.r_StencilRef(0x01);
-		C.r_dx10Texture("s_position", r2_RT_P);
-		C.r_dx10Texture("s_diffuse", r2_RT_albedo);
+		if (image)
+			C.r_Pass("models_scope_glass_deferred", pixel_shader, FALSE, FALSE, FALSE, TRUE, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA);
+		else
+			C.r_Pass("models_scope_glass_deferred", pixel_shader, FALSE, TRUE, FALSE, FALSE);
 		C.r_dx10Texture("s_tonemap", r2_RT_luminance_cur);
-		C.r_dx10Texture("s_scope_glass_motion", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("scope_reference_ocular", "$user$svp_reference_ocular_input");
+		C.r_dx10Texture("scope_reference_glass_spots", "$user$svp_reference_glass_spots");
+		C.r_dx10Texture("scope_reference_glass_dirt", "$user$svp_reference_glass_surface");
 		C.r_dx10Texture("env_s0", r2_T_envs0);
 		C.r_dx10Texture("env_s1", r2_T_envs1);
 		C.r_dx10Texture("s_lens_env0", r2_T_envs0);
@@ -429,66 +432,145 @@ public:
 
 private:
 	LPCSTR pixel_shader;
+	bool image;
 };
+const LPCSTR scope_glass_shade_shaders[4] = { "models_scope_glass_shade", "models_scope_glass_shade_nvg",
+	"models_scope_glass_shade_image", "models_scope_glass_shade_edge" };
 }
 
+// Without deferred glass the late forward layer draws the lens.
 bool CRenderTarget::scope_glass_forward_layer_allowed() const
 {
-	return !(scope_glass_deferred_current() && ps_r2_nightvision > 0);
+	return !scope_glass_deferred_current();
 }
 
-// Main view, with the render target: the first aim compiles and links nothing. Probed first: the resource
-// manager ends the game on a compile error and stubs a missing file; without them the glass stays forward.
-void CRenderTarget::scope_glass_compose_create()
+// Probed first: the resource manager ends the game on a compile error and stubs a missing file; without
+// them the glass stays forward.
+void CRenderTarget::scope_glass_shade_create()
 {
-	if (!svp_pixel_shader_compiles("scope_glass_compose") || !svp_pixel_shader_compiles("scope_glass_compose_nvg"))
+	scope_glass_shade_compiles = true;
+	for (LPCSTR shader : scope_glass_shade_shaders)
+		scope_glass_shade_compiles = scope_glass_shade_compiles && svp_pixel_shader_compiles(shader);
+	if (!scope_glass_shade_compiles)
+		Msg("! [SVP] models_scope_glass_shade shaders do not compile; the scope glass stays on the forward path");
+}
+
+// The glass mesh's materials, compiled in the visual's own context as at mesh loading: SKIN_0 must unpack
+// the single-bone vertex normals, and _CreateVS keys the vertex shader by every skinning mode.
+ref_shader& CRenderTarget::scope_glass_material(ScopeGlassPass pass, int skinning, bool hud)
+{
+	const int variant = pass == ScopeGlassPass::shade_night_vision ? 1 : pass == ScopeGlassPass::shade_image ? 2 :
+		pass == ScopeGlassPass::shade_edge ? 3 : 0;
+	ref_shader& material = pass == ScopeGlassPass::gbuffer ? s_scope_glass_deferred[skinning + 1] :
+		s_scope_glass_shade[variant][skinning + 1];
+	if (material)
+		return material;
+	const int previousSkinning = Engine.External.GetSkinningMode();
+	const bool previousHud = ::Render->hud_loading;
+	Engine.External.SetSkinningMode(skinning);
+	::Render->hud_loading = hud;
+	if (pass == ScopeGlassPass::gbuffer)
+		material.create("models\\scope_glass_deferred");
+	else
 	{
-		Msg("! [SVP] scope_glass_compose shaders do not compile; the scope glass stays on the forward path");
-		return;
+		SvpGlassShadeBlender blender(scope_glass_shade_shaders[variant], variant >= 2);
+		material.create(&blender, scope_glass_shade_shaders[variant]);
 	}
-	SvpGlassComposeBlender compose("scope_glass_compose"), compose_nvg("scope_glass_compose_nvg");
-	s_scope_glass_compose.create(&compose, "scope_glass_compose");
-	s_scope_glass_compose_nvg.create(&compose_nvg, "scope_glass_compose_nvg");
+	::Render->hud_loading = previousHud;
+	Engine.External.SetSkinningMode(previousSkinning);
+	Msg("[Physical glass material] pass=%d skinning=%d hud=%u", int(pass), skinning, unsigned(hud));
+	return material;
 }
 
-// At glass pixels: after the installed combine, or under night vision before it.
-bool CRenderTarget::scope_glass_compose_begin(bool night_vision)
+// The shading draw's frame constants, after each glass element is set.
+void CRenderTarget::scope_glass_shade_bind()
 {
-	if (this != RImplementation.TargetMain || !scope_glass_deferred_current() || (ps_r2_nightvision > 0) != night_vision
-		|| !s_scope_glass_compose)
-		return false;
-	scope_vslr_request();
-	return true;
-}
-
-void CRenderTarget::scope_glass_compose_draw(u32 offset)
-{
-	svp_stats::section_begin(svp_stats::SEC_GLASS_COMPOSE);
-	RCache.set_c("scope_glass_deferred_control", 1.f, scope_reference_composited_frame == Device.dwFrame ? 1.f : 0.f,
-		scope_reference_packet.toneMapInputGamma, float(ps_r__svp_lens_debug));
+	const bool image = scope_reference_composited_frame == Device.dwFrame;
+	RCache.set_c("scope_glass_deferred_control", 0.f, image ? 1.f : 0.f, scope_reference_packet.toneMapInputGamma,
+		float(ps_r__svp_lens_debug));
+	combine_constants();
 	SvpLensLighting::BindObjectLighting(scope_glass_deferred_owner);
-	RCache.set_c("scope_glass_source17", scope_reference_packet.glassConstants[17]);
-	RCache.set_c("scope_glass_source18", scope_reference_packet.glassConstants[18]);
-	// The G-buffer holds HUD view depth; XY is rebuilt with the world projection.
-	RCache.set_c(
-		"scope_glass_hud_ray_scale", Device.mProject._11 / Device.mProjectHud._11, Device.mProject._22 / Device.mProjectHud._22, 0.f, 0.f);
+	const Fvector origin = Device.hud_frame_active ? Device.vHudOrigin : Fvector().set(0.f, 0.f, 0.f);
+	RCache.set_c("scope_glass_hud_origin", origin.x, origin.y, origin.z, 0.f);
 	RCache.set_c("scope_glass_vslr", scope_vslr_published());
 	RCache.set_c("scope_glass_vslr_fade", scope_vslr_fade(), 0.f, 0.f, 0.f);
-	scope_glass_head_bind(scope_reference_composited_frame == Device.dwFrame);
+	const Fvector glow = svp_display_glow();
+	RCache.set_c("scope_glass_display_glow", glow.x, glow.y, glow.z, svp_thermal_overlay_active() ? 0.f : 1.f);
+	RCache.set_c("scope_glass_edge_width", ps_r__svp_lens_edge_width, 0.f, 0.f, 0.f);
+	// The eye focused through the sight: aimed, it looks at infinity and every point on the glass blurs over its
+	// pupil (scope_glass_edge, the glass-plane footprint); at the hip it focuses on the sight. x: that blur's radius in
+	// metres on the glass, y: how far the sight is raised.
+	const float aim = SvpLensLighting::LensAim();
+	RCache.set_c("scope_glass_focus", .5e-3f * svp_eye_pupil_mm() * aim, aim, 0.f, 0.f);
+	scope_glass_head_bind(image);
+}
+
+// At glass pixels: after the installed combine into its targets, or under night vision into the light
+// buffer before it.
+void CRenderTarget::phase_scope_glass_shade(bool night_vision)
+{
+	if (this != RImplementation.TargetMain || !scope_glass_deferred_current() || (ps_r2_nightvision > 0) != night_vision ||
+		!scope_glass_shade_compiles)
+		return;
+	svp_stats::section_begin(svp_stats::SEC_GLASS_COMPOSE);
+	scope_vslr_request();
+	if (night_vision)
+		u_setrt(rt_Accumulator, nullptr, nullptr, baseZB);
+	else
+		u_setrt(rt_Generic_0, rt_Generic_1, nullptr, baseZB);
 	scope_vslr_consumer_begin();
-	RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
+	RImplementation.GMBase.r_dsgraph_render_physical_glass(night_vision ? ScopeGlassPass::shade_night_vision : ScopeGlassPass::shade);
+	scope_vslr_consumer_end();
+	u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, baseZB);
+	svp_stats::section_end(svp_stats::SEC_GLASS_COMPOSE);
+}
+
+// UPSCALER: the optical image at display size over the upscaled scene. Under night vision the combine encodes
+// the image with the glass before the upscale, so it stays there at scene size.
+void CRenderTarget::phase_scope_glass_image()
+{
+	if (this != RImplementation.TargetMain || !upscaler_post || !scope_glass_deferred_current() || ps_r2_nightvision > 0 ||
+		!scope_glass_shade_compiles || scope_reference_composited_frame != Device.dwFrame)
+		return;
+	svp_stats::section_begin(svp_stats::SEC_GLASS_COMPOSE);
+	u_setrt(rt_Generic_0, nullptr, nullptr, HW.pBaseZB);
+	scope_vslr_consumer_begin();
+	RImplementation.GMBase.r_dsgraph_render_physical_glass(ScopeGlassPass::shade_image);
+	scope_vslr_consumer_end();
+	svp_stats::section_end(svp_stats::SEC_GLASS_COMPOSE);
+}
+
+// The inked lens edge over the late reticle: the edge is part of the eyepiece glass, in front of the reticle's
+// focal plane, so it is drawn again after the reticle with the glass's own colour, by its coverage. The same
+// coverage clears the reticle's emission and glow source there, so neither the cores nor the glow start under
+// it. Targets are the late reticle's: the frame and, when its light is drawn this frame, the two light targets.
+void CRenderTarget::phase_scope_glass_edge()
+{
+	if (this != RImplementation.TargetMain || !scope_glass_deferred_current() || !scope_glass_shade_compiles ||
+		scope_reference_composited_frame != Device.dwFrame || ps_r__svp_lens_edge_width <= 0.f)
+		return;
+	svp_stats::section_begin(svp_stats::SEC_GLASS_COMPOSE);
+	if (reticle_glow_frame == Device.dwFrame)
+		u_setrt(rt_Generic_0, rt_reticle_emission, rt_reticle_glow_source, nullptr);
+	else
+		u_setrt(rt_Generic_0, nullptr, nullptr, nullptr);
+	RCache.set_Stencil(FALSE);
+	RCache.set_ColorWriteEnable();
+	scope_vslr_consumer_begin();
+	RImplementation.GMBase.r_dsgraph_render_physical_glass(ScopeGlassPass::shade_edge);
 	scope_vslr_consumer_end();
 	svp_stats::section_end(svp_stats::SEC_GLASS_COMPOSE);
 }
 
 // pip render the captured lens meshes with shader se, the bind callback sets the scope_phase
 // (IMAGE/RETICLE/SHADOW/LENS) that scope_color_write composites into the lens
-void CRenderTarget::draw_scope(ref_shader se, std::function<void()> bind, bool objective)
+void CRenderTarget::draw_scope(const ref_shader& se, const std::function<void()>& bind, bool objective)
 {
 	auto elem = se ? se->E[0] : nullptr;
 	if (!elem)
 		return;
 
+	const SvpHudFrameView hud_view(this == RImplementation.TargetMain); // mViewHud is the main view's
 	Fmatrix FTold = Device.mFullTransform;
 	Device.mFullTransform = Device.mFullTransformHud;
 	RCache.set_xform_project(Device.mProjectHud);
@@ -517,10 +599,10 @@ void CRenderTarget::draw_scope(ref_shader se, std::function<void()> bind, bool o
 		PIX_EVENT_F("scope_lens tex=%s", tex ? tex->cName.c_str() : "none");
 		if (lens_diag)
 		{
-			extern Fvector4 ps_s3ds_param_3;
 			extern float g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_ratio;
+			const Svp3dssValues s3ds = svp_3dss();
 			PipMsg("[SVP-LENS] %u tex %s rtype %d itype %d eyep_r %.4f mag %.2f min %.2f ratio %.2f", lens_idx,
-				tex ? tex->cName.c_str() : "none", (int)ps_s3ds_param_3.y, (int)ps_s3ds_param_3.x, Device.m_SecondViewport.eyepiece.radius,
+				tex ? tex->cName.c_str() : "none", (int)s3ds.image.y, (int)s3ds.image.x, Device.m_SecondViewport.eyepiece.radius,
 				g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_ratio);
 		}
 		++lens_idx;
@@ -532,10 +614,11 @@ void CRenderTarget::draw_scope(ref_shader se, std::function<void()> bind, bool o
 			tex->dwLastUsedFrame = Device.dwFrame;
 			// surface_get AddRefs (and services staging), release the ref once the alias holds its own
 			ID3DBaseTexture* s = tex->surface_get();
-			t_reticle->surface_set(s);
+			if (!t_reticle->surface_is(s)) // surface_set recreates the shader view
+				t_reticle->surface_set(s);
 			_RELEASE(s);
 		}
-		else
+		else if (!t_reticle->surface_is(nullptr))
 			t_reticle->surface_set(nullptr); // never the previous lens's reticle
 
 		RCache.set_Element(elem);
@@ -565,16 +648,8 @@ void CRenderTarget::draw_scope(ref_shader se, std::function<void()> bind, bool o
 		svp_bind_lens_constants();
 
 		bind();
-		const bool frozen_was = g_svp_hud_frozen_pass;
-		const bool history_was = g_svp_hud_history_write;
-		if (frozen_lens)
-		{
-			g_svp_hud_frozen_pass = true;
-			g_svp_hud_history_write = false;
-		}
+		SvpHudPoseScope pose(frozen_lens ? ESvpHudPose::frozen : g_svp_hud_pose);
 		V->Render(0);
-		g_svp_hud_frozen_pass = frozen_was;
-		g_svp_hud_history_write = history_was;
 	}
 
 	RImplementation.rmNormal();
@@ -633,371 +708,356 @@ void CRenderTarget::draw_scope_overlays(ID3DDepthStencilView* zb, bool stamp_len
 	RImplementation.o.distortion = FALSE;
 }
 
-void CRenderTarget::phase_3DSSReticle(bool object_lens_pass)
+// A hybrid magnifier drew its dot into this session's capture, and the image the lens shows carries it (the Reference
+// image takes it from its own capture-space target): the main view does not draw that reflex again.
+static bool reflex_captured(bool reference_image)
 {
-	// With deferred glass the combine has resolved the lens and its image;
-	// only the reticle is left for this late slot. When no optical image was
-	// drawn this frame, the stock image path below shows the PiP image, shadow
-	// and reticle at the visible glass pixels instead (scope_glass_fallback).
-	const bool stockPipImage = !object_lens_pass && Device.m_SecondViewport.IsSVPActive() && RImplementation.TargetSVP &&
-		scope_reference_composited_frame != Device.dwFrame;
-	if (scope_glass_deferred_current() && !stockPipImage)
-	{
-		if (object_lens_pass)
-			return;
-		SetActive(true);
-		u_setrt(rt_Generic_0, nullptr, rt_Position, baseZB);
-		RCache.set_CullMode(CULL_CCW);
-		RCache.set_Stencil(FALSE);
-		RCache.set_ColorWriteEnable();
-		const bool referenceReticle = scope_reference_current() && scope_reference_composited_frame == Device.dwFrame;
-		if (referenceReticle)
-		{
-			svp_track_disc(Width, Height);
-			if (!s_scope_reference_reticle_deferred)
-				s_scope_reference_reticle_deferred.create("scope_reference_reticle_deferred");
-			// the tone map input gamma lets atlas reticle paint see the image as the image pass wrote it
-			draw_scope(s_scope_reference_reticle_deferred,
-				[&]
-				{
-					RCache.set_c("scope_phase", SCOPE_PHASE_RETICLE);
-					RCache.set_c("scope_reference_transfer", scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
-				});
-			draw_reticle_emission(s_reticle_emission_reference_deferred, baseZB);
-			draw_reference_capture_light();
-			u_setrt(rt_Generic_0, nullptr, rt_Position, baseZB);
-		}
-		// Without this frame's optical image (canted / offset aim beside the glass) the reflex
-		// sights in view keep their late draw, as on the other paths.
-		if (!referenceReticle)
-		{
-			u_setrt(rt_Generic_0, nullptr, rt_Position, baseZB);
-			RCache.set_CullMode(CULL_CCW);
-			RCache.set_Stencil(FALSE);
-			RCache.set_ColorWriteEnable();
-			draw_reflex();
-		}
-		draw_scope_overlays(baseZB, referenceReticle, true);
+	auto& vp = Device.m_SecondViewport;
+	const CRenderTarget* capture = RImplementation.TargetSVP;
+	return ps_r__svp_reflex_capture && vp.IsSVPActive() && capture && vp.svp_reflex_capture_ok &&
+		vp.svp_reflex_capture_session == vp.GetSVPSession() && capture->reticle_capture_light_current() == reference_image;
+}
+
+// The state every lens draw starts from.
+static void lens_draw_states()
+{
+	RCache.set_CullMode(CULL_CCW);
+	RCache.set_Stencil(FALSE);
+	RCache.set_ColorWriteEnable();
+}
+
+// PiP needs an optic that can drive the SVP, or a captured lens; any other optic draws by the stock path.
+static bool svp_drives_optic() { return Device.m_SecondViewport.IsSVPActive() && RImplementation.TargetSVP; }
+
+static bool scope_lens_captured()
+{
+	return !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty() && Device.m_SecondViewport.eyepiece.radius > EPS;
+}
+
+// pip [SVP-RET] reticle pipeline diag, dumps the capture maps before the draws consume them
+static void log_reticle_maps(bool svp, bool has_lens)
+{
+	static u32 s_ret_ms = 0;
+	if (!ps_r__svp_diag || Device.dwTimeGlobal - s_ret_ms <= 1000)
 		return;
-	}
-	PIX_EVENT(PHASE_SCOPE_RETICLE);
-	// Deferred glass reaching this path is the missing-image fallback: the glass holds the depth in
-	// front of the ocular, so the image, shadow and reticle use the glass-coverage variant.
-	const ref_shader& scope_image_shader = scope_glass_deferred_current() ? s_scope_glass_fallback : s_scope_color_write;
+	s_ret_ms = Device.dwTimeGlobal;
+	auto& G = RImplementation.GMBase.RGraph;
+	const Svp3dssValues s3ds = svp_3dss();
+	extern Fvector4 ps_shader_scope_params;
+	extern float g_pip_scope_magnification;
+	extern float g_pip_scope_min_mag;
+	extern float g_pip_scope_max_mag;
+	extern float g_pip_scope_ratio;
+	// the lua triplet stays zero under pip, the pip fields carry the live engine mags
+	PipMsg("[SVP-RET] path=%s svp=%d lens=%d scope=%u reflex=%u obj=%u overlay=%u rsize=%.2f rtype=%.0f "
+		   "lua=%.2f/%.2f/%.2f w=%.1f pip=%.2f/%.2f/%.2f ratio=%.2f hudy=%.1f",
+		(Device.true_pip_on && (svp || has_lens)) ? "pip" : "stock", (int)svp, (int)has_lens, (u32)G.mapScopeHUDSorted.size(),
+		(u32)G.mapReflexHUDSorted.size(), (u32)G.mapScopeHUDObjective.size(), (u32)G.mapScopeHUDOverlay.size(), s3ds.optics.x,
+		s3ds.image.y, ps_shader_scope_params.x, ps_shader_scope_params.y, ps_shader_scope_params.z, ps_shader_scope_params.w,
+		g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_max_mag, g_pip_scope_ratio,
+		g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants->hud_params.y : 0.f);
+	auto dump = [&](const char* tag, auto& map)
+	{
+		u32 i = 0;
+		for (auto& N : map)
+		{
+			if (!N.pVisual || !N.pMatrix)
+			{
+				i++;
+				continue;
+			}
+			Fmatrix W = *RImplementation.GMBase.svp_pose_of(N.pMatrix);
+			Fvector c;
+			N.pVisual->getVisData().box.getcenter(c);
+			Fvector wc;
+			W.transform_tiny(wc, c);
+			wc = Device.hud_frame_to_world(wc); // F8: logged in world next to the world eye
+			auto tx = N.pVisual->GetTexture();
+			const LPCSTR shader = N.pVisual->getDebugShaderDef();
+			const LPCSTR texture = N.pVisual->getDebugTextureDef();
+			PipMsg("[SVP-RET]  %s[%u] shader=%s texture=%s bound=%s pos=(%.2f %.2f %.2f) d=%.1fcm r=%.1fcm", tag, i,
+				shader ? shader : "?", texture ? texture : "?", tx ? tx->cName.c_str() : "?", wc.x, wc.y, wc.z,
+				wc.distance_to(Device.vCameraPosition) * 100.f, N.pVisual->getVisData().sphere.R * 100.f);
+			i++;
+		}
+	};
+	dump("scope", G.mapScopeHUDSorted);
+	dump("reflex", G.mapReflexHUDSorted);
+	dump("obj", G.mapScopeHUDObjective);
+	dump("overlay", G.mapScopeHUDOverlay);
+}
+
+void CRenderTarget::ensure_lens_shaders()
+{
+	EnsureScopeShaders(); // glue shaders (lazy)
+	if (scope_glass_deferred_current() && !s_scope_glass_fallback)
+		s_scope_glass_fallback.create("scope_glass_fallback");
+}
+
+// The front lens of the optic, drawn in the forward pass before the image is composited.
+void CRenderTarget::phase_scope_object_lens()
+{
+	if (scope_glass_deferred_current())
+		return; // the combine resolves the lens
+	PIX_EVENT(PHASE_SCOPE_OBJECT_LENS);
 	// Hip has no capture preparation; acquire this frame's material packet here.
-	if (object_lens_pass && scope_reference_packet.frame != Device.dwFrame)
+	if (scope_reference_packet.frame != Device.dwFrame)
 		scope_reference_refresh();
-	// The Reference image replaces the stock image and shadow passes; the reticle and depth passes stay.
-	const bool referenceImage = !object_lens_pass && scope_reference_current() && scope_reference_composited_frame == Device.dwFrame;
-
-	// pip take the PiP path only when the active optic can drive the SVP, an optic that
-	// captures nothing falls through to the stock render_Reticle
-	const bool svp = Device.m_SecondViewport.IsSVPActive() && RImplementation.TargetSVP;
-	const bool has_lens = !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty() && Device.m_SecondViewport.eyepiece.radius > EPS;
-	if (object_lens_pass && (!Device.true_pip_on || (!svp && !has_lens)))
+	const bool svp = svp_drives_optic();
+	const bool has_lens = scope_lens_captured();
+	if (!Device.true_pip_on || (!svp && !has_lens))
 		return;
+	log_reticle_maps(svp, has_lens);
+	ensure_lens_shaders();
 
-	// pip [SVP-RET] reticle pipeline diag, dumps the capture maps before the draws consume them
+	// The forward lens draw stays in the target domain already owned by the
+	// forward renderer. PiP composition runs after resolve on Generic_0.
+	const bool msaa = RImplementation.o.dx10_msaa;
+	CRenderTarget* T = RImplementation.Target;
+	const auto forward_targets = [&]
 	{
-		static u32 s_ret_ms = 0;
-		if (ps_r__svp_diag && Device.dwTimeGlobal - s_ret_ms > 1000)
-		{
-			s_ret_ms = Device.dwTimeGlobal;
-			auto& G = RImplementation.GMBase.RGraph;
-			extern Fvector4 ps_s3ds_param_1;
-			extern Fvector4 ps_s3ds_param_3;
-			extern Fvector4 ps_shader_scope_params;
-			extern float g_pip_scope_magnification;
-			extern float g_pip_scope_min_mag;
-			extern float g_pip_scope_max_mag;
-			extern float g_pip_scope_ratio;
-			// the lua triplet stays zero under pip, the pip fields carry the live engine mags
-			PipMsg(
-				"[SVP-RET] path=%s svp=%d lens=%d scope=%u reflex=%u obj=%u overlay=%u rsize=%.2f rtype=%.0f lua=%.2f/%.2f/%.2f w=%.1f pip=%.2f/%.2f/%.2f ratio=%.2f hudy=%.1f",
-				(Device.true_pip_on && (svp || has_lens)) ? "pip" : "stock", (int)svp, (int)has_lens, (u32)G.mapScopeHUDSorted.size(),
-				(u32)G.mapReflexHUDSorted.size(), (u32)G.mapScopeHUDObjective.size(), (u32)G.mapScopeHUDOverlay.size(), ps_s3ds_param_1.x,
-				ps_s3ds_param_3.y, ps_shader_scope_params.x, ps_shader_scope_params.y, ps_shader_scope_params.z, ps_shader_scope_params.w,
-				g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_max_mag, g_pip_scope_ratio,
-				g_pGamePersistent ? g_pGamePersistent->m_pGShaderConstants->hud_params.y : 0.f);
-			auto dump = [&](const char* tag, auto& map)
+		u_setrt(msaa ? T->rt_Generic_0_r : T->rt_Generic_0, T->rt_Heat, T->rt_ssfx_motion_vectors, msaa ? T->rt_MSAADepth->pZRT : T->baseZB);
+	};
+	forward_targets();
+	lens_draw_states();
+	{
+		PIX_EVENT(SCOPE_PHASE_LENS);
+		// Reference glass is drawn after the optical image by the normal skinned material path.
+		if (!scope_reference_material_current())
+			draw_scope(s_scope_color_write, []() { RCache.set_c("scope_phase", SCOPE_PHASE_LENS); }, true);
+	}
+	// Restore the forward pass outputs exactly. Leaving the position buffer
+	// bound as a color target here corrupts later bloom, fog and post effects.
+	forward_targets();
+}
+
+// With deferred glass the combine has resolved the lens and its image; only the reticle is left.
+void CRenderTarget::draw_reticle_deferred()
+{
+	SetActive(true);
+	u_setrt(rt_Generic_0, nullptr, rt_Position, baseZB);
+	lens_draw_states();
+	const bool referenceReticle = scope_reference_current() && scope_reference_composited_frame == Device.dwFrame;
+	if (referenceReticle)
+	{
+		svp_track_disc(PostWidth, PostHeight);
+		if (!s_scope_reference_reticle_deferred)
+			s_scope_reference_reticle_deferred.create("scope_reference_reticle_deferred");
+		// the tone map input gamma lets atlas reticle paint see the image as the image pass wrote it
+		draw_scope(s_scope_reference_reticle_deferred,
+			[&]
 			{
-				u32 i = 0;
-				for (auto& N : map)
-				{
-					if (!N.pVisual || !N.pMatrix)
-					{
-						i++;
-						continue;
-					}
-					Fmatrix W = *RImplementation.GMBase.svp_pose_of(N.pMatrix);
-					Fvector c;
-					N.pVisual->getVisData().box.getcenter(c);
-					Fvector wc;
-					W.transform_tiny(wc, c);
-					auto tx = N.pVisual->GetTexture();
-					const LPCSTR shader = N.pVisual->getDebugShaderDef();
-					const LPCSTR texture = N.pVisual->getDebugTextureDef();
-					PipMsg("[SVP-RET]  %s[%u] shader=%s texture=%s bound=%s pos=(%.2f %.2f %.2f) d=%.1fcm r=%.1fcm", tag, i,
-						shader ? shader : "?", texture ? texture : "?", tx ? tx->cName.c_str() : "?", wc.x, wc.y, wc.z,
-						wc.distance_to(Device.vCameraPosition) * 100.f, N.pVisual->getVisData().sphere.R * 100.f);
-					i++;
-				}
-			};
-			dump("scope", G.mapScopeHUDSorted);
-			dump("reflex", G.mapReflexHUDSorted);
-			dump("obj", G.mapScopeHUDObjective);
-			dump("overlay", G.mapScopeHUDOverlay);
+				RCache.set_c("scope_phase", SCOPE_PHASE_RETICLE);
+				RCache.set_c("scope_reference_transfer", scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
+			});
+		draw_reticle_emission(s_reticle_emission_reference_deferred, baseZB);
+		draw_reference_capture_light();
+		phase_scope_glass_edge();
+		u_setrt(rt_Generic_0, nullptr, rt_Position, baseZB);
+	}
+	if (!referenceReticle || !reflex_captured(true))
+		draw_reflex();
+	draw_scope_overlays(baseZB, referenceReticle, true);
+}
+
+// The scope image at the eyepiece, from the SVP targets.
+void CRenderTarget::draw_pip_image(const ref_shader& scope_image_shader)
+{
+	auto M = RImplementation.TargetMain;
+	auto S = RImplementation.TargetSVP;
+	// point the stock named textures at the active SVP targets
+	auto remap = [](LPCSTR name, ref_rt& target)
+	{
+		ref_texture t;
+		t.create(name);
+		if (!t->surface_is(target->pSurface))
+			t->surface_set(target->pSurface);
+	};
+	remap(r2_RT_secondVP, S->rt_secondVP);
+	remap(r2_RT_generic2, S->rt_Position);
+	remap(r2_RT_heat, S->rt_Heat);
+	{
+		ref_texture t;
+		t.create("$user$svp_tonemap");
+		// Scope combine has already swapped its completed exposure into pool[0].
+		// t_LUM_dest is a shared named binding now owned by main combine.
+		if (!t->surface_is(S->rt_LUM_pool[0]->pSurface))
+			t->surface_set(S->rt_LUM_pool[0]->pSurface);
+	}
+	RCache.Invalidate();
+
+	u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
+	lens_draw_states();
+
+	{
+		PIX_EVENT(SCOPE_PHASE_IMAGE);
+		draw_scope(scope_image_shader,
+			[]()
+			{
+				RCache.set_c("scope_phase", SCOPE_PHASE_IMAGE);
+				auto ts = RImplementation.TargetSVP;
+				Fvector4 sr;
+				sr.set((float)ts->Width, (float)ts->Height, 1.0f / (float)ts->Width, 1.0f / (float)ts->Height);
+				RCache.set_c("screen_res", sr);
+				auto tm = RImplementation.TargetMain;
+				Fvector4 outr;
+				outr.set((float)tm->PostWidth, (float)tm->PostHeight, 1.0f / (float)tm->PostWidth, 1.0f / (float)tm->PostHeight);
+				RCache.set_c("output_res", outr);
+				Fvector up = { 0, 1, 0 };
+				Device.m_SecondViewport.objective.m_W.transform_dir(up);
+				Device.mView.transform_dir(up);
+				up.z = 0.0f;
+				up.normalize_safe();
+				float angle = acosf(clampr(up.dotproduct({ 0, 1, 0 }), -1.f, 1.f)) * (up.x > 0 ? 1.0f : -1.0f);
+				RCache.set_c("hack_tex_angle", angle);
+			});
+	}
+}
+
+// The Reference image with its reticle, in place of the stock image, shadow and reticle.
+void CRenderTarget::draw_reference_image(bool reflex_in_svp)
+{
+	auto M = RImplementation.TargetMain;
+	PIX_EVENT(SCOPE_PHASE_IMAGE);
+	draw_scope(s_scope_reference_tonemap,
+		[&]
+		{
+			RCache.set_CullMode(CULL_NONE);
+			RCache.set_c("scope_reference_transfer", scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
+		});
+	RCache.set_CullMode(CULL_CCW);
+	// The stock reticle is drawn after tone mapping, limited by the image's pupil alpha.
+	if (!s_scope_reference_reticle)
+		s_scope_reference_reticle.create("scope_reference_reticle");
+	draw_scope(s_scope_reference_reticle,
+		[&]
+		{
+			RCache.set_c("scope_phase", SCOPE_PHASE_RETICLE);
+			RCache.set_c("scope_reference_transfer", scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
+		});
+	M->draw_reticle_emission(M->s_reticle_emission_reference, M->baseZB);
+	if (reflex_in_svp)
+		M->draw_reference_capture_light();
+	u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
+}
+
+void CRenderTarget::draw_pip_reticle(const ref_shader& scope_image_shader, bool svp)
+{
+	auto M = RImplementation.TargetMain;
+	auto S = RImplementation.TargetSVP;
+	PIX_EVENT(SCOPE_PHASE_RETICLE);
+	// Atlas reticle paint reflects the eyepiece capture, which the main bindings above put away
+	if (svp)
+		M->reticle_atlas_image(S->rt_secondVP);
+	draw_scope(scope_image_shader, []() { RCache.set_c("scope_phase", SCOPE_PHASE_RETICLE); });
+	if (scope_glass_deferred_current())
+		M->draw_reticle_emission(M->s_reticle_emission_glass, M->baseZB);
+	else
+		M->draw_reticle_emission(M->s_reticle_emission_pip, M->baseZB);
+	if (svp)
+		M->reticle_atlas_image(M->rt_secondVP);
+	u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
+}
+
+void CRenderTarget::draw_pip_lens(const ref_shader& scope_image_shader, bool referenceImage, bool svp)
+{
+	ensure_lens_shaders();
+
+	auto M = RImplementation.TargetMain;
+	const bool reflex_in_svp = reflex_captured(referenceImage);
+
+	// Reticle/depth overlays need a readable position copy.
+	svp_copy_begin(SVP_CP_PASS, rt_copy_bytes(rt_Generic_2));
+	CopyTextureSurface(rt_Generic_2->pTexture._get(), RImplementation.Target->rt_Position->pTexture._get());
+	svp_copy_end(SVP_CP_PASS);
+
+	u_setrt(RImplementation.Target->rt_Generic_0, nullptr, RImplementation.Target->rt_Position, RImplementation.Target->baseZB);
+	lens_draw_states();
+
+	scope_overlay_scene_copy(); // the late-pass overlays blur the scene without the lens
+	// the lens composite below draws the reflexes again over the lens, with their atlas reticle light; this
+	// pass leaves that light out so it is not added twice
+	if (!reflex_in_svp)
+		draw_reflex(false, false); // reflex / red dot, both 1x and magnifier
+
+	// composite the captured eyepiece, inactive true PiP keeps clear glass over the main scene
+	if (svp && !referenceImage)
+	{
+		// JITTERFIX, cancel the TAA jitter in the VS so the lens edge has no ring
+		{
+			PIX_EVENT(SCOPE_PHASE_JITTERFIX);
+			draw_scope(scope_image_shader, []() { RCache.set_c("scope_phase", SCOPE_PHASE_JITTERFIX); });
 		}
+		draw_pip_image(scope_image_shader);
+	}
+	if (svp)
+		svp_track_disc(M->PostWidth, M->PostHeight);
+
+	// Restore main-view bindings after sampling the SVP targets. Scope
+	// shadow and reticle retain their established late composition order.
+	M->SetActive(true);
+	u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
+	lens_draw_states();
+	if (referenceImage)
+		draw_reference_image(reflex_in_svp);
+	else
+	{
+		if (svp)
+		{
+			PIX_EVENT(SCOPE_PHASE_SHADOW);
+			draw_scope(scope_image_shader, []() { RCache.set_c("scope_phase", SCOPE_PHASE_SHADOW); });
+		}
+		draw_pip_reticle(scope_image_shader, svp);
 	}
 
-	if (Device.true_pip_on && (svp || has_lens))
+	// The 3DSS late-pass overlays (transparent housings, cutouts, thermal-overlay
+	// reticles) test the scene depth, so they draw before any synthetic depth stamp.
+	draw_scope_overlays(M->baseZB, true, false);
+
+	// Draw the actual surface before the synthetic optical focus-depth stamp.
+	// NVG stamps hardware depth zero, which would reject later physical glass.
+	if (scope_glass_forward_layer_allowed() && prepare_scope_physical_glass())
 	{
-		EnsureScopeShaders(); // glue shaders (lazy)
-		if (scope_glass_deferred_current() && !s_scope_glass_fallback)
-			s_scope_glass_fallback.create("scope_glass_fallback");
-
-		auto M = RImplementation.TargetMain;
-		auto S = RImplementation.TargetSVP;
-
-		// a hybrid magnifier drew the holo dot inside the svp already, skip the 1x main-view overlay
-		// Suppress the fallback only for the captured optic identity, and only when the image the lens shows
-		// carries the capture (the Reference image takes it from its own capture-space target)
-		const bool reflex_in_svp = ps_r__svp_reflex_capture && svp && Device.m_SecondViewport.svp_reflex_capture_ok &&
-			Device.m_SecondViewport.svp_reflex_capture_epoch == Device.m_SecondViewport.svp_optic_epoch &&
-			Device.m_SecondViewport.svp_reflex_capture_session == Device.m_SecondViewport.GetSVPSession() &&
-			S->reticle_capture_light_current() == referenceImage;
-
-		// Reticle/depth overlays need a readable position copy. The early object
-		// lens pass must not overwrite this scratch target while the main combine
-		// pipeline still owns it.
-		if (!object_lens_pass)
-		{
-			svp_copy_begin(SVP_CP_PASS, rt_copy_bytes(rt_Generic_2));
-			CopyTextureSurface(rt_Generic_2->pTexture._get(), RImplementation.Target->rt_Position->pTexture._get());
-			svp_copy_end(SVP_CP_PASS);
-		}
-
-		// The forward lens draw stays in the target domain already owned by the
-		// forward renderer. PiP composition runs after resolve on Generic_0.
-		if (object_lens_pass && RImplementation.o.dx10_msaa)
-			u_setrt(RImplementation.Target->rt_Generic_0_r, RImplementation.Target->rt_Heat, RImplementation.Target->rt_ssfx_motion_vectors,
-				RImplementation.Target->rt_MSAADepth->pZRT);
-		else if (object_lens_pass)
-			u_setrt(RImplementation.Target->rt_Generic_0, RImplementation.Target->rt_Heat, RImplementation.Target->rt_ssfx_motion_vectors,
-				RImplementation.Target->baseZB);
-		else
-			u_setrt(RImplementation.Target->rt_Generic_0, nullptr, RImplementation.Target->rt_Position, RImplementation.Target->baseZB);
-		RCache.set_CullMode(CULL_CCW);
-		RCache.set_Stencil(FALSE);
-		RCache.set_ColorWriteEnable();
-
-		if (!object_lens_pass)
-			scope_overlay_scene_copy(); // the late-pass overlays blur the scene without the lens
-		// the lens composite below draws the reflexes again over the lens, with their atlas reticle light; this
-		// pass leaves that light out so it is not added twice
-		const bool reflex_redrawn = svp || has_lens;
-		if (!object_lens_pass && !reflex_in_svp)
-			draw_reflex(false, !reflex_redrawn); // reflex / red dot, both 1x and magnifier
-
-		// composite the captured eyepiece, inactive true PiP keeps clear glass over the main scene
-		if (svp || has_lens)
-		{
-			// JITTERFIX, cancel the TAA jitter in the VS so the lens edge has no ring, cvar 0 skips for the a/b
-			if (!object_lens_pass && !referenceImage && svp && ps_r__svp_jitterfix)
-			{
-				PIX_EVENT(SCOPE_PHASE_JITTERFIX);
-				draw_scope(scope_image_shader, []() { RCache.set_c("scope_phase", SCOPE_PHASE_JITTERFIX); });
-			}
-
-			if (!object_lens_pass && svp && !referenceImage)
-			{
-				// point the stock named textures at the active SVP targets
-				auto remap = [](LPCSTR name, ref_rt& target)
-				{
-					ref_texture t;
-					t.create(name);
-					t->surface_set(target->pSurface);
-				};
-				remap(r2_RT_secondVP, S->rt_secondVP);
-				remap(r2_RT_generic2, S->rt_Position);
-				remap(r2_RT_heat, S->rt_Heat);
-				{
-					ref_texture t;
-					t.create("$user$svp_tonemap");
-					// Scope combine has already swapped its completed exposure into pool[0].
-					// t_LUM_dest is a shared named binding now owned by main combine.
-					t->surface_set(S->rt_LUM_pool[0]->pSurface);
-				}
-				RCache.Invalidate();
-
-				u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
-				RCache.set_CullMode(CULL_CCW);
-				RCache.set_Stencil(FALSE);
-				RCache.set_ColorWriteEnable();
-
-				{
-					PIX_EVENT(SCOPE_PHASE_IMAGE);
-					draw_scope(scope_image_shader,
-						[]()
-						{
-							RCache.set_c("scope_phase", SCOPE_PHASE_IMAGE);
-							auto ts = RImplementation.TargetSVP;
-							Fvector4 sr;
-							sr.set((float)ts->Width, (float)ts->Height, 1.0f / (float)ts->Width, 1.0f / (float)ts->Height);
-							RCache.set_c("screen_res", sr);
-							auto tm = RImplementation.TargetMain;
-							Fvector4 outr;
-							outr.set((float)tm->Width, (float)tm->Height, 1.0f / (float)tm->Width, 1.0f / (float)tm->Height);
-							RCache.set_c("output_res", outr);
-							Fvector up = { 0, 1, 0 };
-							Device.m_SecondViewport.objective.m_W.transform_dir(up);
-							Device.mView.transform_dir(up);
-							up.z = 0.0f;
-							up.normalize_safe();
-							float angle = acosf(clampr(up.dotproduct({ 0, 1, 0 }), -1.f, 1.f)) * (up.x > 0 ? 1.0f : -1.0f);
-							RCache.set_c("hack_tex_angle", angle);
-						});
-				}
-
-
-			}
-
-			if (!object_lens_pass && svp)
-				svp_track_disc(M->Width, M->Height);
-
-			if (object_lens_pass)
-			{
-				{
-					PIX_EVENT(SCOPE_PHASE_LENS);
-					// Reference glass is drawn after the optical image by the normal skinned material path.
-					if (!scope_reference_material_current())
-						draw_scope(s_scope_color_write, []() { RCache.set_c("scope_phase", SCOPE_PHASE_LENS); }, true);
-				}
-			}
-			else
-			{
-				// Restore main-view bindings after sampling the SVP targets. Scope
-				// shadow and reticle retain their established late composition order.
-				M->SetActive(true);
-				u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
-				RCache.set_CullMode(CULL_CCW);
-				RCache.set_Stencil(FALSE);
-				RCache.set_ColorWriteEnable();
-				if (referenceImage)
-				{
-					PIX_EVENT(SCOPE_PHASE_IMAGE);
-					draw_scope(s_scope_reference_tonemap,
-						[&]
-						{
-							RCache.set_CullMode(CULL_NONE);
-							RCache.set_c("scope_reference_transfer", scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
-						});
-					RCache.set_CullMode(CULL_CCW);
-					// The stock reticle is drawn after tone mapping, limited by the image's pupil alpha.
-					if (!s_scope_reference_reticle)
-						s_scope_reference_reticle.create("scope_reference_reticle");
-					draw_scope(s_scope_reference_reticle,
-						[&]
-						{
-							RCache.set_c("scope_phase", SCOPE_PHASE_RETICLE);
-							RCache.set_c("scope_reference_transfer", scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
-						});
-					M->draw_reticle_emission(M->s_reticle_emission_reference, M->baseZB);
-					if (reflex_in_svp)
-						M->draw_reference_capture_light();
-					u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
-				}
-				if (svp && !referenceImage)
-				{
-					PIX_EVENT(SCOPE_PHASE_SHADOW);
-					draw_scope(scope_image_shader, []() { RCache.set_c("scope_phase", SCOPE_PHASE_SHADOW); });
-				}
-				if (!referenceImage)
-				{
-					PIX_EVENT(SCOPE_PHASE_RETICLE);
-					// Atlas reticle paint reflects the eyepiece capture, which the main bindings above put away
-					if (svp)
-						M->reticle_atlas_image(S->rt_secondVP);
-					draw_scope(scope_image_shader, []() { RCache.set_c("scope_phase", SCOPE_PHASE_RETICLE); });
-					if (scope_glass_deferred_current())
-						M->draw_reticle_emission(M->s_reticle_emission_glass, M->baseZB);
-					else
-						M->draw_reticle_emission(M->s_reticle_emission_pip, M->baseZB);
-					if (svp)
-						M->reticle_atlas_image(M->rt_secondVP);
-					u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
-				}
-			}
-
-			// The 3DSS late-pass overlays (transparent housings, cutouts, thermal-overlay
-			// reticles) test the scene depth, so they draw before any synthetic depth stamp.
-			if (!object_lens_pass)
-				draw_scope_overlays(M->baseZB, true, false);
-
-			// Draw the actual surface before the synthetic optical focus-depth stamp.
-			// NVG stamps hardware depth zero, which would reject later physical glass.
-			if (!object_lens_pass && scope_glass_forward_layer_allowed() && prepare_scope_physical_glass())
-			{
-				u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
-				RImplementation.GMBase.r_dsgraph_render_physical_glass();
-			}
-
-			// The focus depth belongs only to a real SVP image and stays with the late overlays.
-			if (!object_lens_pass && svp)
-			{
-				PIX_EVENT(SCOPE_PHASE_CUSTOM_DEPTH);
-				u_setrt(RImplementation.Target->rt_Position, 0, 0, 0, RImplementation.Target->baseZB);
-				draw_scope(s_scope_depth_write,
-					[]()
-					{
-						RCache.set_c("scope_phase", SCOPE_PHASE_DEPTHWRITE | SCOPE_PHASE_CUSTOM_DEPTH);
-						RCache.set_c("scope_depth_value", 1.0f);
-					});
-			}
-
-			// re-draw the reflex over the composited lens at the main-view position, the hybrid
-			// magnifier already has it in the svp image so skip the 1x overlay there
-			if (!object_lens_pass && !reflex_in_svp)
-			{
-				u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
-				RCache.set_CullMode(CULL_CCW);
-				RCache.set_Stencil(FALSE);
-				RCache.set_ColorWriteEnable();
-				draw_reflex();
-			}
-		}
-
-		if (object_lens_pass)
-		{
-			// Restore the forward pass outputs exactly. Leaving the position buffer
-			// bound as a color target here corrupts later bloom, fog and post effects.
-			if (!RImplementation.o.dx10_msaa)
-				u_setrt(RImplementation.Target->rt_Generic_0, RImplementation.Target->rt_Heat,
-					RImplementation.Target->rt_ssfx_motion_vectors, RImplementation.Target->baseZB);
-			else
-				u_setrt(RImplementation.Target->rt_Generic_0_r, RImplementation.Target->rt_Heat,
-					RImplementation.Target->rt_ssfx_motion_vectors, RImplementation.Target->rt_MSAADepth->pZRT);
-			return;
-		}
-
-		// The capture maps clear at the main-pass combine tail, past the NVG split
-		// and TAA mask stamps that read them after the late overlay pass.
-		u_setrt(RImplementation.Target->rt_Generic_0, RImplementation.Target->rt_Position, 0, HW.pBaseZB);
-		return;
+		u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
+		RImplementation.GMBase.r_dsgraph_render_physical_glass(ScopeGlassPass::forward);
 	}
 
-	if (object_lens_pass)
-		return;
+	// The focus depth belongs only to a real SVP image and stays with the late overlays.
+	if (svp)
+	{
+		PIX_EVENT(SCOPE_PHASE_CUSTOM_DEPTH);
+		u_setrt(RImplementation.Target->rt_Position, 0, 0, 0, RImplementation.Target->baseZB);
+		draw_scope(s_scope_depth_write,
+			[]()
+			{
+				RCache.set_c("scope_phase", SCOPE_PHASE_DEPTHWRITE | SCOPE_PHASE_CUSTOM_DEPTH);
+				RCache.set_c("scope_depth_value", 1.0f);
+			});
+	}
 
+	// re-draw the reflex over the composited lens at the main-view position, the hybrid
+	// magnifier already has it in the svp image so skip the 1x overlay there
+	if (!reflex_in_svp)
+	{
+		u_setrt(M->rt_Generic_0, nullptr, M->rt_Position, M->baseZB);
+		lens_draw_states();
+		draw_reflex();
+	}
+
+	// The capture maps clear at the main-pass combine tail, past the NVG split
+	// and TAA mask stamps that read them after the late overlay pass.
+	u_setrt(RImplementation.Target->rt_Generic_0, RImplementation.Target->rt_Position, 0, HW.pBaseZB);
+}
+
+void CRenderTarget::draw_stock_reticles()
+{
 	// legacy 3D-fake / fake-SVP reticle, the stock path when true_pip is off
 	render_3DSS_reticles();
 
 	// pip reflexes captured into mapReflexHUDSorted draw here for the fallback optics,
 	// the map is empty when true_pip is off
 	u_setrt(RImplementation.Target->rt_Generic_0, RImplementation.Target->rt_Position, 0, HW.pBaseZB);
-	RCache.set_CullMode(CULL_CCW);
-	RCache.set_Stencil(FALSE);
-	RCache.set_ColorWriteEnable();
+	lens_draw_states();
 	draw_reflex();
 
 	// any captured lens drew through its own 3DSS shader above and wrote the stencil itself
@@ -1006,5 +1066,32 @@ void CRenderTarget::phase_3DSSReticle(bool object_lens_pass)
 
 	// the capture maps clear at the main-pass combine tail, past every consumer, the frame-start
 	// clear + per-frame rebuild cover staleness on the fallback path too
+}
+
+// The late lens slot: the image, reticle and depth overlays of every optic.
+void CRenderTarget::phase_3DSSReticle()
+{
+	const bool svp = svp_drives_optic();
+	// When no optical image was drawn this frame, the stock image path below shows the PiP image, shadow
+	// and reticle at the visible glass pixels instead (scope_glass_fallback).
+	const bool stockPipImage = svp && scope_reference_composited_frame != Device.dwFrame;
+	if (scope_glass_deferred_current() && !stockPipImage)
+	{
+		draw_reticle_deferred();
+		return;
+	}
+	PIX_EVENT(PHASE_SCOPE_RETICLE);
+	// Deferred glass reaching this path is the missing-image fallback: the glass holds the depth in
+	// front of the ocular, so the image, shadow and reticle use the glass-coverage variant.
+	const ref_shader& scope_image_shader = scope_glass_deferred_current() ? s_scope_glass_fallback : s_scope_color_write;
+	// The Reference image replaces the stock image and shadow passes; the reticle and depth passes stay.
+	const bool referenceImage = scope_reference_current() && scope_reference_composited_frame == Device.dwFrame;
+	const bool has_lens = scope_lens_captured();
+	log_reticle_maps(svp, has_lens);
+
+	if (Device.true_pip_on && (svp || has_lens))
+		draw_pip_lens(scope_image_shader, referenceImage, svp);
+	else
+		draw_stock_reticles();
 }
 #endif

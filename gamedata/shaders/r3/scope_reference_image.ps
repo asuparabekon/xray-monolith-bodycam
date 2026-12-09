@@ -1,6 +1,9 @@
 // Runs the optical kernel on the ocular mesh. The eye and the surface are
 // mapped from the weapon's lens frame into the kernel's model frame.
 #include "scope_reference_capture_uv.h"
+#include "scope_lens_chart.h"
+#include "scope_scene_warp.h"
+#include "scope_zoom_vignette.h"
 #include "scope_reference_coordinates.h"
 float4 reference_source_zoom; // x: gain on the eye's offset from the aim anchor
 float4 reference_tracked_pupil; // xy: tracked eye residual in ocular metres; z: tracking active
@@ -26,11 +29,15 @@ Texture2D scope_reference_inside;
 static float4 reference_inside_sample=0;
 static float scope_reference_visibility=0;
 static float3 scope_reference_pupil_transmission=0;
+static float3 scope_reference_tube_coverage=0;
+#define SCOPE_REFERENCE_TUBE_COVERAGE(value) scope_reference_tube_coverage=value
 #define SCOPE_REFERENCE_PUPIL_TRANSMISSION(value) scope_reference_pupil_transmission=value
 #define SCOPE_REFERENCE_TRANSMISSION(value) scope_reference_visibility=value
 #include "scope_reference_optics.h"
 #include "scope_reference_composite.h"
+#include "scope_glass_tint.h"
 float4 scope_reference_active; // x: 1 while this optic is the aimed sight
+float4 svp_exposure; // y: twilight dimming (svp_calc_twilight_dim), 0 when it does not apply
 struct ScopeReferenceImageOut
 {
     float4 color : SV_Target0;
@@ -39,11 +46,12 @@ struct ScopeReferenceImageOut
 ScopeReferenceImageOut main(ScopeReferenceCompositeVertex input)
 {
     reference_inside_sample=scope_reference_inside.SampleLevel(scope_reference_surface_sampler,input.uv,0);
-    reference_capture_flip=svp_env.w>.5 && ddy(input.uv.y)<0;
-    reference_image_uv=input.uv;
+    reference_capture_flip=svp_env.w>.5 && scope_lens_uv_mirrored(input.uv);
+    reference_image_uv=input.uv+scope_scene_warp_delta(input.uv);
     float3 right=normalize(svp_lens_right.xyz),up=normalize(svp_lens_up.xyz),forward=normalize(reference_ocular_forward.xyz);
     float3 sourceSurface=reference_source_vector(eye_position-input.view-svp_lens_center.xyz,right,up,forward,reference_source_geometry.x);
-    float3 sourceEye=reference_source_eye(eye_position-svp_lens_center.xyz,right,up,forward,reference_ocular_baseline.xyz,reference_source_baseline.xyz,reference_source_geometry.x);
+    float3 sourceEye=reference_source_eye(eye_position-svp_lens_center.xyz,right,up,forward,
+        reference_ocular_baseline.xyz,reference_source_baseline.xyz,reference_source_geometry.x);
     float3 sourceView=sourceEye-sourceSurface;
     bool tracked=reference_tracked_pupil.z>.5;
     reference_pupil_zoom_active=tracked || reference_source_zoom.x>1.0;
@@ -56,9 +64,14 @@ ScopeReferenceImageOut main(ScopeReferenceCompositeVertex input)
         reference_pupil_zoom_view=float2(dot(pupilView,reference_source_tangent.xyz),dot(pupilView,reference_source_bitangent.xyz));
     }
     float effectDistance=length(sourceEye-reference_source_socket.xyz)*100;
-    float3 color=scope_reference_optics(input.uv,reference_source_tangent.xyz,reference_source_bitangent.xyz,sourceView,effectDistance,scope_reference_active.x);
+    float3 color=scope_reference_optics(input.uv,reference_source_tangent.xyz,reference_source_bitangent.xyz,
+        sourceView,effectDistance,scope_reference_active.x);
     ScopeReferenceImageOut output;
-    output.color=float4(color,saturate(dot(scope_reference_pupil_transmission,float3(1.0/3.0,1.0/3.0,1.0/3.0)))*scope_reference_visibility);
-    output.capture=float4(reference_image_capture_tc,0,1);
+    const float twilight=svp_exposure.y>0 ? svp_exposure.y : 1;
+    output.color=float4(color*scope_glass_transmission_tint()*twilight,
+        saturate(dot(scope_reference_pupil_transmission,float3(1.0/3.0,1.0/3.0,1.0/3.0)))*scope_reference_visibility);
+    output.color.rgb *= 1.0 - svp_zoom_vignette_alpha(input.uv);
+    output.capture=float4(reference_image_capture_tc,
+        saturate(dot(scope_reference_tube_coverage,float3(1.0/3.0,1.0/3.0,1.0/3.0)))*scope_reference_visibility,1);
     return output;
 }

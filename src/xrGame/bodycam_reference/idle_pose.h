@@ -26,7 +26,8 @@ private:
 	std::vector<IdleSecondaryTrack> secondary_;
 	std::vector<unsigned> rifleBones_;
 	Quaternion rifleSpine_;
-	double duration_, time_ = 0;
+	double duration_;
+	double time_ = 0;
 	unsigned spine_;
 };
 IdlePose LoadIdlePose(const std::vector<std::uint8_t>&);

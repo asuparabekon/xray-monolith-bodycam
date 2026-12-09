@@ -36,13 +36,7 @@ public:
 	//Get current end of this container
 	unsigned int GetTail() const
 	{
-		if (GetHead() == 0)
-			return BufferSize - 1;
-
-		if (GetHead() == (BufferSize - 1))
-			return 0;
-
-		return GetHead() - 1;
+		return (PosHead == 0) ? (BufferSize - 1) : (PosHead - 1);
 	}
 
 	unsigned int GetSize() const
@@ -124,15 +118,14 @@ public:
 	template<typename Functor>
 	void ForEachElementFromHead(Functor& FuncElem) const
 	{
-		unsigned int TailPos = GetTail();
-
 		unsigned int Pos = GetHead();
-		while (Pos != TailPos)
+		for (unsigned int i = 0; i < BufferSize; ++i)
 		{
 			FuncElem(Get(Pos));
 
 			++Pos;
-			Pos %= BufferSize;
+			if (Pos >= BufferSize)
+				Pos = 0;
 		}
 	}
 

@@ -5,17 +5,31 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 namespace BodycamReference
 {
 namespace
 {
-template <class Make>
-const PoseCurveBundle& Memoized(std::map<unsigned, PoseCurveBundle>& memo, unsigned key, const Make& make)
+using BundleSource = std::function<const PoseCurveBundle&()>;
+// Each child is read at most once, in first-use order.
+PoseCurveBundle TwoWay(TwoWayPoseState node, const BundleSource& a, const BundleSource& b)
 {
-	auto it = memo.find(key);
-	if (it == memo.end())
-		it = memo.emplace(key, make()).first;
-	return it->second;
+	std::array<const PoseCurveBundle*, 2> read{};
+	const auto child = [&](unsigned i) -> const PoseCurveBundle&
+	{
+		if (!read[i])
+			read[i] = &(i == 0 ? a() : b());
+		return *read[i];
+	};
+	auto pose = TwoWayPackedPose(node.alpha, node.relevant[0], node.relevant[1], [&](unsigned i) { return child(i).pose; });
+	NamedCurves curves;
+	if (!node.relevant[1])
+		curves = child(0).curves;
+	else if (!node.relevant[0])
+		curves = child(1).curves;
+	else
+		curves = TwoWayCurves(child(0).curves, child(1).curves, node.alpha);
+	return PoseCurveBundle{ std::move(pose), std::move(curves) };
 }
 }
 NamedCurves TwoWayCurves(const NamedCurves& a, const NamedCurves& b, float alpha)
@@ -64,33 +78,34 @@ NamedCurves TransitionCurves(const NamedCurves& a, const NamedCurves& b, float a
 	return out;
 }
 PoseCurveBundle EvaluateDirectionalInput(unsigned state, const DirectionEvaluationSnapshot& snapshot, TwoWayPoseState sprint,
-	const std::function<PoseCurveBundle(unsigned)>& player, const PoseReadCache& cache, const std::function<PoseCurveBundle()>& reference)
+	const std::function<const PoseCurveBundle&(unsigned)>& player, const PoseReadCache& cache,
+	const std::function<PoseCurveBundle()>& reference)
 {
-	const auto twoWay = [](TwoWayPoseState node, const std::function<PoseCurveBundle()>& a, const std::function<PoseCurveBundle()>& b)
+	const auto forward = [&]() -> const PoseCurveBundle&
 	{
-		std::map<unsigned, PoseCurveBundle> memo;
-		const auto child = [&](unsigned i) -> const PoseCurveBundle& { return Memoized(memo, i, [&] { return i == 0 ? a() : b(); }); };
-		auto pose = TwoWayPackedPose(node.alpha, node.relevant[0], node.relevant[1], [&](unsigned i) { return child(i).pose; });
-		NamedCurves curves;
-		if (!node.relevant[1])
-			curves = child(0).curves;
-		else if (!node.relevant[0])
-			curves = child(1).curves;
-		else
-			curves = TwoWayCurves(child(0).curves, child(1).curves, node.alpha);
-		return PoseCurveBundle{ std::move(pose), std::move(curves) };
+		return cache(kForwardCache, [&]() { return player(kDirectionPlayerNodes[0]); });
 	};
-	const auto forward = [&]() { return cache(kForwardCache, [&]() { return player(kDirectionPlayerNodes[0]); }); };
-	const auto sprintPose = [&]()
+	const auto sprintPose = [&]() -> const PoseCurveBundle&
 	{
-		return cache(kSprintCache, [&]()
-			{ return twoWay(sprint, [&]() { return player(kSprintPlayerNodes[0]); }, [&]() { return player(kSprintPlayerNodes[1]); }); });
+		const auto first = [&]() -> const PoseCurveBundle&
+		{
+			return player(kSprintPlayerNodes[0]);
+		};
+		const auto second = [&]() -> const PoseCurveBundle&
+		{
+			return player(kSprintPlayerNodes[1]);
+		};
+		return cache(kSprintCache, [&]() { return TwoWay(sprint, first, second); });
 	};
 	const auto gait = [&]()
 	{
-		std::map<unsigned, PoseCurveBundle> memo;
+		std::array<const PoseCurveBundle*, 2> read{};
 		const auto child = [&](unsigned i) -> const PoseCurveBundle&
-		{ return Memoized(memo, i, [&] { return i == 0 ? forward() : sprintPose(); }); };
+		{
+			if (!read[i])
+				read[i] = &(i == 0 ? forward() : sprintPose());
+			return *read[i];
+		};
 		auto pose = GaitPackedPose(snapshot.gaitWeights, [&](unsigned i) { return child(i).pose; }, [&]() { return reference().pose; });
 		std::vector<WeightedNamedCurves> samples;
 		for (unsigned i = 0; i < 2; ++i)
@@ -99,39 +114,46 @@ PoseCurveBundle EvaluateDirectionalInput(unsigned state, const DirectionEvaluati
 		auto curves = samples.size() == 1 && samples[0].weight >= kBlendFull ? samples[0].curves : MultiWayCurves(samples);
 		return PoseCurveBundle{ std::move(pose), std::move(curves) };
 	};
-	std::map<unsigned, PoseCurveBundle> memo;
+	std::array<const PoseCurveBundle*, 4> read{};
 	const auto child = [&](unsigned i) -> const PoseCurveBundle&
 	{
-		const auto direction = kStateDirections[state][i];
-		return Memoized(memo, i,
-			[&]
-			{
-				return cache(kFirstDirectionCache + direction,
-					[&]()
-					{
-						return direction == 0 ? twoWay({ snapshot.maskAlpha, snapshot.maskRelevant }, gait, forward)
-											  : player(kDirectionPlayerNodes[direction]);
-					});
-			});
+		if (!read[i])
+		{
+			const auto direction = kStateDirections[state][i];
+			read[i] = &cache(kFirstDirectionCache + direction,
+				[&]() -> PoseCurveBundle
+				{
+					if (direction != 0)
+						return player(kDirectionPlayerNodes[direction]);
+					std::optional<PoseCurveBundle> gaitPose;
+					return TwoWay(
+						{ snapshot.maskAlpha, snapshot.maskRelevant }, [&]() -> const PoseCurveBundle& { return gaitPose.emplace(gait()); },
+						forward);
+				});
+		}
+		return *read[i];
 	};
 	const auto weights = snapshot.multiWay[state].value();
 	auto pose = MultiWayPackedPose(weights, [&](unsigned i) { return child(i).pose; }, [&]() { return reference().pose; });
 	std::vector<WeightedNamedCurves> samples;
 	for (unsigned i = 0; i < 4; ++i)
-	{
-		const auto found = memo.find(i);
-		samples.push_back({ weights[i], found == memo.end() ? NamedCurves{} : found->second.curves });
-	}
+		samples.push_back({ weights[i], read[i] ? read[i]->curves : NamedCurves{} });
 	return { std::move(pose), MultiWayCurves(samples) };
 }
-PoseCurveBundle EvaluateStatePoseStack(unsigned, unsigned current, const std::vector<LocomotionTransitionRecord>& records,
+PoseCurveBundle EvaluateStatePoseStack(unsigned current, const std::vector<LocomotionTransitionRecord>& records,
 	const std::function<PoseCurveBundle(unsigned)>& source,
 	const std::function<TransitionPoseProfile(const LocomotionTransitionRecord&, unsigned, std::size_t)>& profile)
 {
 	if (records.empty())
 		return source(current);
 	std::map<unsigned, PoseCurveBundle> memo;
-	const auto root = [&](unsigned state) -> const PoseCurveBundle& { return Memoized(memo, state, [&] { return source(state); }); };
+	const auto root = [&](unsigned state) -> const PoseCurveBundle&
+	{
+		auto it = memo.find(state);
+		if (it == memo.end())
+			it = memo.emplace(state, source(state)).first;
+		return it->second;
+	};
 	PoseCurveBundle out;
 	for (unsigned i = 0; i < records.size(); ++i)
 	{

@@ -54,7 +54,9 @@ RifleLocalPose::RifleLocalPose(std::vector<int> parents, unsigned spine, std::ve
 }
 RifleLocalPose::RifleLocalPose(
 	std::vector<int> parents, unsigned spine, std::vector<LocalPose> cclamp, std::array<RiflePoseSample, 4> samples)
-	: parents_(std::move(parents)), cclamp_(std::move(cclamp)), samples_(std::move(samples))
+	: parents_(std::move(parents)),
+	  cclamp_(std::move(cclamp)),
+	  samples_(std::move(samples))
 {
 	if (spine >= parents_.size() || cclamp_.size() != parents_.size())
 		throw std::invalid_argument("Rifle C-clamp pose or spine index does not match the skeleton");
@@ -91,7 +93,7 @@ RifleLocalResult RifleLocalPose::Evaluate(double weightGait, double basePoseClf,
 		if (mask_[i])
 		{
 			const int parent = parents_[i];
-			const auto p = parent < 0 ? Quaternion{ 0, 0, 0, 1 } : mask_[parent] ? rotations_[parent] : base[parent];
+			const auto p = parent < 0 ? Quaternion{ 0, 0, 0, 1 } : (mask_[parent] ? rotations_[parent] : base[parent]);
 			a[i] = cclamp_[i];
 			a[i].rotation = NormalizeQuaternion(QuaternionProduct(Conjugate(p), rotations_[i]));
 		}

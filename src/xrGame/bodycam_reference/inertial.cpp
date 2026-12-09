@@ -20,8 +20,13 @@ float InertialDecay(float x, float v, float t, float T)
 		T = std::min((x * -5.f) / v, T);
 	if (t >= T - 1e-7f)
 		return 0;
-	const float T2 = T * T, T3 = T2 * T, T4 = T3 * T, T5 = T4 * T, twentyX = x * 20.f;
-	const float acceleration = std::max(((T * -8.f) * v - twentyX) / T2, 0.f), aT2 = (acceleration * 1.5f) * T2;
+	const float T2 = T * T;
+	const float T3 = T2 * T;
+	const float T4 = T3 * T;
+	const float T5 = T4 * T;
+	const float twentyX = x * 20.f;
+	const float acceleration = std::max(((T * -8.f) * v - twentyX) / T2, 0.f);
+	const float aT2 = (acceleration * 1.5f) * T2;
 	const float A = (x * -6.f - ((acceleration * T2) * .5f + (T * 3.f) * v)) / T5;
 	const float B = (((T * 8.f) * v + aT2) + x * 15.f) / T4;
 	const float C = (twentyX * -.5f - ((T * 6.f) * v + aT2)) / T3;

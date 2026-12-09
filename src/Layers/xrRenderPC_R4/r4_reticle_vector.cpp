@@ -1,7 +1,9 @@
 #include "stdafx.h"
 #include "r4_reticle_vector.h"
+#include "r4_reticle_atlas.h"
 #include "../xrRender/reticle_vector/reticle_vector.h"
 #include "../xrRender/ResourceManager.h"
+#include "../xrRender/texture_file.h"
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../../xrEngine/xr_ioconsole.h"
 #include "../../xrEngine/xr_ioc_cmd.h"
@@ -15,7 +17,7 @@ namespace
 {
 using Bytes = std::vector<std::uint8_t>;
 
-// A file through the game's file system (mods, archives)
+// through the game's file system (mods, archives)
 Bytes fs_bytes(LPCSTR path)
 {
 	IReader* F = FS.r_open(path);
@@ -27,8 +29,7 @@ Bytes fs_bytes(LPCSTR path)
 	return bytes;
 }
 
-// A file straight from disk: the user's reticles and the editor's files are written after the game indexed its
-// folders, so FS cannot see them
+// straight from disk: the player's reticles and the studio's files are written after FS indexed its folders
 Bytes disk_bytes(const std::string& path)
 {
 	Bytes bytes;
@@ -60,9 +61,8 @@ std::string lower(std::string s)
 	return s;
 }
 
-// The user's own reticles, appdata\reticles\<texture>.svg and .reticle.ini (the Reticle Editor writes them). The
-// folder is listed once and again after each edit or reload, so a texture load does not touch the disk to learn
-// that a sight has none.
+// The player's own reticles, appdata\reticles\<texture>.svg and .reticle.ini. The folder is listed once and again
+// after each edit or reload, so a texture load does not touch the disk to learn that a sight has none.
 class UserReticles
 {
 public:
@@ -73,7 +73,7 @@ public:
 		return path;
 	}
 
-	// both the drawing and its settings: one of them alone is not a reticle
+	// a drawing without its settings, or the reverse, is not a reticle
 	bool has(LPCSTR name)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
@@ -123,7 +123,6 @@ private:
 	bool listed = false;
 } user_reticles;
 
-// Where a reticle is drawn from: the user's own when both of its files exist, else the shipped drawing
 struct Drawing
 {
 	bool user = false;
@@ -148,8 +147,8 @@ bool find_drawing(LPCSTR name, Drawing& d)
 	return true;
 }
 
-// Builds `name` from its drawing with `settings`. A file the settings name (the grain mask) is looked for beside
-// the user's reticle, then beside the drawing; an absolute path is read as given.
+// A file the settings name (the grain mask) is looked for beside the player's reticle, then beside the drawing;
+// an absolute path is read as given.
 bool build(LPCSTR name, const Drawing& d, const std::string& settings, reticle_vector::Texture& built, reticle_vector::Report& report)
 {
 	const std::string user_folder = folder_of(UserReticles::file(name, ".svg"));
@@ -186,10 +185,17 @@ ID3DTexture2D* create_texture(const reticle_vector::Texture& built)
 	return texture;
 }
 
-// The vector reticle `name` as it loads: the user's reticle, else the shipped drawing when the rules let it win
-// over a .dds. Null when the texture loads as usual; `problem` then says why if a drawing was there but did not
-// build.
-ID3DBaseTexture* load_vector(LPCSTR name, u32& memory, float& glow_size, std::string* problem)
+ReticleGlowMetadata atlas_metadata(const reticle_vector::Texture& built, bool user)
+{
+	return { reticle_glow_of(built.rgba.data(), built.width), user ? ReticleSource::YourDrawing : ReticleSource::ShippedDrawing };
+}
+
+// The vector reticle `name`: the player's reticle, else the shipped drawing when the rules let it win over a
+// .dds. Null when the texture loads as usual; `problem` then says why if a drawing was there but did not build.
+// With `saved_dds`, the player's reticle is also written beside its drawing as <texture>.dds (the file to ship
+// at the texture's path in a mod); `saved_dds` gets its path.
+ID3DBaseTexture* load_vector(LPCSTR name, u32& memory, ReticleGlowMetadata& metadata, std::string* problem,
+	std::string* saved_dds = nullptr)
 {
 	Drawing drawing;
 	if (!find_drawing(name, drawing))
@@ -200,9 +206,9 @@ ID3DBaseTexture* load_vector(LPCSTR name, u32& memory, float& glow_size, std::st
 	else
 	{
 		string_path ini, dds;
-		if (FS.exist(dds, "$level$", name, ".dds") || FS.exist(dds, "$game_saves$", name, ".dds"))
+		if (texture_file_override(dds, name))
 			return nullptr;
-		if (!ps_r__reticle_svg && FS.exist(dds, "$game_textures$", name, ".dds"))
+		if (!ps_r__reticle_svg && texture_file(dds, name))
 			return nullptr;
 		if (!FS.exist(ini, "$game_textures$", name, ".reticle.ini"))
 		{
@@ -230,13 +236,26 @@ ID3DBaseTexture* load_vector(LPCSTR name, u32& memory, float& glow_size, std::st
 		return nullptr;
 	}
 	memory = u32(built.rgba.size());
-	glow_size = built.glow_size;
+	metadata = atlas_metadata(built, drawing.user);
+	if (saved_dds && drawing.user)
+	{
+		const std::string path = UserReticles::file(name, ".dds");
+		const auto bytes = reticle_vector::DdsFile(built);
+		FILE* f = fopen(path.c_str(), "wb");
+		const bool written = f && fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+		if (f)
+			fclose(f);
+		if (written)
+			*saved_dds = path;
+		else
+			Msg("! [RETICLE-SVG] %s: could not write %s", name, path.c_str());
+	}
 	for (const auto& n : report.notes)
 		Msg("* [RETICLE-SVG] %s: %s", name, n.c_str());
 	return texture;
 }
 
-// --- in-game editing ------------------------------------------------------------------------------------------
+// --- reticle studio --------------------------------------------------------------------------------------------
 
 struct EditRequest
 {
@@ -253,35 +272,45 @@ void set_status(const std::string& status)
 	Msg("%s [RETICLE-EDIT] %s", status.compare(0, 2, "ok") ? "!" : "*", status.c_str());
 }
 
-void reload(const EditRequest& r, CTexture* texture, bool live)
+// swaps a loaded texture's surface; the new one is never a staging copy
+void replace_surface(CTexture* texture, ID3DBaseTexture* surface, u32 memory, const ReticleGlowMetadata& metadata)
 {
-	if (!live)
+	texture->surface_set(surface);
+	surface->Release();
+	texture->flags.bLoadedAsStaging = FALSE;
+	texture->flags.MemoryUsage = memory;
+	texture->reticle_glow = metadata;
+}
+
+void reload(const EditRequest& r, CTexture* texture)
+{
+	if (!texture)
 		return set_status("ok: " + r.texture + " is not in view; it loads from its sources when it is");
 	const LPCSTR name = r.texture.c_str();
 	u32 memory = 0;
-	float glow_size = -1.f; // -1: read from the file when first drawn
-	std::string problem;
-	ID3DBaseTexture* surface = load_vector(name, memory, glow_size, &problem);
+	ReticleGlowMetadata metadata;
+	std::string problem, saved_dds;
+	ID3DBaseTexture* surface = load_vector(name, memory, metadata, &problem, &saved_dds);
 	if (!surface)
-		surface = ::RImplementation.texture_load(name, memory, false); // not staging: it is drawn at once
+		surface = ::RImplementation.texture_load(name, memory);
 	if (!surface)
 		return set_status("error: " + r.texture + " did not load");
-	texture->surface_set(surface);
-	surface->Release();
-	texture->reticle_glow_size = glow_size;
+	replace_surface(texture, surface, memory, metadata);
 	if (!problem.empty())
 		set_status("error: your drawing did not build (" + problem + "); showing the original");
 	else
-		set_status(std::string("ok: reloaded ") + (user_reticles.has(name) ? "your reticle" : "the original reticle"));
+		set_status(std::string("ok: reloaded ") + (user_reticles.has(name) ? "your reticle" : "the original reticle") +
+			(saved_dds.empty() ? "" : "; saved " + saved_dds));
 }
 
 void apply(const EditRequest& r)
 {
-	user_reticles.refresh(); // the editor writes the user's files before it asks
+	user_reticles.refresh(); // the studio writes the player's files before it asks
 	CTexture* texture = DEV->_FindTexture(r.texture.c_str());
-	const bool live = texture && texture->flags.bLoaded && !texture->IsLoading();
+	if (texture && (texture->IsLoading() || !texture->flags.bLoaded))
+		texture = nullptr;
 	if (r.settings_path.empty())
-		return reload(r, texture, live);
+		return reload(r, texture);
 	const std::string settings = text_of(disk_bytes(r.settings_path));
 	if (settings.empty())
 		return set_status("error: settings file " + r.settings_path + " is missing or empty");
@@ -297,17 +326,16 @@ void apply(const EditRequest& r)
 			message += " " + e;
 		return set_status(message);
 	}
-	if (live)
+	if (texture)
 	{
 		ID3DTexture2D* surface = create_texture(built);
 		if (!surface)
-			return set_status("error: could not create the " + std::to_string(built.width) + "x" + std::to_string(built.height) + " texture");
-		texture->surface_set(surface);
-		surface->Release();
-		texture->reticle_glow_size = built.glow_size;
+			return set_status(
+				"error: could not create the " + std::to_string(built.width) + "x" + std::to_string(built.height) + " texture");
+		replace_surface(texture, surface, u32(built.rgba.size()), atlas_metadata(built, drawing.user));
 	}
 	set_status(std::string("ok: ") + (report.notes.empty() ? std::string("built") : report.notes.back()) +
-		(live ? "" : "; not in view, so nothing changed on screen"));
+		(texture ? "" : "; not in view, so nothing changed on screen"));
 }
 
 void queue(const std::string& texture, const std::string& settings_path)
@@ -331,10 +359,13 @@ public:
 			return set_status("error: usage " + std::string(cName) + " <texture> <settings file>");
 		queue(line.substr(0, space), line.substr(path));
 	}
-	void Info(TInfo& I) override { xr_strcpy(I, "<texture> <settings file>: rebuild the reticle from its drawing with these settings, live"); }
+	void Info(TInfo& I) override
+	{
+		xr_strcpy(I, "<texture> <settings file>: rebuild the reticle from its drawing with these settings, live");
+	}
 };
 
-// r__reticle_reload <texture>: load it again from its sources, live (after the user's reticle was saved or removed)
+// r__reticle_reload <texture>: load it again from its sources, live (after the player's reticle was saved or removed)
 class CCC_ReticleReload : public IConsole_Command
 {
 public:
@@ -347,6 +378,31 @@ public:
 		queue(texture, std::string());
 	}
 	void Info(TInfo& I) override { xr_strcpy(I, "<texture>: load the reticle again from its sources, live"); }
+};
+
+// r__reticle_source <texture>: what the texture is drawn from, read back as the command's value
+std::string source_status = "unknown";
+class CCC_ReticleSource : public IConsole_Command
+{
+public:
+	CCC_ReticleSource(LPCSTR name) : IConsole_Command(name) { bLowerCaseArgs = false; }
+	void Execute(LPCSTR args) override
+	{
+		const std::string name = args ? args : "";
+		CTexture* texture = name.empty() ? nullptr : DEV->_FindTexture(name.c_str());
+		if (!texture || texture->IsLoading() || !texture->flags.bLoaded)
+			source_status = "not loaded";
+		else
+		{
+			reticle_atlas_glow(texture); // reads a .dds header the first time
+			static const char* NAMES[] = { "unknown", "bitmap", "your drawing (SVG)", "shipped drawing (SVG)", "built .dds" };
+			source_status = NAMES[int(texture->reticle_glow.source)];
+		}
+		Msg("* [RETICLE] %s: %s", name.c_str(), source_status.c_str());
+	}
+	void Status(TStatus& S) override { xr_strcpy(S, source_status.c_str()); }
+	void Save(IWriter*) override {}
+	void Info(TInfo& I) override { xr_strcpy(I, "<texture>: bitmap, your drawing (SVG), shipped drawing (SVG) or built .dds"); }
 };
 
 // the last edit's result: "pending", "ok: ..." or "error: ..." (the full text is in the log); never saved
@@ -367,18 +423,21 @@ public:
 };
 }
 
-ID3DBaseTexture* reticle_vector_texture_load(LPCSTR name, u32& memory, float& glow_size)
+ID3DBaseTexture* reticle_vector_texture_load(LPCSTR name, u32& memory, ReticleGlowMetadata& metadata)
 {
 	if (!name || !*name)
 		return nullptr;
-	return load_vector(name, memory, glow_size, nullptr);
+	return load_vector(name, memory, metadata, nullptr);
 }
 
 void reticle_vector_console_init()
 {
+	CMD4(CCC_Integer, "r__reticle_svg", &ps_r__reticle_svg, 0, 1);
 	CMD1(CCC_ReticleEdit, "r__reticle_edit");
 	CMD1(CCC_ReticleReload, "r__reticle_reload");
 	CMD1(CCC_ReticleEditStatus, "r__reticle_edit_status");
+	CMD1(CCC_ReticleSource, "r__reticle_source");
+	// r__reticle_inspect: bodycam_console.cpp, through the bodycam camera
 }
 
 void reticle_vector_edit_apply()

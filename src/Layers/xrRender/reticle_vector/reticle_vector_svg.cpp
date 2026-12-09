@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "../../../3rd party/pugixml/pugixml.hpp"
+#include "reticle_vector_xml.h"
 
 namespace reticle_vector
 {
@@ -20,31 +20,6 @@ const char* const SVG_NS = "http://www.w3.org/2000/svg";
 const char* const INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape";
 const double PI = 3.14159265358979323846;
 const int MAX_MARK = 15;
-
-// the points of a segment sampled n + 1 times ('L': its two ends)
-std::vector<Point> segment_points(const Segment& s, int n)
-{
-	if (s.kind == 'L')
-		return { s.p[0], s.p[1] };
-	std::vector<Point> pts;
-	for (int j = 0; j <= n; ++j)
-	{
-		const double t = double(j) / n, u = 1 - t;
-		if (s.kind == 'Q')
-		{
-			const Point &p0 = s.p[0], &c = s.p[1], &p1 = s.p[2];
-			pts.push_back({ u * u * p0[0] + 2 * u * t * c[0] + t * t * p1[0], u * u * p0[1] + 2 * u * t * c[1] + t * t * p1[1] });
-		}
-		else
-		{
-			const Point &p0 = s.p[0], &c0 = s.p[1], &c1 = s.p[2], &p1 = s.p[3];
-			const double u3 = std::pow(u, 3), t3 = std::pow(t, 3);
-			pts.push_back({ u3 * p0[0] + 3 * u * u * t * c0[0] + 3 * u * t * t * c1[0] + t3 * p1[0],
-				u3 * p0[1] + 3 * u * u * t * c0[1] + 3 * u * t * t * c1[1] + t3 * p1[1] });
-		}
-	}
-	return pts;
-}
 
 double radians(double x)
 {
@@ -188,7 +163,10 @@ Matrix parse_transform(const std::string& text)
 			v.push_back(finite_number(t));
 		const size_t n = v.size();
 		Matrix t;
-		auto bad = [&] { throw Error("invalid " + name + " transform arguments"); };
+		auto bad = [&]
+		{
+			throw Error("invalid " + name + " transform arguments");
+		};
 		if (name == "matrix")
 		{
 			if (n != 6)
@@ -243,15 +221,22 @@ Matrix parse_transform(const std::string& text)
 
 using Style = std::map<std::string, std::string>;
 
-Style style_of(const pugi::xml_node& el)
+// an attribute's value, "" when the element does not have it
+static const char* attr(const XmlElement& el, const char* key)
+{
+	const char* v = el.attribute(key);
+	return v ? v : "";
+}
+
+Style style_of(const XmlElement& el)
 {
 	static const char* const KEYS[] = { "fill", "fill-opacity", "opacity", "stroke", "stroke-opacity", "fill-rule", "mask", "clip-path",
 		"filter", "display", "visibility" };
 	Style style;
 	for (const char* key : KEYS)
-		if (const auto a = el.attribute(key))
-			style[key] = strip(a.value());
-	const std::string inline_style = el.attribute("style").value();
+		if (const char* a = el.attribute(key))
+			style[key] = strip(a);
+	const std::string inline_style = attr(el, "style");
 	size_t i = 0;
 	while (i <= inline_style.size())
 	{
@@ -275,9 +260,14 @@ std::array<int, 3> parse_colour(const std::string& value)
 		{ "yellow", { 255, 255, 0 } } };
 	if (const auto it = NAMED.find(text); it != NAMED.end())
 		return it->second;
-	auto hex = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+	auto hex = [](char c)
+	{
+		return c <= '9' ? c - '0' : c - 'a' + 10;
+	};
 	auto all_hex = [](const std::string& s)
-	{ return std::all_of(s.begin(), s.end(), [](char c) { return is_digit(c) || (c >= 'a' && c <= 'f'); }); };
+	{
+		return std::all_of(s.begin(), s.end(), [](char c) { return is_digit(c) || (c >= 'a' && c <= 'f'); });
+	};
 	if (text.size() == 7 && text[0] == '#' && all_hex(text.substr(1)))
 		return { hex(text[1]) * 16 + hex(text[2]), hex(text[3]) * 16 + hex(text[4]), hex(text[5]) * 16 + hex(text[6]) };
 	if (text.size() == 4 && text[0] == '#' && all_hex(text.substr(1)))
@@ -329,9 +319,12 @@ std::vector<Segment> arc_to_cubics(Point p0, double rx, double ry, double phi, b
 {
 	if (rx == 0 || ry == 0 || p0 == p1)
 		return { Segment{ 'L', { p0, p1 } } };
-	const double cp = std::cos(phi), sp = std::sin(phi);
-	const double dx = (p0[0] - p1[0]) / 2, dy = (p0[1] - p1[1]) / 2;
-	const double x1 = cp * dx + sp * dy, y1 = -sp * dx + cp * dy;
+	const double cp = std::cos(phi);
+	const double sp = std::sin(phi);
+	const double dx = (p0[0] - p1[0]) / 2;
+	const double dy = (p0[1] - p1[1]) / 2;
+	const double x1 = cp * dx + sp * dy;
+	const double y1 = -sp * dx + cp * dy;
 	rx = std::abs(rx);
 	ry = std::abs(ry);
 	const double lam = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
@@ -343,36 +336,46 @@ std::vector<Segment> arc_to_cubics(Point p0, double rx, double ry, double phi, b
 	const double num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
 	const double den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
 	const double co = std::sqrt(std::max(0.0, num / den)) * (large == sweep ? -1 : 1);
-	const double cx1 = co * rx * y1 / ry, cy1 = -co * ry * x1 / rx;
+	const double cx1 = co * rx * y1 / ry;
+	const double cy1 = -co * ry * x1 / rx;
 	const double cx = cp * cx1 - sp * cy1 + (p0[0] + p1[0]) / 2;
 	const double cy = sp * cx1 + cp * cy1 + (p0[1] + p1[1]) / 2;
-	auto angle = [](double ux, double uy, double vx, double vy) { return std::atan2(ux * vy - uy * vx, ux * vx + uy * vy); };
+	auto angle = [](double ux, double uy, double vx, double vy)
+	{
+		return std::atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+	};
 	const double t1 = angle(1, 0, (x1 - cx1) / rx, (y1 - cy1) / ry);
 	double dt = angle((x1 - cx1) / rx, (y1 - cy1) / ry, (-x1 - cx1) / rx, (-y1 - cy1) / ry);
 	if (!sweep && dt > 0)
 		dt -= 2 * PI;
 	else if (sweep && dt < 0)
 		dt += 2 * PI;
+	if (!std::isfinite(t1) || !std::isfinite(dt))
+		throw Error("arc geometry exceeds numeric range");
 	const int n = std::max(1, int(std::ceil(std::abs(dt) / (PI / 2) - 1e-9)));
 	const double step = dt / n;
 	const double k = 4.0 / 3.0 * std::tan(step / 4);
 	auto point = [&](double t)
 	{
-		const double x = rx * std::cos(t), y = ry * std::sin(t);
+		const double x = rx * std::cos(t);
+		const double y = ry * std::sin(t);
 		return Point{ cp * x - sp * y + cx, sp * x + cp * y + cy };
 	};
 	auto deriv = [&](double t)
 	{
-		const double x = -rx * std::sin(t), y = ry * std::cos(t);
+		const double x = -rx * std::sin(t);
+		const double y = ry * std::cos(t);
 		return Point{ cp * x - sp * y, sp * x + cp * y };
 	};
 	std::vector<Segment> out;
 	Point start = p0;
 	for (int i = 0; i < n; ++i)
 	{
-		const double a = t1 + i * step, b = t1 + (i + 1) * step;
+		const double a = t1 + i * step;
+		const double b = t1 + (i + 1) * step;
 		const Point end = i == n - 1 ? p1 : point(b);
-		const Point da = deriv(a), db = deriv(b);
+		const Point da = deriv(a);
+		const Point db = deriv(b);
 		out.push_back(Segment{
 			'C', { start, Point{ start[0] + k * da[0], start[1] + k * da[1] }, Point{ end[0] - k * db[0], end[1] - k * db[1] }, end } });
 		start = end;
@@ -386,9 +389,15 @@ std::vector<Contour> parse_path(const std::string& d)
 	std::vector<Contour> contours;
 	Contour segs;
 	size_t i = 0;
-	char cmd = 0, last_cmd = 0;
-	Point cur{ 0.0, 0.0 }, start{ 0.0, 0.0 }, last_ctrl{ 0.0, 0.0 };
-	auto is_alpha = [](const std::string& t) { return std::isalpha((unsigned char)t[0]) != 0; };
+	char cmd = 0;
+	char last_cmd = 0;
+	Point cur{ 0.0, 0.0 };
+	Point start{ 0.0, 0.0 };
+	Point last_ctrl{ 0.0, 0.0 };
+	auto is_alpha = [](const std::string& t)
+	{
+		return std::isalpha((unsigned char)t[0]) != 0;
+	};
 	auto num = [&]()
 	{
 		if (i >= tokens.size() || is_alpha(tokens[i]))
@@ -428,7 +437,8 @@ std::vector<Contour> parse_path(const std::string& d)
 		const char c = char(rel ? cmd - 'a' + 'A' : cmd);
 		if (!last_cmd && c != 'M')
 			throw Error("a path must begin with M or m");
-		const double ox = rel ? cur[0] : 0.0, oy = rel ? cur[1] : 0.0;
+		const double ox = rel ? cur[0] : 0.0;
+		const double oy = rel ? cur[1] : 0.0;
 		Point p{};
 		if (c == 'M')
 		{
@@ -448,12 +458,12 @@ std::vector<Contour> parse_path(const std::string& d)
 		}
 		else if (c == 'H')
 		{
-			p = Point{ (rel ? cur[0] : 0.0) + num(), cur[1] };
+			p = Point{ ox + num(), cur[1] };
 			segs.push_back(Segment{ 'L', { cur, p } });
 		}
 		else if (c == 'V')
 		{
-			p = Point{ cur[0], (rel ? cur[1] : 0.0) + num() };
+			p = Point{ cur[0], oy + num() };
 			segs.push_back(Segment{ 'L', { cur, p } });
 		}
 		else if (c == 'C' || c == 'S')
@@ -496,8 +506,11 @@ std::vector<Contour> parse_path(const std::string& d)
 		}
 		else if (c == 'A')
 		{
-			const double rx = num(), ry = num(), phi = radians(num());
-			const double large = num(), sweep = num();
+			const double rx = num();
+			const double ry = num();
+			const double phi = radians(num());
+			const double large = num();
+			const double sweep = num();
 			if ((large != 0 && large != 1) || (sweep != 0 && sweep != 1))
 				throw Error("arc flags must be 0 or 1");
 			const double px = ox + num();
@@ -518,7 +531,8 @@ std::vector<Contour> ellipse_contours(double cx, double cy, double rx, double ry
 	Contour segs;
 	for (int j = 0; j < 4; ++j)
 	{
-		const double a = j * PI / 2, b = (j + 1) * PI / 2;
+		const double a = j * PI / 2;
+		const double b = (j + 1) * PI / 2;
 		const Point pa{ cx + rx * std::cos(a), cy + ry * std::sin(a) };
 		const Point pb{ cx + rx * std::cos(b), cy + ry * std::sin(b) };
 		const Point da{ -rx * std::sin(a), ry * std::cos(a) };
@@ -529,19 +543,22 @@ std::vector<Contour> ellipse_contours(double cx, double cy, double rx, double ry
 	return { segs };
 }
 
-std::vector<Contour> element_contours(const pugi::xml_node& el, const std::string& tag)
+std::vector<Contour> element_contours(const XmlElement& el, const std::string& tag)
 {
 	auto f = [&](const char* key)
 	{
-		const auto a = el.attribute(key);
-		return a ? finite_number(a.value()) : 0.0;
+		const char* a = el.attribute(key);
+		return a ? finite_number(a) : 0.0;
 	};
 	if (tag == "path")
-		return parse_path(el.attribute("d").value());
+		return parse_path(attr(el, "d"));
 	if (tag == "rect")
 	{
-		const double x = f("x"), y = f("y"), w = f("width"), h = f("height");
-		if (*el.attribute("rx").value() || *el.attribute("ry").value())
+		const double x = f("x");
+		const double y = f("y");
+		const double w = f("width");
+		const double h = f("height");
+		if (*attr(el, "rx") || *attr(el, "ry"))
 			throw Error("rounded rect: convert to path in Inkscape (Object to Path)");
 		const Point p[4] = { { x, y }, { x + w, y }, { x + w, y + h }, { x, y + h } };
 		Contour c;
@@ -556,7 +573,7 @@ std::vector<Contour> element_contours(const pugi::xml_node& el, const std::strin
 	if (tag == "polygon")
 	{
 		std::vector<double> v;
-		for (const auto& t : numeric_tokens(el.attribute("points").value()))
+		for (const auto& t : numeric_tokens(attr(el, "points")))
 			v.push_back(finite_number(t));
 		if (v.size() < 6 || v.size() % 2)
 			throw Error("a polygon needs at least three coordinate pairs");
@@ -572,15 +589,14 @@ std::vector<Contour> element_contours(const pugi::xml_node& el, const std::strin
 // namespace prefixes in scope, resolved like ElementTree resolves {uri}name
 using Namespaces = std::map<std::string, std::string>;
 
-Namespaces scope(const pugi::xml_node& el, Namespaces ns)
+Namespaces scope(const XmlElement& el, Namespaces ns)
 {
-	for (const auto a : el.attributes())
+	for (const auto& [name, value] : el.attributes)
 	{
-		const std::string name = a.name();
 		if (name == "xmlns")
-			ns[""] = a.value();
+			ns[""] = value;
 		else if (name.compare(0, 6, "xmlns:") == 0)
-			ns[name.substr(6)] = a.value();
+			ns[name.substr(6)] = value;
 	}
 	return ns;
 }
@@ -597,13 +613,13 @@ std::pair<std::string, std::string> qualified(const std::string& name, const Nam
 	return { it == ns.end() ? "" : it->second, local };
 }
 
-std::string attribute_ns(const pugi::xml_node& el, const Namespaces& ns, const char* uri, const char* local)
+std::string attribute_ns(const XmlElement& el, const Namespaces& ns, const char* uri, const char* local)
 {
-	for (const auto a : el.attributes())
+	for (const auto& [name, value] : el.attributes)
 	{
-		const auto q = qualified(a.name(), ns, true);
+		const auto q = qualified(name, ns, true);
 		if (q.first == uri && q.second == local)
-			return a.value();
+			return value;
 	}
 	return {};
 }
@@ -638,33 +654,33 @@ std::vector<int> match_marks(const std::string& label)
 struct Walker
 {
 	SvgReticle& result;
-	std::vector<Point> centre_points;
 
 	// what the layers around an element say about its shapes
 	struct Layers
 	{
 		std::string role;
 		std::vector<int> marks;
-		bool sfp = false, dial = false, centre = false;
+		bool sfp = false;
+		bool dial = false;
 	};
 
-	static std::string local_tag(const pugi::xml_node& el, const Namespaces& ns, std::string* uri = nullptr)
+	static std::string local_tag(const XmlElement& el, const Namespaces& ns, std::string* uri = nullptr)
 	{
-		const auto q = qualified(el.name(), ns, false);
+		const auto q = qualified(el.name, ns, false);
 		if (uri)
 			*uri = q.first;
 		return q.second;
 	}
 
-	std::string element_name(const pugi::xml_node& el, const Namespaces& ns) const
+	std::string element_name(const XmlElement& el, const Namespaces& ns) const
 	{
 		const std::string label = attribute_ns(el, ns, INKSCAPE_NS, "label");
-		const std::string id = el.attribute("id").value();
+		const std::string id = attr(el, "id");
 		const std::string name = !id.empty() ? id : local_tag(el, ns);
 		return label.empty() ? name : name + " (" + label + ")";
 	}
 
-	void walk(const pugi::xml_node& el, Namespaces ns, const Matrix& m, const Layers& layers, double opacity, const Style& parent_style)
+	void walk(const XmlElement& el, Namespaces ns, const Matrix& m, const Layers& layers, double opacity, const Style& parent_style)
 	{
 		ns = scope(el, ns);
 		try
@@ -677,8 +693,8 @@ struct Walker
 		}
 	}
 
-	void walk_element(const pugi::xml_node& el, const Namespaces& ns, Matrix m, Layers layers, double inherited_opacity,
-		const Style& parent_style)
+	void walk_element(
+		const XmlElement& el, const Namespaces& ns, Matrix m, Layers layers, double inherited_opacity, const Style& parent_style)
 	{
 		static const char* const IGNORED[] = { "defs", "namedview", "metadata", "title", "desc", "style" };
 		static const char* const INHERITED[] = { "fill", "fill-opacity", "stroke", "stroke-opacity", "fill-rule", "visibility" };
@@ -696,18 +712,22 @@ struct Walker
 		if (get(style, "display", "") == "none" || get(style, "visibility", "") == "hidden")
 			return;
 		const double opacity = inherited_opacity * opacity_value(style, "opacity");
-		m = mat_mul(m, parse_transform(el.attribute("transform").value()));
+		m = mat_mul(m, parse_transform(attr(el, "transform")));
 		for (const char* key : { "mask", "clip-path", "filter" })
 			if (get(style, key, "none") != "none")
 				throw Error(std::string("uses a ") + key + "; remove it, reticles are plain solid shapes");
 		if (tag == "g" || tag == "svg")
 		{
+			if (std::abs(opacity - 1.0) > 1e-6)
+				throw Error("group opacity needs isolated compositing; set opacity on individual shapes instead");
 			const std::string label = lower(strip(attribute_ns(el, ns, INKSCAPE_NS, "label")));
 			if (attribute_ns(el, ns, INKSCAPE_NS, "groupmode") == "layer")
 			{
 				const std::vector<int> marks = match_marks(label);
-				if (label == "illum" || label == "paint" || label == "glow" || label == "light")
+				if (label == "illum" || label == "colour" || label == "fibre")
 					layers.role = label;
+				else if (label == "paint" || label == "glow" || label == "light")
+					throw Error("retired role layer: use colour, illum and fibre");
 				else if (label == "sfp")
 				{
 					if (layers.sfp)
@@ -726,8 +746,6 @@ struct Walker
 					}
 					layers.dial = true;
 				}
-				else if (label == "center" || label == "centre")
-					layers.centre = true;
 				else if (!marks.empty())
 				{
 					for (int number : marks)
@@ -754,9 +772,8 @@ struct Walker
 					return;
 				}
 			}
-			for (const auto child : el.children())
-				if (child.type() == pugi::node_element)
-					walk(child, ns, m, layers, opacity, style);
+			for (const auto& child : el.children)
+				walk(child, ns, m, layers, opacity, style);
 			return;
 		}
 		static const char* const SHAPES[] = { "path", "rect", "circle", "ellipse", "polygon" };
@@ -784,14 +801,6 @@ struct Walker
 			result.errors.push_back(element_name(el, ns) + ": " + e.what());
 			return;
 		}
-		if (layers.centre)
-		{
-			for (const auto& c : contours)
-				for (const auto& s : c)
-					for (const auto& p : segment_points(s, 8))
-						centre_points.push_back(p);
-			return;
-		}
 		const std::string name = element_name(el, ns);
 		const std::string fill = get(style, "fill", "#000000");
 		if (fill.compare(0, 4, "url(") == 0)
@@ -806,11 +815,6 @@ struct Walker
 		}
 		if (fill == "none")
 			return;
-		if (std::abs(opacity * opacity_value(style, "fill-opacity") - 1.0) > 1e-6)
-		{
-			result.errors.push_back(name + ": is partly transparent; use full opacity");
-			return;
-		}
 		if (get(style, "fill-rule", "nonzero") != "nonzero")
 		{
 			result.errors.push_back(name + ": uses the even-odd fill rule; set Fill rule to nonzero in Fill and Stroke");
@@ -828,27 +832,32 @@ struct Walker
 		}
 		if (layers.role.empty())
 		{
-			result.errors.push_back(name + ": no role layer; move this shape into an Inkscape layer named illum, paint, glow or light");
+			result.errors.push_back(name + ": no role layer; move this shape into an Inkscape layer named colour, illum or fibre");
 			return;
 		}
 		if (!contours.empty())
-			result.shapes.push_back(SvgShape{ layers.role, colour, contours, name, layers.marks, layers.sfp, layers.dial });
+		{
+			std::string shape_name = strip(attribute_ns(el, ns, INKSCAPE_NS, "label"));
+			if (shape_name.empty())
+				shape_name = attr(el, "id");
+			result.shapes.push_back(SvgShape{ layers.role, colour, contours, name, layers.marks, layers.sfp, layers.dial, shape_name,
+				opacity * opacity_value(style, "fill-opacity") });
+		}
 	}
 };
 
-bool has_stylesheet(const pugi::xml_node& el, Namespaces ns)
+bool has_stylesheet(const XmlElement& el, Namespaces ns)
 {
 	ns = scope(el, ns);
 	std::string uri;
-	if (Walker::local_tag(el, ns, &uri) == "style" && uri == SVG_NS && !strip(el.child_value()).empty())
+	if (Walker::local_tag(el, ns, &uri) == "style" && uri == SVG_NS && !strip(el.text).empty())
 		return true;
-	for (const auto child : el.children())
-		if (child.type() == pugi::node_element && has_stylesheet(child, ns))
+	for (const auto& child : el.children)
+		if (has_stylesheet(child, ns))
 			return true;
 	return false;
 }
 }
-
 
 std::string lower(std::string s)
 {
@@ -865,17 +874,56 @@ std::string strip(const std::string& s, const char* chars)
 	return s.substr(b, s.find_last_not_of(chars) - b + 1);
 }
 
+// The XML read and the element walkers recurse once per nesting level; bound it before parsing so a crafted file
+// reports an authoring error instead of exhausting the game's stack.
+static constexpr unsigned MAX_ELEMENT_DEPTH = 256;
+
+static bool too_deep(const std::string& text)
+{
+	unsigned depth = 0;
+	for (size_t i = text.find('<'); i != std::string::npos; i = text.find('<', i + 1))
+	{
+		const auto skip_to = [&](const char* end) { const size_t e = text.find(end, i); i = e == std::string::npos ? text.size() : e; };
+		if (text.compare(i, 4, "<!--") == 0)
+			skip_to("-->");
+		else if (text.compare(i, 9, "<![CDATA[") == 0)
+			skip_to("]]>");
+		else if (text.compare(i, 2, "<?") == 0 || text.compare(i, 2, "<!") == 0)
+			skip_to(">");
+		else if (text.compare(i, 2, "</") == 0)
+			depth -= depth > 0;
+		else
+		{
+			// a start tag: find its end outside quoted attribute values; "/>" closes it at once
+			char quote = 0;
+			size_t j = i + 1;
+			for (; j < text.size() && (quote || text[j] != '>'); ++j)
+				if (text[j] == '"' || text[j] == '\'')
+					quote = quote == text[j] ? 0 : quote ? quote : text[j];
+			if (j >= text.size())
+				break;
+			if (text[j - 1] != '/' && ++depth > MAX_ELEMENT_DEPTH)
+				return true;
+			i = j;
+		}
+	}
+	return false;
+}
+
 SvgReticle ReadSvg(const std::string& text)
 {
 	SvgReticle result;
-	pugi::xml_document doc;
-	const auto parsed = doc.load_buffer(text.data(), text.size(), pugi::parse_default | pugi::parse_ws_pcdata_single);
-	if (!parsed)
+	if (too_deep(text))
 	{
-		result.errors.push_back(std::string("not a readable SVG: ") + parsed.description());
+		result.errors.push_back("the SVG nests elements more than " + std::to_string(MAX_ELEMENT_DEPTH) + " levels deep");
 		return result;
 	}
-	const pugi::xml_node root = doc.document_element();
+	XmlElement root;
+	if (std::string error; !ReadXml(text, root, error))
+	{
+		result.errors.push_back("not a readable SVG: " + error);
+		return result;
+	}
 	const Namespaces ns = scope(root, {});
 	std::string uri;
 	if (Walker::local_tag(root, ns, &uri) != "svg" || uri != SVG_NS)
@@ -886,7 +934,7 @@ SvgReticle ReadSvg(const std::string& text)
 	std::vector<double> vb;
 	try
 	{
-		for (const auto& t : numeric_tokens(root.attribute("viewBox").value()))
+		for (const auto& t : numeric_tokens(attr(root, "viewBox")))
 			vb.push_back(finite_number(t));
 	}
 	catch (const Error&)
@@ -898,28 +946,20 @@ SvgReticle ReadSvg(const std::string& text)
 		result.errors.push_back("the SVG needs a viewBox (Inkscape: Document Properties, set a viewBox)");
 		return result;
 	}
+	if (std::abs(vb[2] - vb[3]) > 1e-6 * vb[2])
+	{
+		result.errors.push_back("the viewBox is the square of the bitmap the reticle replaces: give it equal width and height");
+		return result;
+	}
 	result.view_box = { vb[0], vb[1], vb[2], vb[3] };
 	if (has_stylesheet(root, {}))
 		result.errors.push_back("CSS stylesheets are not supported; apply styles directly to shapes or groups");
 
-	Walker walker{ result, {} };
+	Walker walker{ result };
 	walker.walk(root, {}, IDENTITY, {}, 1.0, {});
 	if (result.shapes.empty() && result.errors.empty())
-		result.errors.push_back("the SVG has no visible reticle shapes; add filled shapes to an illum, paint, glow or light layer");
+		result.errors.push_back("the SVG has no visible reticle shapes; add filled shapes to a colour, illum or fibre layer");
 
-	if (!walker.centre_points.empty())
-	{
-		double x0 = walker.centre_points[0][0], x1 = x0, y0 = walker.centre_points[0][1], y1 = y0;
-		for (const auto& p : walker.centre_points)
-		{
-			x0 = std::min(x0, p[0]);
-			x1 = std::max(x1, p[0]);
-			y0 = std::min(y0, p[1]);
-			y1 = std::max(y1, p[1]);
-		}
-		result.has_centre = true;
-		result.centre = { (x0 + x1) / 2, (y0 + y1) / 2 };
-	}
 	return result;
 }
 }

@@ -5,6 +5,10 @@ namespace BodycamReference
 {
 using PackedTransform = std::array<double, 12>; // Qxyzw, Pxyz/pad, Sxyz/pad.
 using PackedPose = std::vector<PackedTransform>;
+inline Quaternion PackedRotation(const PackedTransform& t)
+{
+	return { t[0], t[1], t[2], t[3] };
+}
 struct WeightedPackedPose
 {
 	float weight;

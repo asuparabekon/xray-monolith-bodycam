@@ -2,6 +2,7 @@
 #include "grounded_movement.h"
 #include "camera.h"
 #include "constants.h"
+#include "scalar_math.h"
 #include <cmath>
 #include <utility>
 
@@ -9,10 +10,6 @@ namespace BodycamReference
 {
 namespace
 {
-double F(double v)
-{
-	return static_cast<float>(v);
-}
 double Normalize(double v)
 {
 	v = std::fmod(std::fmod(v, 360) + 360, 360);
@@ -21,11 +18,14 @@ double Normalize(double v)
 }
 MovementBasis YawMovementBasis(double cachedYaw)
 {
-	const double yaw = F(cachedYaw), forward = std::fmod(yaw, 360) * kRadiansPerDegree, right = yaw * double(kRadiansPerDegreeF);
+	const double yaw = F(cachedYaw);
+	const double forward = std::fmod(yaw, 360) * kRadiansPerDegree;
+	const double right = yaw * double(kRadiansPerDegreeF);
 	return { { std::cos(forward), std::sin(forward) }, { -std::sin(right), std::cos(right) } };
 }
 GroundedMovement::GroundedMovement(MovementCurveSampler sample, MovementBasisProvider basis)
-	: sample_(std::move(sample)), basis_(std::move(basis))
+	: sample_(std::move(sample)),
+	  basis_(std::move(basis))
 {
 	state_.settings = DynamicMovementSettings(0, 0, state_.currentRow, 1, sample_);
 }
@@ -56,7 +56,8 @@ const GroundedState& GroundedMovement::Step(const GroundedInput& input)
 	s.cachedControl = InterpolateControlRotation(s.cachedControl, input.engineControl, input.worldDelta, 30);
 	s.actorAcceleration = ObservedAcceleration({ s.velocity.x, s.velocity.y, 0 }, s.previousVelocity, input.worldDelta);
 	s.inputAmount = MovementInputAmount({ s.acceleration.x, s.acceleration.y, 0 }, s.settings.maxAcceleration);
-	const bool hasInput = s.inputAmount > 0, sprintPresentation = input.sprintRequested && !input.aiming;
+	const bool hasInput = s.inputAmount > 0;
+	const bool sprintPresentation = input.sprintRequested && !input.aiming;
 	s.desiredGait = input.desiredGait.value_or(sprintPresentation && hasInput ? 1 : 0);
 	const double direction = std::atan2(s.acceleration.y, s.acceleration.x) * 180 / kPi;
 	const bool sprint = CanSprint(

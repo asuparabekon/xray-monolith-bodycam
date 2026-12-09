@@ -108,6 +108,7 @@ enum
 	sm_2D = (1ul << 1ul),
 	//!< 2D mode
 	sm_Intro = (1ul << 2ul), //!< Only for music and video
+	sm_SteamAudioWorld = (1ul << 30ul), //!< a stereo sound stays in the world, for Steam Audio to place (steam_audio.cpp)
 	sm_forcedword = u32(-1),
 };
 
@@ -142,6 +143,7 @@ public:
 	esound_type s_type;
 	int g_type; //!< Sound type, usually for AI
 	CObject* g_object; //!< Game object that emitts ref_sound
+	Fvector g_up{ 0.f, 0.f, 0.f }; //!< up of what it plays on, where g_object would make the AI hear it (zones); zero: unknown
 	CSound_UserDataPtr g_userdata;
 	shared_str fn_attached [2];
 
@@ -264,6 +266,8 @@ public:
 		{
 			position.set(0.0f, 0.0f, 0.0f);
 			velocity.set(0.0f, 0.0f, 0.0f);
+			curVelocity.set(0.f, 0.f, 0.f);
+			prevVelocity.set(0.f, 0.f, 0.f);
 			accVelocity.set(0.f, 0.f, 0.f);
 
 			// demonized: add pitch variation
@@ -308,6 +312,8 @@ public:
 
 	IC virtual void update_velocity(const float dt)
 	{
+		if (!_valid(dt) || dt <= 0.f)
+			return;
 		float a = soundSmoothingParams::getTimeDeltaSmoothing();
 		int p = soundSmoothingParams::power;
 		accVelocity.x = soundSmoothingParams::getSmoothedValue(curVelocity.x * p / dt, accVelocity.x, a);
@@ -426,7 +432,14 @@ public:
 	virtual void set_geometry_occ(CDB::MODEL* M) = 0;
 	virtual void set_handler(sound_event* E) = 0;
 
+	// per-game-type clamp of the AI reach a sound takes at emitter start; a side <= 0 leaves that side unclamped
+	virtual void set_ai_range(int game_type, float min_m, float max_m) = 0;
+	virtual void clear_ai_ranges() = 0;
+
 	virtual void update(const Fvector& P, const Fvector& D, const Fvector& N) = 0;
+	// The listener's own body: the ray to its own sounds (its steps on a stair) crosses the ground it stands on, so
+	// they are never occluded from the listener
+	virtual void set_listener_object(const CObject* O) = 0;
 	virtual void statistic(CSound_stats* s0, CSound_stats_ext* s1) = 0;
 
 	virtual float get_occlusion_to(const Fvector& hear_pt, const Fvector& snd_pt, float dispersion = 0.2f) = 0;
@@ -434,6 +447,9 @@ public:
 
 	virtual void object_relcase(CObject* obj) = 0;
 	virtual const Fvector& listener_position() = 0;
+	// EBU R128 loudness of the final mix: momentary and short-term (LUFS), sample peak (dBFS).
+	// The first call starts the meter. It returns false until 3 s are measured, and with no device.
+	virtual bool get_output_loudness(float& momentary, float& short_term, float& peak) = 0;
 #ifdef __BORLANDC__
 	virtual SoundEnvironment_LIB*	get_env_library			()																						= 0;
 	virtual void					refresh_env_library		()																						= 0;
@@ -509,8 +525,7 @@ IC void ref_sound::play_no_feedback(CObject* O, u32 flags, float d, Fvector* pos
 IC void ref_sound::set_position(const Fvector& pos)
 {
 	VERIFY(!::Sound->i_locked());
-	VERIFY(_feedback());
-	_feedback()->set_position(pos);
+	if (_feedback()) _feedback()->set_position(pos);
 }
 
 IC void ref_sound::set_frequency(float freq)

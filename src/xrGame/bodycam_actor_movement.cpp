@@ -20,6 +20,8 @@
 
 namespace
 {
+BodycamMovementPhysics::Input g_movement_input; // Bodycam::MovementInput
+
 // The engine side of the sprint start for one frame.
 class ActorSprintStartHost final : public Bodycam::SprintStartHost
 {
@@ -65,10 +67,20 @@ Bodycam::SprintLoweringInput ReadSprintLoweringInput(CActor& actor, bool owned, 
 }
 }
 
+BodycamMovementPhysics::Input Bodycam::MovementInput()
+{
+	return g_movement_input;
+}
+
 void CActor::BodycamUpdateMovement(Fvector& control_accel, float dt)
 {
+	// Before Movement Inertia eases it; g_cl_CheckControls scales it into a speed only on the ground.
+	g_movement_input.keys = !fis_zero(control_accel.square_magnitude());
+	g_movement_input.ground = character_physics_support()->movement()->Environment() != CPHMovementControl::peInAir;
 	m_bodycam_sprint.hud_changed = false;
-	const bool moving = !!(mstate_real & mcAnyMove), sprinting = !!(mstate_real & mcSprint), aiming = IsZoomAimingMode();
+	const bool moving = !!(mstate_real & mcAnyMove);
+	const bool sprinting = !!(mstate_real & mcSprint);
+	const bool aiming = IsZoomAimingMode();
 	Bodycam::MovementInertiaInput response_input;
 	response_input.dt = dt;
 	response_input.move_flags = mstate_real;
@@ -111,7 +123,6 @@ void CActor::BodycamUpdateMovement(Fvector& control_accel, float dt)
 	start.owned = owned;
 	start.aiming = aiming;
 	start.speed_fraction = response.speed_fraction;
-	start.dt = dt;
 	start.weapon = inventory().ActiveItem() ? inventory().ActiveItem()->object().ID() : Bodycam::kNoWeapon;
 	ActorSprintStartHost host(*this, item, actual_speed);
 	Bodycam::UpdateSprintStart(m_bodycam_sprint, start, host);
@@ -135,7 +146,8 @@ void CActor::BodycamUpdateMovement(Fvector& control_accel, float dt)
 	// lowering itself restarts the HUD clip selection.
 	const bool lowered = BodycamCommitSprintLowering(owned);
 	if (Bodycam::DiagnosticsEnabled(2) && (sprinting || lowered))
-		Msg("[BODYCAM-SPRINT-START] frame=%u time=%u full=%u ready=%u queued=%u lowered=%u safemode=%u fraction=%.3f run=%.3f pace=%.3f progress=%.3f clip=%u",
+		Msg("[BODYCAM-SPRINT-START] frame=%u time=%u full=%u ready=%u queued=%u lowered=%u safemode=%u "
+			"fraction=%.3f run=%.3f pace=%.3f progress=%.3f clip=%u",
 			Device.dwFrame, Device.dwTimeGlobal, u32(m_bodycam_sprint.full), u32(sprint_hud.ready),
 			u32(m_bodycam_sprint.lower_queued != Bodycam::kNoWeapon), u32(lowered), u32(is_safemode()), response.speed_fraction,
 			m_bodycam_sprint.run_stride, g_player_hud ? g_player_hud->m_bodycam_loop_pace : 1.f, m_bodycam_sprint.progress,
@@ -149,14 +161,20 @@ void CActor::BodycamUpdateMovement(Fvector& control_accel, float dt)
 
 void CActor::BodycamResetMovement()
 {
+	g_movement_input = {};
 	m_bodycam_movement_inertia = {};
 	m_bodycam.SetMovementSpeed(0.f, 0.f, 0.f);
 	Bodycam::ResetSprintStart(m_bodycam_sprint);
 	m_bodycam_brake.active = false;
 }
 
-bool CActor::BodycamDeferSprintLowering()
+bool CActor::BodycamDeferSafemode(bool lower)
 {
+	if (!lower)
+	{
+		m_bodycam_sprint.lower_queued = Bodycam::kNoWeapon;
+		return false;
+	}
 	// Manual lowering and already-lowered weapons are untouched.
 	return Bodycam::DeferSprintLowering(m_bodycam_sprint, ReadSprintLoweringInput(*this, BodycamOwnsSprintTransition(), mstate_real));
 }

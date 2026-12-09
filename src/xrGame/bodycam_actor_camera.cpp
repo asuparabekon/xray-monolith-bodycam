@@ -6,6 +6,7 @@
 #include "GamePersistent.h"
 #include "../xrphysics/actorcameracollision.h"
 #include "Actor.h"
+#include "ActorCondition.h"
 #include "../xrEngine/CameraBase.h"
 #include "Weapon.h"
 #include "WeaponKnife.h"
@@ -20,6 +21,12 @@
 #include "first_person_transform.h"
 #include "bodycam_reference/reference_movement.h"
 #include "bodycam_diagnostics.h"
+#include "UIGameCustom.h"
+#include "xr_level_controller.h"
+#include "../xrEngine/xr_input.h"
+
+extern bool g_bDisableAllInput;
+extern u32 hud_adj_mode;
 
 namespace
 {
@@ -145,7 +152,8 @@ BodycamReference::SpeedCoefficients CActor::BodycamSpeedCoefficients() const
 BodycamReference::GaitSpeedAnchors CActor::BodycamGaitAnchors() const
 {
 	const u32 state = mstate_real;
-	const bool crouched = !!(state & mcCrouch), aiming = IsZoomAimingMode();
+	const bool crouched = !!(state & mcCrouch);
+	const bool aiming = IsZoomAimingMode();
 	const BodycamReference::SpeedState flags{ true, aiming, !!(state & mcBack), crouched, false, !!(state & (mcLStrafe | mcRStrafe)) };
 	// The current coefficients include GAMMA script buffs, weight and mods.
 	return BodycamReference::GaitAnchors(BodycamSpeedCoefficients(), flags, BodycamReference::ReferenceMoveSpeed(crouched, aiming, false),
@@ -162,6 +170,11 @@ bool CActor::cam_BodycamFootstepOffset(Fvector& offset, Fmatrix& roll) const
 	return Bodycam::ClassicActive() && m_bodycam.CameraRig().HudShare(Device.dwFrame, offset, roll);
 }
 
+bool CActor::cam_BodycamComposedView(Fmatrix& view) const
+{
+	return Bodycam::ClassicActive() && m_bodycam.CameraRig().ComposedView(Device.dwFrame, view);
+}
+
 bool CActor::cam_BodycamFootstepComposed() const
 {
 	Fvector offset;
@@ -169,7 +182,7 @@ bool CActor::cam_BodycamFootstepComposed() const
 	return Bodycam::FootstepCameraEnabled() && cam_BodycamFootstepOffset(offset, roll);
 }
 
-bool CActor::cam_BodycamVisualUpdate(const CCameraBase* camera, float dt, float viewport_near, bool apply_camera)
+bool CActor::cam_BodycamVisualUpdate(const CCameraBase* camera, float viewport_near, bool apply_camera)
 {
 	m_bodycam_regrip_frame = u32(-1);
 	if (!Bodycam::ClassicActive())
@@ -187,7 +200,7 @@ bool CActor::cam_BodycamVisualUpdate(const CCameraBase* camera, float dt, float 
 	view.frame = Device.dwFrame;
 	view.apply = apply_camera;
 	camera->vDirection.getHP(view.aim_yaw, view.aim_pitch);
-	view.dt = dt;
+	view.dt = Device.fTimeDelta;
 	view.paused = !!Device.Paused();
 	view.ads = GetBodycamAdsState(*this);
 	view.strafe = ((state & mcRStrafe) ? 1. : 0.) - ((state & mcLStrafe) ? 1. : 0.);
@@ -217,6 +230,9 @@ bool CActor::cam_BodycamVisualUpdate(const CCameraBase* camera, float dt, float 
 	frame.weapon_lowered = is_safemode();
 	frame.combat = m_sndShockEffector && m_sndShockEffector->InWork();
 	frame.firearm_equipped = HasActiveFirearm(*this);
+	if (const CWeapon* weapon = ActiveBodycamWeapon(*this))
+		frame.weapon_mass = weapon->Weight();
+	frame.stamina = conditions().GetPower();
 	// The Sprint Transition's gun step bob, once the start has decided that the
 	// weapon plays no run-to-sprint clip of its own.
 	if (Bodycam::SprintBobEnabled())
@@ -226,8 +242,7 @@ bool CActor::cam_BodycamVisualUpdate(const CCameraBase* camera, float dt, float 
 			BodycamOwnsSprintTransition() && m_bodycam_sprint.starting && m_bodycam_sprint.entry_decided && !m_bodycam_sprint.entry_clip;
 		if (bob.starting || m_bodycam.SprintBobActive())
 		{
-			bob.frame = Device.dwFrame;
-			bob.dt = dt;
+			bob.dt = Device.fTimeDelta;
 			bob.paused = view.paused;
 			if ((state & mcAnyMove) && !(state & kNoStrideStates) && foot_phase(phase))
 				bob.footPhase = phase;
@@ -254,6 +269,16 @@ bool CActor::cam_BodycamVisualUpdate(const CCameraBase* camera, float dt, float 
 	Cameras().ApplyDeviceOverride(final_basis.c, final_basis.k, final_basis.j, fov, Cameras().BaseAspect(),
 		g_pGamePersistent->Environment().CurrentEnv->far_plane, viewport_near);
 	return true;
+}
+
+// F8: the composed eye in the HUD frame, from the rig's small terms. hud_camera is the HUD camera before the
+// footstep offset; the HUD origin is it plus that offset, which the eye shares. The regrip keeps the eye.
+void CActor::cam_BodycamPublishHudEye(const Fvector& hud_camera) const
+{
+	Fvector world, eye;
+	if (Device.hud_frame_relative() && Bodycam::ClassicActive() &&
+		m_bodycam.CameraRig().HudEye(Device.dwFrame, hud_camera, world, eye))
+		Device.PublishHudEye(world, eye);
 }
 
 // The view was applied in cam_Finalize; only a regrip camera from this frame's
@@ -394,4 +419,60 @@ void CActor::cam_FinalizeReference(const PreparedCamera& frame, Fmatrix& cameraW
 	// ApplyDevice also publishes native PP; do not apply PP a second time.
 	Cameras().ApplyDevice(frame.viewport_near);
 	FirstPerson::PublishCamera();
+}
+
+// Classic mouse smoothing: the look input IR_OnMouseMove queues, applied once per camera frame.
+bool CActor::MouseSmoothingEligible()
+{
+	const auto& settings = Bodycam::GetConfig().mouse_smoothing;
+	return settings.enable && settings.time_ms > 0.f && Bodycam::ClassicActive() &&
+		Bodycam::GetMotionSelection().Requested() == BodycamReference::MotionMode::Classic && !Remote() && g_Alive() && IsFocused() &&
+		!m_holder && !hud_adj_mode && cam_active == eacFirstEye && cam_freelook == eflDisabled && Device.b_is_Active && !Device.Paused() &&
+		!g_bDisableAllInput && pInput->CurrentIR() == &Level() && !Device.imgui().is_input() &&
+		(!CurrentGameUI() || !CurrentGameUI()->TopInputReceiver());
+}
+
+void CActor::ApplyMouseLook(float yaw, float pitch)
+{
+	CCameraBase* camera = cam_Active();
+	const float old_yaw = camera->yaw;
+	const float old_pitch = camera->pitch;
+	if (yaw)
+		camera->Move(yaw < 0.f ? kLEFT : kRIGHT, _abs(yaw));
+	if (pitch)
+		camera->Move(pitch > 0.f ? kUP : kDOWN, _abs(pitch));
+	// The turn the camera took: a push against the pitch limit is no look speed.
+	m_bodycam.AddMouseLookDelta(angle_difference_signed(camera->yaw, old_yaw), angle_difference_signed(camera->pitch, old_pitch));
+}
+
+// The frame's own time: the camera's dt is whole milliseconds, a fifth of a frame at 240 fps.
+void CActor::UpdateMouseSmoothing()
+{
+	if (!MouseSmoothingEligible())
+	{
+		m_mouse_smoothing.Reset(Device.dwFrame);
+		return;
+	}
+	Bodycam::MouseDelta delta;
+	if (m_mouse_smoothing.Step(Device.dwFrame, Device.fTimeDelta, Bodycam::GetConfig().mouse_smoothing.time_ms * .001, delta))
+		ApplyMouseLook(float(delta.yaw), float(delta.pitch));
+}
+
+// Script look requests (level.queue_actor_camera_delta), applied on the first-eye camera only.
+u32 CActor::cam_QueueScriptCameraDelta(float yaw_delta, float pitch_delta, bool mouse_look)
+{
+	if (this != Level().CurrentControlEntity() || !g_Alive() || m_holder || cam_active != eacFirstEye || cam_freelook != eflDisabled)
+		return 0;
+	return m_script_look.Queue(yaw_delta, pitch_delta, mouse_look);
+}
+
+void CActor::cam_ApplyScriptCameraDeltas(CCameraBase* camera)
+{
+	if (m_script_look.Empty())
+		return;
+	if (!camera || this != Level().CurrentControlEntity() || !g_Alive() || m_holder || cam_active != eacFirstEye ||
+		cam_freelook != eflDisabled)
+		m_script_look.CancelAll();
+	else
+		m_script_look.Apply(*camera, m_bodycam);
 }

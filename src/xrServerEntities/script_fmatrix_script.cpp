@@ -11,16 +11,35 @@
 
 using namespace luabind;
 
+// Scripts convert with the frame's main camera (CRenderDevice::frame_camera), not the viewport being drawn.
+static Fmatrix& hud_to_world(Fmatrix& m)
+{
+	const auto& c = Device.frame_camera;
+	return Device.hud_to_world(m, c.project_hud, c.view, c.inv_view, c.inv_project);
+}
+
+static Fmatrix& custom_to_world(Fmatrix& m, Fmatrix& project)
+{
+	const auto& c = Device.frame_camera;
+	return Device.hud_to_world(m, project, c.view, c.inv_view, c.inv_project);
+}
+
+static Fmatrix& cam_to_world(Fmatrix& m)
+{
+	return custom_to_world(m, Device.frame_camera.project_cam);
+}
+
+static Fmatrix& world_to_hud(Fmatrix& m)
+{
+	const auto& c = Device.frame_camera;
+	return Device.world_to_hud(m, c.project_hud, c.view, c.inv_view, c.inv_project);
+}
+
 Fvector get_matrix_hpb(Fmatrix* self)
 {
 	Fvector temp;
 	self->getHPB(temp);
 	return temp;
-}
-
-void matrix_transform(Fmatrix* self, Fvector* v)
-{
-	self->transform(*v);
 }
 
 #pragma optimize("s",on)
@@ -57,6 +76,8 @@ void CScriptFmatrix::script_register(lua_State* L)
 			.def("translate_add", (Fmatrix & (Fmatrix::*)(const Fvector&))(&Fmatrix::translate_add), return_reference_to<1>())
 			.def("translate_over", (Fmatrix & (Fmatrix::*)(float, float, float))(&Fmatrix::translate_over), return_reference_to<1>())
 			.def("translate_over", (Fmatrix & (Fmatrix::*)(const Fvector&))(&Fmatrix::translate_over), return_reference_to<1>())
+			.def("transpose", (Fmatrix & (Fmatrix::*)())(&Fmatrix::transpose), return_reference_to<1>())
+			.def("transpose", (Fmatrix & (Fmatrix::*)(const Fmatrix&))(&Fmatrix::transpose), return_reference_to<1>())
 			.def("transform", (void (Fmatrix::*)(Fvector&, const Fvector&) const)(&Fmatrix::transform))
 			.def("transform", (void (Fmatrix::*)(Fvector&) const)(&Fmatrix::transform))
 			.def("transform_tiny", (void (Fmatrix::*)(Fvector&, const Fvector&) const)(&Fmatrix::transform_tiny))
@@ -79,8 +100,61 @@ void CScriptFmatrix::script_register(lua_State* L)
 			.def("setXYZ", (Fmatrix & (Fmatrix::*)(const Fvector&))(&Fmatrix::setXYZ), return_reference_to<1>())
 			.def("setXYZi", (Fmatrix & (Fmatrix::*)(float, float, float))(&Fmatrix::setXYZi), return_reference_to<1>())
 			.def("setXYZi", (Fmatrix & (Fmatrix::*)(const Fvector&))(&Fmatrix::setXYZi), return_reference_to<1>())
+			.def("rotateX", &Fmatrix::rotateX, return_reference_to<1>())
+			.def("rotateY", &Fmatrix::rotateY, return_reference_to<1>())
+			.def("rotateZ", &Fmatrix::rotateZ, return_reference_to<1>())
+			.def("mapXYZ", &Fmatrix::mapXYZ, return_reference_to<1>())
+			.def("mapXZY", &Fmatrix::mapXZY, return_reference_to<1>())
+			.def("mapYXZ", &Fmatrix::mapYXZ, return_reference_to<1>())
+			.def("mapYZX", &Fmatrix::mapYZX, return_reference_to<1>())
+			.def("mapZXY", &Fmatrix::mapZXY, return_reference_to<1>())
+			.def("mapZYX", &Fmatrix::mapZYX, return_reference_to<1>())
+			.def("mirrorX_over", &Fmatrix::mirrorX_over, return_reference_to<1>())
+			.def("mirrorX_add", &Fmatrix::mirrorX_add, return_reference_to<1>())
+			.def("mirrorY", &Fmatrix::mirrorY, return_reference_to<1>())
+			.def("mirrorY_over", &Fmatrix::mirrorY_over, return_reference_to<1>())
+			.def("mirrorY_add", &Fmatrix::mirrorY_add, return_reference_to<1>())
+			.def("mirrorZ", &Fmatrix::mirrorZ, return_reference_to<1>())
+			.def("mirrorZ_over", &Fmatrix::mirrorZ_over, return_reference_to<1>())
+			.def("mirrorZ_add", &Fmatrix::mirrorZ_add, return_reference_to<1>())
 			.def("getHPB", &get_matrix_hpb)
-			.def("hud_to_world", &Fmatrix::hud_to_world, return_reference_to<1>())
-			.def("world_to_hud", &Fmatrix::world_to_hud, return_reference_to<1>())
+			.def("hud_to_world", &hud_to_world, return_reference_to<1>())
+			.def("cam_to_world", &cam_to_world, return_reference_to<1>())
+			.def("world_to_hud", &world_to_hud, return_reference_to<1>())
+			.def("custom_to_world", &custom_to_world, return_reference_to<1>()),
+
+			class_<Fquaternion>("quaternion")
+			.def(constructor<>())
+			.def_readwrite("w", &Fquaternion::w)
+			.def_readwrite("x", &Fquaternion::x)
+			.def_readwrite("y", &Fquaternion::y)
+			.def_readwrite("z", &Fquaternion::z)
+			.def("set", (Fquaternion & (Fquaternion::*)(float, float, float, float))(&Fquaternion::set), return_reference_to<1>())
+			.def("set", (Fquaternion & (Fquaternion::*)(const Fquaternion&))(&Fquaternion::set), return_reference_to<1>())
+                        // Can't use "set" because of luabind overloading bug: src/3rd party/luabind/detail/policy.hpp:1090
+                        // TODO: cover the case when implicit_cast returns -1 and !const is true (the result is, wrongly, 0)
+			.def("set_from_mat", (Fquaternion & (Fquaternion::*)(const Fmatrix&))(&Fquaternion::set), return_reference_to<1>())
+			.def("add", (Fquaternion & (Fquaternion::*)(const Fquaternion&))(&Fquaternion::add), return_reference_to<1>())
+			.def("add", (Fquaternion & (Fquaternion::*)(const Fquaternion&, const Fquaternion&))(&Fquaternion::add), return_reference_to<1>())
+			.def("sub", (Fquaternion & (Fquaternion::*)(const Fquaternion&))(&Fquaternion::sub), return_reference_to<1>())
+			.def("sub", (Fquaternion & (Fquaternion::*)(const Fquaternion&, const Fquaternion&))(&Fquaternion::sub), return_reference_to<1>())
+			.def("mul", (Fquaternion & (Fquaternion::*)(const Fquaternion&, const Fquaternion&))(&Fquaternion::mul), return_reference_to<1>())
+			.def("is_valid", &Fquaternion::isValid)
+			.def("is_unit", &Fquaternion::isUnit)
+			.def("magnitude", &Fquaternion::magnitude)
+			.def("normalize", &Fquaternion::normalize, return_reference_to<1>())
+			.def("identity", &Fquaternion::identity, return_reference_to<1>())
+			.def("inverse", (Fquaternion & (Fquaternion::*)())(&Fquaternion::inverse), return_reference_to<1>())
+			.def("inverse", (Fquaternion & (Fquaternion::*)(const Fquaternion&))(&Fquaternion::inverse), return_reference_to<1>())
+			.def("inverse_with_w", (Fquaternion & (Fquaternion::*)())(&Fquaternion::inverse_with_w), return_reference_to<1>())
+			.def("inverse_with_w", (Fquaternion & (Fquaternion::*)(const Fquaternion&))(&Fquaternion::inverse_with_w), return_reference_to<1>())
+			.def("rotation_yaw_pitch_roll", (Fquaternion & (Fquaternion::*)(float, float, float))(&Fquaternion::rotationYawPitchRoll), return_reference_to<1>())
+			.def("rotation_yaw_pitch_roll", (Fquaternion & (Fquaternion::*)(const Fvector&))(&Fquaternion::rotationYawPitchRoll), return_reference_to<1>())
+			.def("rotation", &Fquaternion::rotation, return_reference_to<1>())
+			.def("slerp", &Fquaternion::slerp, return_reference_to<1>())
+			//.def("ln", &Fquaternion::ln, return_reference_to<1>())
+			.def("exp", &Fquaternion::exp, return_reference_to<1>())
+			.def("get_axis_angle", &Fquaternion::get_axis_angle)
+			.def("cmp", &Fquaternion::cmp)
 		];
 }

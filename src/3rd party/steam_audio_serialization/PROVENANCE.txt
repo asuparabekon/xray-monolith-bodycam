@@ -1,0 +1,4 @@
+Steam Audio generated probe batch schema headers from the native4.8.1 SDK build used for these bakes.
+Steam Audio MIT license: LICENSE.txt. FlatBuffers headers: FLATBUFFERS-LICENSE.txt.
+Used only by offline/engine bake compression to validate buffers and locate path index vectors.
+Decompression does not depend on these headers.

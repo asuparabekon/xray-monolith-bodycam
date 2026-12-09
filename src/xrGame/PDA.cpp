@@ -1,4 +1,4 @@
-﻿#include "pch_script.h"
+#include "pch_script.h"
 #include "pda.h"
 #include "../xrphysics/PhysicsShell.h"
 #include "Entity.h"
@@ -17,6 +17,7 @@
 #include "ui\UIPdaWnd.h"
 #include "ai_sounds.h"
 #include "Inventory.h"
+#include "bodycam_camera_stop.h"
 
 CPda::CPda(void)
 {
@@ -33,6 +34,8 @@ CPda::CPda(void)
 	m_fUD_InertiaFactor = 0.f;
 	m_bNoticedEmptyBattery = false;
 	m_PdaEnabled = true;
+    m_fPdaBrightness = 1.f;
+    m_bPdaBrightnessOverride = false;
 }
 
 CPda::~CPda() {}
@@ -367,15 +370,22 @@ void CPda::UpdateCL()
 		float& display = g_pGamePersistent->pda_shader_data.pda_display_factor;
 
 		// Adjust screen brightness (smooth)
-		if (m_bPowerSaving)
-		{
-			if (brightness > m_fDisplayBrightnessPowerSaving)
-				brightness -= Device.fTimeDelta / .25f;
-		}
-		else
-			brightness = 1.f;
+		if (m_bPdaBrightnessOverride)
+        {
+            brightness = m_fPdaBrightness;
+        }
+        else
+        {
+            if (m_bPowerSaving)
+            {
+                if (brightness > m_fDisplayBrightnessPowerSaving)
+                    brightness -= Device.fTimeDelta / .25f;
+            }
+            else
+                brightness = 1.f;
 
-		clamp(brightness, m_fDisplayBrightnessPowerSaving, 1.f);
+            clamp(brightness, m_fDisplayBrightnessPowerSaving, 1.f);
+        }
 
 		// Screen "Glitch" factor
 		g_pGamePersistent->pda_shader_data.pda_psy_influence = m_psy_factor;
@@ -668,6 +678,8 @@ void CPda::UpdateHudAdditional(Fmatrix& trans)
 
 	float fYMag = pActor->fFPCamYawMagnitude;
 	float fPMag = pActor->fFPCamPitchMagnitude;
+	// Bodycam: the stop returns below wait for a real stop, not one unchanged frame (bodycam_camera_stop.h).
+	const Bodycam::CameraStops stops = Bodycam::UpdateCameraStops(fYMag, fPMag, Device.dwFrame, Device.fTimeGlobal);
 
 	float fStrafeMaxTime = hi->m_measures.m_strafe_offset[2][idx].y;
 	// Макс. время в секундах, за которое мы наклонимся из центрального положения
@@ -699,7 +711,7 @@ void CPda::UpdateHudAdditional(Fmatrix& trans)
 		m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
 		clamp(m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
 	}
-	else
+	else if (stops.yaw)
 	{
 		//--> Камера не поворачивается - убираем наклон
 		if (m_fLR_CameraFactor < 0.0f)
@@ -874,7 +886,7 @@ void CPda::UpdateHudAdditional(Fmatrix& trans)
 	m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
 
 	// Минимальное линейное затухание инерции при покое (горизонталь)
-	if (fYMag == 0.0f)
+	if (stops.yaw)
 	{
 		float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
 		if (m_fLR_InertiaFactor < 0.0f)
@@ -890,7 +902,7 @@ void CPda::UpdateHudAdditional(Fmatrix& trans)
 	}
 
 	// Минимальное линейное затухание инерции при покое (вертикаль)
-	if (fPMag == 0.0f)
+	if (stops.pitch)
 	{
 		float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
 		if (m_fUD_InertiaFactor < 0.0f)

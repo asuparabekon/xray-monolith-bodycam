@@ -9,12 +9,17 @@ namespace BodycamReference
 struct CharacterMovementInput
 {
 	bool reloading = false;
-	double right = 0, forward = 0;
-	bool sprintRequested = false, canAccelerate = true;
+	double right = 0;
+	double forward = 0;
+	bool sprintRequested = false;
+	bool canAccelerate = true;
 	std::optional<int> desiredGait;
 	unsigned stance = 0; // Source standing=0, crouched=1.
 	bool engineGaitPresentation = true;
-	bool cameraShake = true, weaponSway = true, stressMotion = true, sightRegrip = true;
+	bool cameraShake = true;
+	bool weaponSway = true;
+	bool stressMotion = true;
+	bool sightRegrip = true;
 	std::optional<PlanarVector> position;
 	// Velocity measured by the engine's physics. It drives presentation only.
 	std::optional<PlanarVector> engineVelocity;

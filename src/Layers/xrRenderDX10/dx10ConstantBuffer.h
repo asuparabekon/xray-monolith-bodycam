@@ -2,6 +2,8 @@
 #define	dx10ConstantBuffer_included
 #pragma once
 
+#include "../xrRender/render_context.h"
+
 struct R_constant;
 struct R_constant_load;
 
@@ -12,14 +14,20 @@ public:
 	~dx10ConstantBuffer();
 
 	bool Similar(dx10ConstantBuffer& _in);
-	ID3DBuffer* GetBuffer() { return m_pBuffer; }
+	ID3DBuffer* GetBuffer() { return slot().buffer; }
 
 	void Flush();
-	bool IsChanged() const { return m_bChanged; }
+	bool IsChanged() const { return slot().changed; }
 
 	u32 GetSize() const { return m_uiBufferSize; }
-	const void* GetData() const { return m_pBufferData; }
-	void MarkFlushed() { m_bChanged = false; }
+	const void* GetData() const { return slot().data; }
+	void MarkFlushed() { slot().changed = false; }
+
+	// recorder copy: seeded from the immediate copy when recording forks; at the end of each list the lines it
+	// wrote are taken (RecorderTake) and later written into the immediate copy when the list executes
+	void RecorderSeed();
+	void RecorderTake(xr_vector<u8>& data, xr_vector<u64>& lines);
+	void RecorderCopyBack(const u8* data, const u64* lines);
 
 	//	Set copy data into constant buffer
 	//	Plain buffer member
@@ -36,7 +44,8 @@ public:
 	void* AccessDirect(R_constant_load& L, u32 DataSize);
 
 private:
-	Fvector4* Access(u16 offset);
+	Fvector4* Access(u16 offset, u32 bytes);
+	void Written(u32 offset, u32 bytes);
 
 private:
 	shared_str m_strBufferName;
@@ -47,10 +56,26 @@ private:
 	xr_vector<D3D_SHADER_TYPE_DESC> m_MembersList;
 	xr_vector<shared_str> m_MembersNames;
 
-	ID3DBuffer* m_pBuffer;
 	u32 m_uiBufferSize; //	Cache buffer size for debug validation
-	void* m_pBufferData;
-	bool m_bChanged;
+	// one GPU buffer, CPU shadow and dirty flag per render context (render_context::index)
+	struct Slot
+	{
+		ID3DBuffer* buffer = nullptr;
+		void* data = nullptr;
+		bool changed = true;
+		bool touched = false; // recorder copy written since its last list ended
+		xr_vector<u64> lines; // recorder copy: 16-byte lines written since its last list ended
+	};
+	mutable Slot m_slot[render_context::COUNT];
+	// the calling thread's copy; a buffer created after the recorder was seeded (a shader first used while
+	// recording) seeds its recorder copy on first use
+	Slot& slot() const
+	{
+		Slot& s = m_slot[g_render_ctx->index];
+		if (!s.data)
+			const_cast<dx10ConstantBuffer*>(this)->RecorderSeed();
+		return s;
+	}
 
 	static const u32 lineSize = sizeof(Fvector4);
 

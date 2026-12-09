@@ -11,7 +11,8 @@ local FIXED_COLUMN = ImGuiTableColumnFlags and ImGuiTableColumnFlags.WidthFixed 
 local STRETCH_COLUMN = ImGuiTableColumnFlags and ImGuiTableColumnFlags.WidthStretch or 0
 local CLAMP_SLIDER = ImGuiSliderFlags and ImGuiSliderFlags.AlwaysClamp or 0
 
-local labels = {
+-- profile field display names, also read by pip_imgui
+labels = {
     reticle_type = "Reticle Type",
     hybrid_reflex = "Hybrid Reflex",
     objective_offset = "Objective Offset",
@@ -34,13 +35,14 @@ local labels = {
     pupil_field_high = "High Zoom Pupil Field",
     transmission = "Light Transmission",
     twilight_strength = "Twilight Strength",
-    physical_min = "Physical Minimum Magnification",
-    physical_max = "Physical Maximum Magnification",
+    glass_tint_r = "Glass Tint Red",
+    glass_tint_g = "Glass Tint Green",
+    glass_tint_b = "Glass Tint Blue",
+    glass_tint_strength = "Glass Tint Strength",
+    lens_coating = "Lens Coating",
     eye_coupling = "Eye Coupling",
-    reticle_illum = "Reticle Illumination",
     magnification_mode = "Magnification Mode",
     magnifications = "Magnifications",
-    mod_lane = "Mod Lane",
 }
 
 local groups = {
@@ -53,22 +55,27 @@ local groups = {
     { "Eye tracking and tunneling",
         { "tracking_speed", "tracking_accel_mm_s2", "tracking_limit_mm",
           "tunneling_parallax", "tunneling_min", "tunneling_max" } },
+    { "Glass tint", { "glass_tint_r", "glass_tint_g", "glass_tint_b", "glass_tint_strength" } },
+    { "Lens reflection", { "lens_coating" } },
     { "Rendering behavior",
         { "transmission", "twilight_strength", "middle_grey", "adapt_speed",
-          "reticle_illum", "hybrid_reflex", "mod_lane" } },
+          "hybrid_reflex" } },
 }
 
 local pairs_of = {
-    physical_min = "physical_max",
-    physical_max = "physical_min",
+    tunneling_min = "tunneling_max",
+    tunneling_max = "tunneling_min",
     magnification_mode = "magnifications",
     magnifications = "magnification_mode",
 }
 
 local BUMP_MS = 120
-local MAGNIFICATION_FIELDS = {
+-- Not rows of their own: the magnification controls, and fields of the schema that nothing draws with.
+local NOT_ROWS = {
     physical_min = true,
     physical_max = true,
+    reticle_illum = true,
+    mod_lane = true,
     magnification_mode = true,
     magnifications = true,
 }
@@ -208,7 +215,11 @@ local function ensure_descriptors()
     return list
 end
 
-local function current_profile()
+-- The source_required field descriptors in schema order; also read by pip_imgui.
+descriptors = ensure_descriptors
+
+-- Also read by pip_imgui.
+function current_profile()
     local getter = rawget(_G, "svp_current_optic_profile")
     if type(getter) ~= "function" then
         return
@@ -231,24 +242,18 @@ local function identity_key(config)
     end
 end
 
-local function user_path()
+local function config_path(file)
     local ok, path = pcall(function()
-        return getFS():update_path("$game_config$", USER_FILE)
+        return getFS():update_path("$game_config$", file)
     end)
     if ok and type(path) == "string" and path ~= "" then
         return path
     end
-    return USER_FILE
+    return file
 end
 
-local function snippet_path()
-    local ok, path = pcall(function()
-        return getFS():update_path("$game_config$", SNIPPET_FILE)
-    end)
-    if ok and type(path) == "string" and path ~= "" then
-        return path
-    end
-    return SNIPPET_FILE
+local function user_path()
+    return config_path(USER_FILE)
 end
 
 local function split_numbers(raw)
@@ -454,32 +459,6 @@ local function write_field(config, name, value, tag)
     return true
 end
 
--- publisher choke point, runs on the composed typed table before apply
-function overlay_apply(config)
-    if type(config) ~= "table" then
-        return config
-    end
-    if #ensure_descriptors() == 0 then
-        return config
-    end
-    config = copy_value(config)
-    if type(config.sources) ~= "table" then
-        config.sources = {}
-    end
-    local entries = user_entries(identity_key(config))
-    if entries then
-        for name, value in pairs(entries) do
-            write_field(config, name, value, USER_TAG)
-        end
-    end
-    if session and not suspended and session.context == config.context then
-        for name, value in pairs(session.overlay) do
-            write_field(config, name, value, EDIT_TAG)
-        end
-    end
-    return config
-end
-
 local function validate_subset(names, source)
     local validate = rawget(_G, "svp_validate_optic_fields")
     if type(validate) ~= "function" then
@@ -519,6 +498,61 @@ local function change_set(name)
         names[#names + 1] = partner
     end
     return names
+end
+
+local rejected_logged = {}
+
+-- user file values are range checked against the composed profile, so one bad value (or pair)
+-- is dropped on its own instead of making the engine reject the whole table
+local function apply_user_entries(config, entries)
+    local composed = copy_value(config)
+    for name, value in pairs(entries) do
+        write_field(config, name, value, USER_TAG)
+    end
+    for name in pairs(entries) do
+        local names = change_set(name)
+        local ok, failure = true
+        if config.sources[name] == USER_TAG then
+            ok, failure = validate_subset(names, config)
+        end
+        if not ok then
+            for _, entry in ipairs(names) do
+                config[entry] = composed[entry]
+                config.sources[entry] = composed.sources[entry]
+            end
+            failure = failure_of(failure)
+            local seen = tostring(identity_key(config)) .. "|" .. name
+            if not rejected_logged[seen] then
+                rejected_logged[seen] = true
+                printf("![SVP-EDIT] user entry ignored section=%s field=%s code=%s",
+                    tostring(identity_key(config)), failure.path, failure.code)
+            end
+        end
+    end
+end
+
+-- publisher choke point, runs on the composed typed table before apply
+function overlay_apply(config)
+    if type(config) ~= "table" then
+        return config
+    end
+    if #ensure_descriptors() == 0 then
+        return config
+    end
+    config = copy_value(config)
+    if type(config.sources) ~= "table" then
+        config.sources = {}
+    end
+    local entries = user_entries(identity_key(config))
+    if entries then
+        apply_user_entries(config, entries)
+    end
+    if session and not suspended and session.context == config.context then
+        for name, value in pairs(session.overlay) do
+            write_field(config, name, value, EDIT_TAG)
+        end
+    end
+    return config
 end
 
 local function commit(name)
@@ -697,16 +731,14 @@ local function save_session()
     pending[session.key] = target
     local written = 0
     for name, value in pairs(session.overlay) do
-        if not values_equal(value, session.baseline[name]) then
-            local text = format_value(name, value)
-            if text then
-                target[name] = text
-                written = written + 1
-            end
+        local text = format_value(name, value)
+        if text and target[name] ~= text then
+            target[name] = text
+            written = written + 1
         end
     end
     if written == 0 then
-        status_text = "nothing differs from baseline"
+        status_text = "no unsaved overlay changes"
         return
     end
     if not write_user_file(pending) then
@@ -745,31 +777,39 @@ local function emit_snippet(profile)
     if not session or not session.key then
         return
     end
-    local path = snippet_path()
+    local path = config_path(SNIPPET_FILE)
     local handle = io.open(path, "a")
     if not handle then
         printf("![SVP-EDIT] snippet write failed path=%s", path)
         status_text = "snippet write failed"
         return
     end
-    handle:write("\n; pip optics workbench snippet\n")
-    handle:write(string.format("; weapon %s scope %s spec %s profile %s\n",
-        tostring(profile.weapon), tostring(profile.scope or "none"),
-        tostring(profile.spec_section or "none"), tostring(profile.profile_id or "none")))
-    handle:write(string.format("; fingerprint %s\n",
-        tostring(profile.profile_fingerprint or "none")))
-    handle:write(string.format("[%s]\n", session.key))
+    local lines = {
+        "\n; pip optics workbench snippet\n",
+        string.format("; weapon %s scope %s spec %s profile %s\n",
+            tostring(profile.weapon), tostring(profile.scope or "none"),
+            tostring(profile.spec_section or "none"), tostring(profile.profile_id or "none")),
+        string.format("; fingerprint %s\n", tostring(profile.profile_fingerprint or "none")),
+        string.format("[%s]\n", session.key),
+    }
     local names = sorted_keys(session.overlay)
     for _, name in ipairs(names) do
         local text = format_value(name, session.overlay[name])
         if text then
-            handle:write(string.format("%s = %s\n", name, text))
+            lines[#lines + 1] = string.format("%s = %s\n", name, text)
         end
     end
     if #names == 0 then
-        handle:write("; no overlay fields set\n")
+        lines[#lines + 1] = "; no overlay fields set\n"
     end
-    handle:close()
+    local written, write_error = handle:write(table.concat(lines))
+    local closed, close_error = handle:close()
+    if not written or not closed then
+        printf("![SVP-EDIT] snippet write failed path=%s error=%s", path,
+            tostring(write_error or close_error))
+        status_text = "snippet write failed"
+        return
+    end
     printf("[SVP-EDIT] snippet fields=%s path=%s", tostring(#names), path)
     status_text = "snippet appended"
 end
@@ -1067,24 +1107,18 @@ local function draw_magnifications(profile)
 end
 
 local function draw_identity(profile)
-    ImGui.Text("Weapon")
-    ImGui.SameLine(220)
-    ImGui.TextWrapped(tostring(profile.weapon or "none"))
-    ImGui.Text("Scope")
-    ImGui.SameLine(220)
-    ImGui.TextWrapped(tostring(profile.scope or "none"))
-    ImGui.Text("Physical Spec")
-    ImGui.SameLine(220)
-    ImGui.TextWrapped(tostring(profile.spec_section or "none"))
-    ImGui.Text("Profile")
-    ImGui.SameLine(220)
-    ImGui.TextWrapped(tostring(profile.profile_id or "none"))
-    ImGui.Text("Fingerprint")
-    ImGui.SameLine(220)
-    ImGui.TextWrapped(tostring(profile.profile_fingerprint or "none"))
-    ImGui.Text("User File Section")
-    ImGui.SameLine(220)
-    ImGui.TextWrapped(tostring(identity_key(profile) or "none"))
+    for _, row in ipairs({
+        { "Weapon", profile.weapon },
+        { "Scope", profile.scope },
+        { "Physical Spec", profile.spec_section },
+        { "Profile", profile.profile_id },
+        { "Fingerprint", profile.profile_fingerprint },
+        { "User File Section", identity_key(profile) },
+    }) do
+        ImGui.Text(row[1])
+        ImGui.SameLine(220)
+        ImGui.TextWrapped(tostring(row[2] or "none"))
+    end
 end
 
 local function overlay_live(profile)
@@ -1155,26 +1189,6 @@ local function draw_banner()
     ImGui.Separator()
 end
 
--- global lens knobs ride cvars, the per scope overlay does not carry them yet
-local function draw_global_optics()
-    if not ImGui.CollapsingHeader("Global lens") then
-        return
-    end
-    local ok, value = pcall(function() return get_console():get_float("r__svp_field_curve") end)
-    if not ok or not value then
-        ImGui.TextDisabled("field curve cvar not available on this build")
-        return
-    end
-    ImGui.Text("field curve")
-    show_tooltip("edge blur strength, the outer eyepiece field defocuses like a real non flat field scope, 0 is flat")
-    ImGui.SameLine(220)
-    ImGui.SetNextItemWidth(-1)
-    local changed, result = ImGui.SliderFloat("##global_field_curve", value, 0.0, 3.0, "%.2f", CLAMP_SLIDER)
-    if changed then
-        get_console():execute(string.format("r__svp_field_curve %.3f", result))
-    end
-end
-
 -- descriptors never change once loaded, so the grouping is built once
 local grouped_cache
 
@@ -1196,7 +1210,7 @@ local function grouped_names()
     end
     local rest = {}
     for _, field in ipairs(descriptor_list) do
-        if not seen[field.name] and not MAGNIFICATION_FIELDS[field.name] then
+        if not seen[field.name] and not NOT_ROWS[field.name] then
             rest[#rest + 1] = field.name
         end
     end
@@ -1209,7 +1223,6 @@ end
 
 local function draw_body()
     draw_banner()
-    draw_global_optics()
     if #ensure_descriptors() == 0 then
         ImGui.TextDisabled("Typed optic API not available on this build")
         return
@@ -1264,7 +1277,6 @@ local function draw_body()
     ImGui.Separator()
     if ImGui.CollapsingHeader("Magnification") then
         draw_magnifications(profile)
-        draw_rows(profile, "magnification", { "physical_min", "physical_max" })
     end
     for index, group in ipairs(grouped_names()) do
         if #group[2] > 0 and ImGui.CollapsingHeader(group[1]) then

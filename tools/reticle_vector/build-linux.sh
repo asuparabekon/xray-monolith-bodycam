@@ -9,5 +9,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 src="$here/../../src/Layers/xrRender/reticle_vector"
 out="${1:-$here/svg_to_vector}"
 g++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -Wno-maybe-uninitialized -o "$out" "$here/svg_to_vector.cpp" \
-	"$src/reticle_vector_svg.cpp" "$src/reticle_vector_build.cpp" "$here/../../src/3rd party/pugixml/pugixml.cpp"
+	"$src/reticle_vector_svg.cpp" "$src/reticle_vector_build.cpp" "$here/reticle_vector_xml_pugixml.cpp" \
+	"$here/../../src/3rd party/pugixml/pugixml.cpp"
 echo "$out"

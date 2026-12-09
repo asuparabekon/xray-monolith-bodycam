@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "../../xrCore/perf_slow_event.h"
 #pragma hdrstop
 
 #pragma warning(disable:4995)
@@ -12,6 +13,8 @@
 #include <D3DX10Tex.h>
 
 #include "../xrRender/dxRenderDeviceRender.h"
+#include "../xrRender/audio_test_textures.h"
+#include "../xrRender/texture_file.h"
 
 // #include "std_classes.h"
 // #include "xr_avi.h"
@@ -86,6 +89,29 @@ u32 calc_texture_size(int lod, u32 mip_cnt, u32 orig_size)
 	}
 	return iFloor(res);
 }
+
+#ifdef USE_DX11
+// D3DX converts A8R8G8B8 texel by texel; as A8B8G8R8 it copies the same data to the same R8G8B8A8 texture
+static u32* dds_swap_red_blue(const void* file, u32 size)
+{
+	const u32 header = 32; // "DDS " + DDS_HEADER, in dwords
+	const u32* src = (const u32*)file;
+	if (size < header * sizeof(u32) || src[0] != MAKEFOURCC('D', 'D', 'S', ' '))
+		return nullptr;
+	// ddspf: flags RGB | ALPHAPIXELS, bit count, R/G/B/A masks
+	if (src[20] != 0x41 || src[22] != 32 || src[23] != 0x00ff0000 || src[24] != 0x0000ff00 || src[25] != 0x000000ff || src[26] != 0xff000000)
+		return nullptr;
+
+	const u32 count = size / sizeof(u32);
+	u32* dst = xr_alloc<u32>(count + 1);
+	CopyMemory(dst, src, header * sizeof(u32));
+	std::swap(dst[23], dst[25]);
+	for (u32 i = header; i < count; ++i)
+		dst[i] = (src[i] & 0xff00ff00) | ((src[i] >> 16) & 0xff) | ((src[i] & 0xff) << 16);
+	CopyMemory(dst + count, src + count, size % sizeof(u32));
+	return dst;
+}
+#endif
 
 const float _BUMPHEIGH = 8.f;
 //////////////////////////////////////////////////////////////////////
@@ -309,6 +335,7 @@ IC u32 it_height_rev_base(u32 d, u32 s)	{	return	color_rgba	(
 */
 ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStaging)
 {
+    PERF_SCOPE("texture_load", fRName);
 	//	Moved here just to avoid warning
 #ifdef USE_DX11
 	D3DX11_IMAGE_INFO IMG;
@@ -337,43 +364,13 @@ ID3DBaseTexture* CRender::texture_load(LPCSTR fRName, u32& ret_msize, bool bStag
 	string_path fname;
 	xr_strcpy(fname, fRName); //. andy if (strext(fname)) *strext(fname)=0;
 	fix_texture_name(fname);
+#ifdef USE_DX11
+	if (auto* placeholder = AudioTestTextures::TryLoad(fname, ret_msize))
+		return placeholder;
+#endif
 	IReader* S = NULL;
-	//if (!FS.exist(fn,"$game_textures$",	fname,	".dds")	&& strstr(fname,"_bump"))	goto _BUMP_from_base;
-	if (strstr(fname, "_bump"))
-	{
-		if (!FS.exist(fn, "$game_textures$", fname, ".dds"))
-			goto _BUMP_from_base;
-		else if (Core.ParamsData.test(ECoreParams::no_bump_mode2))
-		{
-			if (strstr(fname, "_bump#"))
-			{
-				R_ASSERT2(FS.exist(fn,"$game_textures$", "ed\\ed_dummy_bump#", ".dds"), "ed_dummy_bump#");
-				S = FS.r_open(fn);
-				R_ASSERT2(S, fn);
-				img_size = S->length();
-				goto _DDS_2D;
-			}
-
-			R_ASSERT2(FS.exist(fn,"$game_textures$", "ed\\ed_dummy_bump", ".dds"), "ed_dummy_bump");
-			S = FS.r_open(fn);
-
-			R_ASSERT2(S, fn);
-
-			img_size = S->length();
-			goto _DDS_2D;
-		}
-		else if (Core.ParamsData.test(ECoreParams::no_bump_mode1) && strstr(fname, "_bump#"))
-		{
-			R_ASSERT2(FS.exist(fn,"$game_textures$", "ed\\ed_dummy_bump#", ".dds"), "ed_dummy_bump#");
-			S = FS.r_open(fn);
-			R_ASSERT2(S, fn);
-			img_size = S->length();
-			goto _DDS_2D;
-		}
-	}
-	if (FS.exist(fn, "$level$", fname, ".dds")) goto _DDS;
-	if (FS.exist(fn, "$game_saves$", fname, ".dds")) goto _DDS;
-	if (FS.exist(fn, "$game_textures$", fname, ".dds")) goto _DDS;
+	if (texture_bump_replaced(fn, fname)) goto _BUMP_from_base;
+	if (texture_file(fn, fname)) goto _DDS;
 
 
 #ifdef _EDITOR
@@ -400,8 +397,13 @@ _DDS:
 		img_size = S->length();
 		R_ASSERT(S);
 		//R_CHK2					(D3DXGetImageInfoFromFileInMemory	(S->pointer(),S->length(),&IMG), fn);
+		if (perf_capture::enabled())
+			Msg("[PERF-TEXTURE-PAYLOAD] async=%u thread=%u bytes=%u name=%s", timeGetTime(), GetCurrentThreadId(), S->length(), fRName);
 #ifdef USE_DX11
-		R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(),S->length(), 0, &IMG, 0), fn);
+		{
+			PERF_SCOPE("texture_header", fRName);
+			R_CHK2(D3DX11GetImageInfoFromMemory(S->pointer(), S->length(), 0, &IMG, 0), fn);
+		}
 #else
 		R_CHK2(D3DX10GetImageInfoFromMemory(S->pointer(),S->length(), 0, &IMG, 0), fn);
 #endif
@@ -446,14 +448,16 @@ _DDS:
 			LoadInfo.pSrcInfo = &IMG;
 
 #ifdef USE_DX11
+			u32* swapped = dds_swap_red_blue(S->pointer(), S->length());
 			R_CHK(D3DX11CreateTextureFromMemory(
 				HW.pDevice,
-				S->pointer(),S->length(),
+				swapped ? swapped : S->pointer(),S->length(),
 				&LoadInfo,
 				0,
 				&pTexture2D,
 				0
 			));
+			xr_free(swapped);
 #else
 			R_CHK(D3DX10CreateTextureFromMemory(
 				HW.pDevice,
@@ -525,25 +529,37 @@ _DDS:
 			}
 			LoadInfo.pSrcInfo = &IMG;
 
+         HRESULT textureLoadResult;
 #ifdef USE_DX11
-			R_CHK2(D3DX11CreateTextureFromMemory
-			       (
-				       HW.pDevice,S->pointer(),S->length(),
-				       &LoadInfo,
-				       0,
-				       &pTexture2D,
-				       0
-			       ), fn);
+            {
+                PERF_SCOPE("texture_d3dx_create", fRName);
+                u32* swapped = dds_swap_red_blue(S->pointer(), S->length());
+            textureLoadResult = D3DX11CreateTextureFromMemory
+								(
+									HW.pDevice,swapped ? swapped : S->pointer(),S->length(),
+									&LoadInfo,
+									0,
+									&pTexture2D,
+									0
+								);
+                xr_free(swapped);
+            }
 #else
-			R_CHK2(D3DX10CreateTextureFromMemory
-			       (
-				       HW.pDevice,S->pointer(),S->length(),
-				       &LoadInfo,
-				       0,
-				       &pTexture2D,
-				       0
-			       ), fn);
+            textureLoadResult = D3DX10CreateTextureFromMemory
+								(
+									HW.pDevice,S->pointer(),S->length(),
+									&LoadInfo,
+									0,
+									&pTexture2D,
+									0
+									);
 #endif
+          if (FAILED(textureLoadResult))
+			{
+				HRESULT deviceRemovedReason = HW.pDevice->GetDeviceRemovedReason();
+				Msg("! Texture load HRESULT: 0x%08X; GetDeviceRemovedReason: 0x%08X", (u32)textureLoadResult, (u32)deviceRemovedReason);
+			}
+			R_CHK2(textureLoadResult, fn);
 			FS.r_close(S);
 			mip_cnt = IMG.MipLevels;
 			// OK
@@ -555,7 +571,8 @@ _DDS:
 _BUMP_from_base:
 	{
 		//Msg			("! auto-generated bump map: %s",fname);
-		Msg("! Fallback to default bump map: %s", fname);
+		if (!FS.exist(fn, "$game_textures$", fname, ".dds")) // -no_bump_mode replacements stay silent
+			Msg("! Fallback to default bump map: %s", fname);
 		//////////////////
 		if (strstr(fname, "_bump#"))
 		{

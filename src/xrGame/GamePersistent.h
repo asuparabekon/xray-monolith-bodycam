@@ -83,6 +83,10 @@ public:
 	virtual void _BCL OnFrame();
 	virtual void ImGui_OnRender(LPCSTR name);
 	virtual bool OnModelLoadFatal(LPCSTR message);
+	void ShowModelLoadFatal();
+	xrCriticalSection m_model_load_fatal_lock;
+	xr_string m_model_load_fatal;
+	virtual void ImGui_OnShow(bool show);
 	virtual void OnEvent(EVENT E, u64 P1, u64 P2);
 
 	virtual void UpdateGameType();

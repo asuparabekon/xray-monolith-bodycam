@@ -7,7 +7,9 @@
 namespace BodycamReference
 {
 MotionFrame::MotionFrame(RecoilRig& recoil, RegripMontages& regrip, Rotation initialControl, double horizontalFov)
-	: recoil_(recoil), regrip_(regrip), horizontalFov_(horizontalFov)
+	: recoil_(recoil),
+	  regrip_(regrip),
+	  horizontalFov_(horizontalFov)
 {
 	output_.control = initialControl;
 	output_.consumedCurves = curves_.ReadInputs();
@@ -50,10 +52,9 @@ void MotionFrame::ObserveSightMode(bool magnified, bool enabled)
 {
 	if (phase_ != Phase::Idle)
 		throw std::logic_error("Sight mode observed during a motion frame");
-	// A switch between magnified and unmagnified sights requests the grip montage after 0.1 s.
 	// The first observation is not a switch and draws no random numbers.
 	if (enabled && sightMode_ && *sightMode_ != magnified)
-		regrip_.Events().Request(.1);
+		regrip_.Events().Request(kSightSwitchDelaySeconds);
 	sightMode_ = magnified;
 }
 void MotionFrame::SetExternalControl(const Rotation& control)
@@ -81,7 +82,8 @@ const MotionFrameOutput& MotionFrame::AfterMovement(const MotionMovement& move, 
 	const double forward = -std::sin(move.actorYawRadians) * move.velocityX + std::cos(move.actorYawRadians) * move.velocityZ;
 	const double right = -std::cos(move.actorYawRadians) * move.velocityX - std::sin(move.actorYawRadians) * move.velocityZ;
 	const double length = std::hypot(forward, right);
-	const double strafe = length > 1e-4 ? right / length : 0, advance = length > 1e-4 ? forward / length : 0;
+	const double strafe = length > 1e-4 ? right / length : 0;
+	const double advance = length > 1e-4 ? forward / length : 0;
 	output_.camera = camera_.Update({ output_.control, output_.worldSeconds, look_[0], look_[1], move.strafeInput,
 		std::hypot(move.velocityX, move.velocityZ) * kCentimetresPerMetre, aiming_, move.leaningPressed, aiming_ ? 2 : 1 });
 	const auto& camera = output_.camera;

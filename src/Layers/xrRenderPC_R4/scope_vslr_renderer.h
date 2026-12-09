@@ -42,8 +42,8 @@ float scope_vslr_fade();
 // mirror camera for the given eye and view axes, forward.w the tangent of its half field of view. False
 // while none is current (the shooter figure off, or no viewer body).
 // head: the body's head (at the eye), w the depth of its face in front of it.
-bool scope_vslr_mirror_view(const Fvector& eye, const Fvector& view_forward, const Fvector& view_up, Fvector4& origin,
-    Fvector4& right, Fvector4& up, Fvector4& forward, Fvector4& head);
+bool scope_vslr_mirror_view(const Fvector& eye, const Fvector& view_forward, const Fvector& view_up, Fvector4& origin, Fvector4& right,
+	Fvector4& up, Fvector4& forward, Fvector4& head);
 // After the frame's lights are gathered: keeps the strongest lamps that reach the capture radius.
 void scope_vslr_scene_lights(const light_Package& normal, const light_Package& pending);
 // After the main view's widest sun cascade is accumulated: keeps its shadow map and bias for the

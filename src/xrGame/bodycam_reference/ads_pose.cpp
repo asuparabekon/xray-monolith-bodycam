@@ -11,8 +11,12 @@ constexpr double kAimPointBlendSeconds = .35;
 constexpr double kCantedAnchorWeight = .3;
 }
 AimPointBlend::AimPointBlend(const Matrix& magnified, const Matrix& canted, bool useMagnified)
-	: magnified_(magnified), canted_(canted), current_(useMagnified ? magnified : canted), magnifiedMode_(useMagnified),
-	  magnifiedWeight_(useMagnified ? 1. : 0.), fromMagnifiedWeight_(magnifiedWeight_)
+	: magnified_(magnified),
+	  canted_(canted),
+	  current_(useMagnified ? magnified : canted),
+	  magnifiedMode_(useMagnified),
+	  magnifiedWeight_(useMagnified ? 1. : 0.),
+	  fromMagnifiedWeight_(magnifiedWeight_)
 {
 }
 const Matrix& AimPointBlend::Update(double dt, bool useMagnified)
@@ -34,7 +38,8 @@ const Matrix& AimPointBlend::Update(double dt, bool useMagnified)
 	if (playback_ < kAimPointBlendSeconds)
 	{
 		playback_ = std::min(kAimPointBlendSeconds, playback_ + dt);
-		const double u = playback_ / kAimPointBlendSeconds, alpha = u * u * (3 - 2 * u);
+		const double u = playback_ / kAimPointBlendSeconds;
+		const double alpha = u * u * (3 - 2 * u);
 		current_ = BlendTransform(from_, to_, alpha);
 		magnifiedWeight_ = fromMagnifiedWeight_ + ((magnifiedMode_ ? 1. : 0.) - fromMagnifiedWeight_) * alpha;
 	}
@@ -55,7 +60,8 @@ Matrix SolveAdsPose(const AdsPoseInput& input)
 {
 	if (static_cast<float>(input.alpha) <= kBlendEpsilon)
 		return input.currentGun;
-	const auto current = Decompose(input.currentGun), reference = Decompose(input.referenceAppliedGun);
+	const auto current = Decompose(input.currentGun);
+	const auto reference = Decompose(input.referenceAppliedGun);
 	const Vector referencePoint = Translation(input.referenceCameraPoint);
 	// CameraPoint nodes replace component rotation with identity and scale one.
 	LocalPose anchor;

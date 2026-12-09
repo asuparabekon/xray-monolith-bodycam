@@ -5,7 +5,7 @@
 #include	"dxRenderDeviceRender.h"
 
 #include "../../build_config_defines.h"
-#include "Debug/renderdoc_app.h" // r__rdc_capture
+#include "../../xrEngine/renderdoc_integration.h" // r__rdc_capture
 
 u32 ps_Preset = 2;
 xr_token qpreset_token [ ] = {
@@ -50,6 +50,16 @@ xr_token smaa_quality_token[] = {
 	{ "medium", 2 },
 	{ "high", 3 },
 	{ "ultra", 4 },
+	{ 0, 0 }
+};
+
+u32 ps_r__upscaler = 0;
+xr_token upscaler_token[] = {
+	{ "off", 0 },
+	{ "dlaa", 1 },
+	{ "quality", 2 },
+	{ "balanced", 3 },
+	{ "performance", 4 },
 	{ 0, 0 }
 };
 
@@ -133,6 +143,7 @@ float ps_r__Detail_height = 1.0f;
 int ps_r__detail_shadow_cull = 1;
 int ps_r__detail_rows = 1;
 int ps_r__detail_inst = 1;
+int ps_r__tree_inst = 1; // same-mesh static tree instances as one instanced draw where an _inst VS twin exists
 int ps_r__detail_inst_res = 1;
 int ps_r__detail_merge = 1;
 int ps_r__detail_occ = 1;
@@ -305,7 +316,6 @@ Fvector4 heat_vision_args_2 = { .0f, .0f, .0f, .0f };
 //crookr
 int scope_fake_enabled = 1;
 int scope_3D_fake_enabled = 0; // Redotix99: for 3D Shader Based Scopes
-Fvector4 scope_objective_lens_offset = { .0f, .0f, .0f, .0f };
 // RenderDoc instrumentation, default off
 // r__gpu_markers: per-batch GPU events + resource naming, runtime-toggleable
 // r__shader_debug: HLSL debug build (D3DCOMPILE_DEBUG, no optimization), needs a shaders_cache clear + reload
@@ -381,6 +391,19 @@ float ps_r2_img_gamma = 1.0f; // r2-only
 float ps_r2_img_saturation = 1.0f; // r2-only
 Fvector ps_r2_img_cg = {.0f, .0f, .0f}; // r2-only
 
+float ps_r4_atlas_resolution = 0.6666667f; // r4-only
+// Atlas allocation settings take effect on vid_restart.
+int ps_r4_atlas = 0;
+int ps_r4_atlas_width = 2048;
+int ps_r4_atlas_height = 2048;
+u32 ps_r4_atlas_msaa = 2; // Token index; sample count is 1 << index.
+xr_token ui_3d_icons_msaa_token[] = {
+	{"st_opt_off", 0},
+	{"2x", 1},
+	{"4x", 2},
+	{0, 0}
+};
+
 Fvector4 ps_pp_bloom_thresh = { .7, .8f, .9f, .0f };
 Fvector4 ps_pp_bloom_weight = { .33f, .33f, .33f, .0f };
 
@@ -402,6 +425,7 @@ float ps_particle_update_coeff = 1.f;
 
 // Mark Switch
 int ps_markswitch_current = 0;
+int ps_markswitch_has_color = 0;
 int ps_markswitch_count = 0;
 Fvector4 ps_markswitch_color = { 0, 0, 0, 0 };
 
@@ -416,7 +440,12 @@ float g_pip_scope_min_mag = 0.f; // fallback min magnification (least zoom, wide
 float g_pip_scope_max_mag = 0.f; // fallback max magnification (most zoom, narrowest fov)
 float g_pip_scope_ratio = 1.f; // eyepiece-fit factor, effective on-screen magnification = ratio * scope mag
 
+// Reflex Sights
+Fvector4 ps_reflex_param = { 0, 0, 0, 0 };
+
 float hud_fov_aim_factor = 0;
+
+int interpolation_based_scope_zoom = 0;
 
 // Screen Space Shaders Stuff
 Fvector4 ps_ssfx_floravariation = { 0.025, 0.1, 0.025, 0.05 }; // Grass Int, Grass Freq, Foliage Int, Foliage Freq ( 0.025, 0.1, 0.03, 0.05 )
@@ -519,6 +548,8 @@ int ps_r__tex_evict_enabled    = 0;
 int ps_r__tex_evict_age_frames = 1800;
 int ps_r__tex_evict_batch_size = 200;
 int ps_r__tex_evict_interval   = 600;
+int ps_r__tex_stream_vram_pct  = 90; // streaming VRAM target, percent of the driver budget; 0 = no budget
+int ps_r__tex_stream           = 1;  // 0: drawn textures go to full detail and stay there, new textures load whole
 
 int ps_r__swapchain_buffers = 2;
 int ps_r__max_frame_latency = 0;
@@ -529,6 +560,12 @@ int ps_r__light_scissor = 0;
 int ps_r__light_lean = 0;
 int ps_r__device_state_interval = 1;
 int ps_r__smap_null_ps = 1;
+// sun cascade casters on a deferred context: 1 recorded and executed in place, 3 recorded on a worker during the gbuffer;
+// 2 and 4 are 1 and 3 that also draw them directly every 30 frames and compare the shadow depth
+int ps_r__sun_record = 3;
+// lamp shadow casters (LP_normal) recorded on a worker after the light capture: 0 drawn directly, 1 recorded, 2 recorded and
+// drawn directly every 30 frames to compare the shadow depth
+int ps_r__lamp_record = 1;
 int ps_r__sun_lod_skip = 1;
 int ps_r__cb_dirty_list = 1;
 
@@ -550,6 +587,7 @@ float dm_current_fade = 47.5; //float(2*dm_current_size)-.5f;
 #endif
 float ps_current_detail_density = 0.6f;
 float ps_current_detail_height = 1.0f;
+bool details_reload_pending = false;
 xr_token ext_quality_token[] = {
 	{"qt_off", 0},
 	{"qt_low", 1},
@@ -575,6 +613,7 @@ int opt_dynamic = 2;
 int ps_pfx_volumetric_mode = 0;
 int ps_pfx_volumetric_debug = 0;
 int ps_r__portal_traverse_stats = 0;
+int ps_r__gpu_timeline = 0;
 
 float r_rain_exp = 1.f;
 float r_rain_k = 99.0f;
@@ -648,6 +687,23 @@ public:
 
 //-AVO
 #endif
+
+// Rebuild details on next frame
+class CCC_DetailsReload : public IConsole_Command
+{
+public:
+	CCC_DetailsReload(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		if (!RImplementation.b_loaded)
+		{
+			Log("! details_reload: no level loaded");
+			return;
+		}
+		details_reload_pending = true;
+	}
+};
 
 class CCC_tf_Aniso : public CCC_Integer
 {
@@ -748,33 +804,6 @@ public:
 	}
 };
 
-// RenderDoc in-application capture trigger, no-op when RenderDoc is not attached
-// renderdoc.dll is only present in the process when the game is launched under RenderDoc
-static void rdc_trigger_capture(u32 frames)
-{
-	HMODULE mod = GetModuleHandleA("renderdoc.dll");
-	if (!mod)
-	{
-		Msg("~ r__rdc_capture: RenderDoc not attached (renderdoc.dll not loaded)");
-		return;
-	}
-
-	pRENDERDOC_GetAPI getApi = (pRENDERDOC_GetAPI)GetProcAddress(mod, "RENDERDOC_GetAPI");
-	if (!getApi)
-		return;
-
-	RENDERDOC_API_1_1_2* api = nullptr;
-	if (getApi(eRENDERDOC_API_Version_1_1_2, (void**)&api) != 1 || !api)
-		return;
-
-	if (frames > 1)
-		api->TriggerMultiFrameCapture(frames);
-	else
-		api->TriggerCapture();
-
-	Msg("~ r__rdc_capture: queued capture of %u frame(s)", frames > 1 ? frames : 1);
-}
-
 class CCC_RdcCapture : public IConsole_Command
 {
 public:
@@ -784,7 +813,7 @@ public:
 	{
 		u32 frames = 0;
 		sscanf(args, "%u", &frames);
-		rdc_trigger_capture(frames);
+		renderdoc_trigger_capture(frames);
 	}
 };
 
@@ -1148,6 +1177,25 @@ public:
 	}
 };
 
+#if defined(USE_DX10) || defined(USE_DX11)
+// Recompiles shaders from their current source without a restart; edits to loose files count.
+class CCC_ShaderReload : public IConsole_Command
+{
+public:
+	CCC_ShaderReload(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		dxRenderDeviceRender::Instance().Resources->RequestShaderReload(args);
+	}
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "[name part] recompile the shaders whose name contains it, all when empty");
+	}
+};
+#endif
+
 //	Allow real-time fog config reload
 #if	(RENDER == R_R3) || (RENDER == R_R4)
 #ifdef	DEBUG
@@ -1178,11 +1226,7 @@ static const struct
 	{"shader_param_5", &ps_dev_param_5},
 	{"shader_param_6", &ps_dev_param_6},
 	{"shader_param_7", &ps_dev_param_7},
-	{"shader_param_8", &ps_dev_param_8},
-	{"s3ds_param_1", &ps_s3ds_param_1},
-	{"s3ds_param_2", &ps_s3ds_param_2},
-	{"s3ds_param_3", &ps_s3ds_param_3},
-	{"s3ds_param_4", &ps_s3ds_param_4}
+	{"shader_param_8", &ps_dev_param_8}
 };
 
 class CCC_BusList : public IConsole_Command
@@ -1356,6 +1400,42 @@ public:
 	virtual void Info(TInfo& I) { xr_strcpy(I, "lane id"); }
 };
 
+#ifdef USE_DX11
+#include "../xrRenderDX10/dx10GpuTimeline.h"
+
+class CCC_GpuTimeline : public IConsole_Command
+{
+public:
+	CCC_GpuTimeline(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
+
+	virtual void Execute(LPCSTR args)
+	{
+		if (!xr_strcmp(args, "freeze"))
+			gpu_timeline::toggle_freeze();
+		else if (!xr_strcmp(args, "log"))
+			gpu_timeline::request_log();
+		else if (!*args || !xr_strcmp(args, "overview") || !xr_strcmp(args, "cpu") || !xr_strcmp(args, "gpu"))
+			gpu_timeline::open(args);
+		else
+			Msg("~ usage: gpu_timeline [overview|cpu|gpu|freeze|log]");
+	}
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "opens the performance window, on a tab when named, freeze toggles the hold, log writes scope times since the last log and the frame stats");
+	}
+};
+
+// The window turns recording on, so the cvar never goes to the saved config
+class CCC_GpuTimelineRecord : public CCC_Integer
+{
+public:
+	CCC_GpuTimelineRecord(LPCSTR N, int* V) : CCC_Integer(N, V, 0, 1) {}
+
+	virtual void Save(IWriter* F) { ; }
+};
+#endif
+
 class CCC_Vector4Legacy : public CCC_Vector4
 {
 public:
@@ -1387,6 +1467,9 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Integer, "rs_skeleton_update", &psSkeletonUpdate, 2, 128);
 	CMD1(CCC_DumpResources,		"dump_resources");
+#if defined(USE_DX10) || defined(USE_DX11)
+	CMD1(CCC_ShaderReload, "r__shader_reload");
+#endif
 
 	CMD4(CCC_Float, "r__dtex_range", &r__dtex_range, 5, 175);
 
@@ -1407,6 +1490,10 @@ void xrRender_initconsole()
 	CMD4(CCC_Float,		"r__wallmark_shift_v",	&ps_r__WallmarkSHIFT_V,		0.0f,	1.f		);
 #endif // DEBUG
 	CMD1(CCC_ModelPoolStat,"stat_models"		);
+#ifdef USE_DX11
+	CMD2(CCC_GpuTimelineRecord, "r__gpu_timeline", &ps_r__gpu_timeline);
+	CMD1(CCC_GpuTimeline, "gpu_timeline");
+#endif
 	CMD4(CCC_Float, "r__wallmark_ttl", &ps_r__WallmarkTTL, 1.0f, 10.f*60.f);
 
 	CMD4(CCC_Integer, "r__supersample", &ps_r__Supersample, 1, 8);
@@ -1423,6 +1510,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__detail_shadow_cull", &ps_r__detail_shadow_cull, 0, 1);
 	CMD4(CCC_Integer, "r__detail_rows", &ps_r__detail_rows, 0, 1);
 	CMD4(CCC_Integer, "r__detail_inst", &ps_r__detail_inst, 0, 1);
+	CMD4(CCC_Integer, "r__tree_inst", &ps_r__tree_inst, 0, 1);
 	CMD4(CCC_Integer, "r__detail_inst_res", &ps_r__detail_inst_res, 0, 1);
 	CMD4(CCC_Integer, "r__detail_merge", &ps_r__detail_merge, 0, 1);
 	CMD4(CCC_Integer, "r__detail_occ", &ps_r__detail_occ, 0, 1);
@@ -1432,6 +1520,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__detail_thin_keep", &ps_r__detail_thin_keep, 0.f, 1.f);
 	CMD4(CCC_Float, "r__detail_thin_band", &ps_r__detail_thin_band, 1.f, 250.f);
 	CMD4(CCC_Integer, "r__tree_ib_reorder", &ps_r__tree_ib_reorder, 0, 1);
+	CMD1(CCC_DetailsReload, "details_reload");
 
 #ifdef DEBUG
 	CMD4(CCC_Float,		"r__detail_l_ambient",	&ps_r__Detail_l_ambient,	.5f,	.95f	);
@@ -1643,6 +1732,7 @@ void xrRender_initconsole()
 	reticle_3dss_console_init(); // 3DSS reticle cvars (xrRenderPC_R4/r4_3dss_reticle.cpp)
 #endif
 	svp_console_init(); // true PiP cvars register in svp_console.cpp, DX11-gated inside
+	render_settings_init();
 	CMD4(CCC_Integer, "r__gpu_markers", &r__gpu_markers, 0, 1); // per-batch events + resource names
 	CMD4(CCC_Integer, "r__shader_debug", &r__shader_debug, 0, 1); // HLSL debug build, clear shaders_cache + reload
 	// -gpu_markers / -shader_debug are forced on in execUserScript() after user.ltx loads
@@ -1656,11 +1746,20 @@ void xrRender_initconsole()
 	CMD3(CCC_Mask, "r2_mblur_enabled", &ps_r2_anomaly_flags, R2_AN_FLAG_MBLUR);
 	CMD3(CCC_Mask, "r__lens_flares", &ps_r2_anomaly_flags, R2_AN_FLAG_FLARES);
 	CMD3(CCC_Token, "r2_smaa", &ps_smaa_quality, smaa_quality_token);
+#ifdef USE_DX11
+	CMD3(CCC_Token, "r__upscaler", &ps_r__upscaler, upscaler_token); // applies on vid_restart
+#endif
 	CMD3(CCC_Mask,		"r2_gi",				&ps_r2_ls_flags,			R2FLAG_GI);
 	CMD4(CCC_Float,		"r2_gi_clip",			&ps_r2_GI_clip,				EPS,	0.1f	);
 	CMD4(CCC_Integer,	"r2_gi_depth",			&ps_r2_GI_depth,			1,		5		);
 	CMD4(CCC_Integer,	"r2_gi_photons",		&ps_r2_GI_photons,			8,		256		);
 	CMD4(CCC_Float,		"r2_gi_refl",			&ps_r2_GI_refl,				EPS_L,	0.99f	);
+
+	CMD4(CCC_Integer, "r4_atlas", &ps_r4_atlas, 0, 1);
+	CMD4(CCC_Float, "r4_atlas_resolution", &ps_r4_atlas_resolution, 0.1f, 1.0f);
+	CMD4(CCC_Integer, "r4_atlas_width", &ps_r4_atlas_width, 256, 8192);
+	CMD4(CCC_Integer, "r4_atlas_height", &ps_r4_atlas_height, 256, 8192);
+	CMD3(CCC_Token, "r4_atlas_msaa", &ps_r4_atlas_msaa, ui_3d_icons_msaa_token);
 
 	//Shader param stuff
 	Fvector4 tw2_min = { -100.f, -100.f, -100.f, -100.f };
@@ -1674,12 +1773,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Vector4Legacy, "shader_param_7", &ps_dev_param_7, tw2_min, tw2_max);
 	CMD4(CCC_Vector4Legacy, "shader_param_8", &ps_dev_param_8, tw2_min, tw2_max);
 
-	CMD1(CCC_BusList, "bus_list");
-	CMD1(CCC_BusGet, "bus_get");
-	CMD1(CCC_BusForce, "bus_force");
-	CMD1(CCC_BusRelease, "bus_release");
-
 	// Mark Switch
+	CMD4(CCC_Integer, "markswitch_has_color", &ps_markswitch_has_color, 0, 1);
 	CMD4(CCC_Integer, "markswitch_current", &ps_markswitch_current, 0, 32);
 	CMD4(CCC_Integer, "markswitch_count", &ps_markswitch_count, 0, 32);
 	CMD4(CCC_Vector4, "markswitch_color", &ps_markswitch_color, Fvector4().set(0.0, 0.0, 0.0, 0.0), Fvector4().set(1.0, 1.0, 1.0, 1.0));
@@ -1690,14 +1785,17 @@ void xrRender_initconsole()
 	CMD4(CCC_Vector4Legacy, "s3ds_param_3", &ps_s3ds_param_3, tw2_min, tw2_max);
 	CMD4(CCC_Vector4Legacy, "s3ds_param_4", &ps_s3ds_param_4, tw2_min, tw2_max);
 	CMD4(CCC_Vector4, "shader_scope_params", &ps_shader_scope_params, tw2_min, tw2_max); // scope magnification
-	// per-scope objective geometry x,y lateral, z forward, w radius (eyepiece-radius units), pushed by
-	// zzz_extra_scope_features on aim change. registering the command un-bails that script, which is now
-	// a zoom-neutral pusher (the zoom hijack was stripped), so smooth scroll + the Godis controllers stay
-	Fvector4 sol_min = { -8.f, -8.f, -8.f, -8.f }; // authored envelope, ltx z [2.2,57.8] w [0.325,1.8] x/y [-1.8,2.66]
-	Fvector4 sol_max = { 64.f, 64.f, 64.f, 64.f };
-	CMD4(CCC_Vector4, "scope_objective_lens_offset", &scope_objective_lens_offset, sol_min, sol_max);
+	CMD1(CCC_BusList, "bus_list");
+	CMD1(CCC_BusGet, "bus_get");
+	CMD1(CCC_BusForce, "bus_force");
+	CMD1(CCC_BusRelease, "bus_release");
+
+	// Reflex Sights
+	CMD4(CCC_Vector4, "reflex_param", &ps_reflex_param, Fvector4().set(0.0, 0.0, 0.0, 0.0), Fvector4().set(1000.0, 1000.0, 1000.0, 1000.0));
 
 	CMD4(CCC_Float, "hud_fov_aim_factor", &hud_fov_aim_factor, 0.0f, 1.0f);
+
+	CMD4(CCC_Integer, "interpolation_based_scope_zoom", &interpolation_based_scope_zoom, 0, 1);
 
 	// Screen Space Shaders
 	CMD4(CCC_Vector4, "ssfx_floravariation", &ps_ssfx_floravariation, Fvector4().set(0, 0, 0, 0), Fvector4().set(10, 1, 10, 1));
@@ -1911,6 +2009,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__tex_evict_age_frames", &ps_r__tex_evict_age_frames, 300, 36000);
 	CMD4(CCC_Integer, "r__tex_evict_batch_size", &ps_r__tex_evict_batch_size, 10,  1000 );
 	CMD4(CCC_Integer, "r__tex_evict_interval",   &ps_r__tex_evict_interval,   60,  3600 );
+	CMD4(CCC_Integer, "r__tex_stream_vram_pct",  &ps_r__tex_stream_vram_pct,  0,   100  );
+	CMD4(CCC_Integer, "r__tex_stream",           &ps_r__tex_stream,           0,   1    );
 	CMD4(CCC_Integer, "r__swapchain_buffers", &ps_r__swapchain_buffers, 2, 3);
 	CMD4(CCC_Integer, "r__max_frame_latency", &ps_r__max_frame_latency, 0, 4);
 	CMD4(CCC_Integer, "r__sun_minmax_lean", &ps_r__sun_minmax_lean, 0, 1);
@@ -1920,6 +2020,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__light_lean", &ps_r__light_lean, 0, 1);
 	CMD4(CCC_Integer, "r__device_state_interval", &ps_r__device_state_interval, 1, 30);
 	CMD4(CCC_Integer, "r__smap_null_ps", &ps_r__smap_null_ps, 0, 1);
+	CMD4(CCC_Integer, "r__sun_record", &ps_r__sun_record, 0, 4);
+	CMD4(CCC_Integer, "r__lamp_record", &ps_r__lamp_record, 0, 2);
 	CMD4(CCC_Integer, "r__sun_lod_skip", &ps_r__sun_lod_skip, 0, 1);
 	CMD4(CCC_Integer, "r__cb_dirty_list", &ps_r__cb_dirty_list, 0, 2);
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio

@@ -8,7 +8,10 @@ float4 main(p_screen I) : SV_TARGET
 	uint w, h;
 	s_glow_source.GetDimensions(w, h);
 	const uint2 size = max(uint2(w, h) / 2, 1);
-	const int2 p = int2(floor(I.tc0 * size)) * 2;
+	const int2 t = int2(floor(I.tc0 * size));
+	if (reticle_glow_unreached(t))
+		return float4(0, 0, 0, 1);
+	const int2 p = t * 2;
 	float3 sum = 0;
 	[unroll] for (int y = 0; y < 2; ++y)
 		[unroll] for (int x = 0; x < 2; ++x)

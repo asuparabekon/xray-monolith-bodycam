@@ -3,6 +3,7 @@
 
 #include "xrMemory_align.h"
 #include "xrMemory_pure.h"
+#include "perf_alloc.inl"
 
 #ifndef __BORLANDC__
 
@@ -59,6 +60,7 @@ void* xrMemory::mem_alloc(size_t size
 #ifdef USE_MEMORY_MONITOR
         memory_monitor::monitor_alloc(result, size, _name);
 #endif // USE_MEMORY_MONITOR
+        perf_alloc_detail::engine.add(result, size);
 		return (result);
 	}
 #endif // PURE_ALLOC
@@ -138,6 +140,7 @@ void xrMemory::mem_free(void* P)
 #ifdef PURE_ALLOC
 	{
 		//free(P);
+        perf_alloc_detail::engine.take(P);
 		_aligned_free(P);
 		return;
 	}
@@ -193,10 +196,21 @@ void* xrMemory::mem_realloc(void* P, size_t size
 	{
 #ifdef PURE_MEMORY_FILL_ZERO
 		size_t old_size = P ? _aligned_msize(P, PURE_MEMORY_ALIGNMENT, 0) : 0;
+
+		// A shrink can stay in place with _aligned_msize still reporting the old size,
+		// so the growth zeroing below would start past the bytes being dropped now.
+		// Zero them here so they come back clean when the block grows again.
+		if (P && size && size < old_size)
+			memset((u8*)P + size, 0, old_size - size);
 #endif // PURE_MEMORY_FILL_ZERO
 
 		//void* result = realloc(P, size);
+        const auto tracked = perf_alloc_detail::engine.take(P);
 		void* result = _aligned_realloc(P, size, PURE_MEMORY_ALIGNMENT);
+        if (!result && size)
+            perf_alloc_detail::engine.restore(tracked);
+        else
+            perf_alloc_detail::engine.add(result, size);
 
 #ifdef PURE_MEMORY_FILL_ZERO
 		if (result && size > old_size)

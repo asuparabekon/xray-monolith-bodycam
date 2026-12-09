@@ -7,7 +7,7 @@
 
 void CRenderTarget::accum_spot(light* L)
 {
-	PROF_EVENT("CRenderTarget::accum_spot");
+	PROF_EVENT("CRenderTarget::accum_spot", PROF_CAT(Rendering));
 	phase_accumulator();
 	RImplementation.stats.l_visible ++;
 
@@ -415,7 +415,7 @@ void CRenderTarget::accum_volumetric(light* L)
 	}
 
 	//if (L->flags.type != IRender_Light::SPOT) return;
-	PROF_EVENT("CRenderTarget::accum_volumetric");
+	PROF_EVENT("CRenderTarget::accum_volumetric", PROF_CAT(Rendering));
 	
 	if (!RImplementation.o.ssfx_volumetric)
 	{
@@ -639,8 +639,7 @@ void CRenderTarget::accum_volumetric(light* L)
 		//	Set correct depth surface
 		//	It's slow. Make this when shader is created
 		{
-			static bool b_resolved = false;
-			if (!ps_r__light_lean || !b_resolved)
+			if (!ps_r__light_lean || m_spot_volume_binding != s_accum_volume->E[0])
 			{
 				char* pszSMapName;
 				BOOL b_HW_smap = RImplementation.o.HW_smap;
@@ -667,7 +666,7 @@ void CRenderTarget::accum_volumetric(light* L)
 						loader.second.create(pszSMapName);
 					}
 				}
-				b_resolved = true;
+				m_spot_volume_binding = s_accum_volume->E[0];
 			}
 		}
 

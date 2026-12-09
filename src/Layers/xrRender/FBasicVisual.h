@@ -65,9 +65,21 @@ public:
 	// Common data for rendering
 	u32 Type; // visual's type
 	vis_data vis; // visibility-data
-	ref_shader shader; // pipe state, shared
+	ref_shader shader; // pipe state, shared; only the game and loading threads replace it (script swaps)
+	// The shader this visual draws with: its own, or its scope glass variant while the glass is on. The render
+	// thread picks it per draw and never writes the visual, as scripts swap shaders on the game thread meanwhile.
+	Shader* DrawShader() const;
+#if RENDER == R_R4
+	ref_shader scope_glass_shader; // the glass variant of shader, or none: replaced in one store, never cleared first
+	// This mesh lies on its model's 3DSS eyepiece (scope_glass_eyepiece.cpp): it takes the scope glass material
+	// beside its own, and keeps it through script shader swaps.
+	bool scope_glass_lens = false;
+	void MarkScopeGlass();
+	void ApplyScopeGlass();
+#endif
 	s32 skinning;
     bool hud;
+	bool hud_def; // hud state at load, restored when the instance returns to the pool
 
 	virtual void Render(float LOD)
 	{
@@ -90,6 +102,7 @@ public:
 
 	virtual void SetShaderTexture(LPCSTR shader, LPCSTR texture);
 	virtual void ResetShaderTexture();
+	virtual void SetHudShaders(bool hud);
 
 	virtual vis_data& _BCL getVisData() { return vis; }
 	virtual u32 getType() { return Type; }

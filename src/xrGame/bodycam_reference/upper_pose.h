@@ -5,23 +5,18 @@ namespace BodycamReference
 {
 NamedCurves BlendNamedCurve(NamedCurves, const std::string&, float target);
 NamedCurves ScaleNamedCurve(NamedCurves, const std::string&, float scale);
-class NormalIdlePoseOwner
-{
-public:
-	void Initialize(const std::function<void()>& source) { source(); }
-	void Update(const std::function<void()>& source, const std::function<double()>& scale);
-	PoseCurveBundle Evaluate(const std::function<PoseCurveBundle(const std::function<PoseCurveBundle()>&)>& slot,
-		const std::function<PoseCurveBundle()>& idle) const;
-	float RotationScale() const { return rotationScale_; }
-
-private:
-	float rotationScale_ = 0;
-};
+// The Normal idle pose: foot locks and transition at full weight. The source's turn slot passes the pose
+// through and its rotation scale is always zero, so RotationAmount is scaled by zero.
+PoseCurveBundle EvaluateNormalIdle(PoseCurveBundle idle);
 PackedPose BlendStopMeshBinary(
 	const PackedPose& base, const PackedPose& child, const std::vector<int>& parents, const std::vector<float>& weights);
 Quaternion StopMeshRoot(Quaternion);
 Quaternion StopMeshCompose(Quaternion local, Quaternion parent);
 Quaternion StopMeshToLocal(Quaternion component, Quaternion parent);
+// Composes every rotation into mesh space root first, with StopMeshRoot at the root; the other lanes are kept.
+PackedPose MeshPose(PackedPose, const std::vector<int>& parents);
+// Inverse of MeshPose below the root; the root keeps its mesh rotation.
+PackedPose MeshToLocalPose(const PackedPose& mesh, const std::vector<int>& parents);
 using StopWalkEvaluator = std::function<PoseCurveBundle(StopAsset, float, unsigned)>;
 PoseCurveBundle EvaluateStopPlant(
 	unsigned state, const StopPlantSnapshot&, const StopWalkEvaluator&, const std::function<PoseCurveBundle()>& reference);

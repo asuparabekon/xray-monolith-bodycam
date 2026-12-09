@@ -8,7 +8,8 @@ struct NormalStateLink
 {
 	unsigned transition;
 	int delegate;
-	bool desired = true, automatic = false;
+	bool desired = true;
+	bool automatic = false;
 };
 struct NormalStateDefinition
 {
@@ -56,7 +57,8 @@ private:
 	NormalMachineDefinition machine_;
 	std::function<void(const NormalStateChange&)> onStateChange_;
 	NormalAutomaticRule automatic_;
-	bool rotateLeft_ = false, rotateRight_ = false;
+	bool rotateLeft_ = false;
+	bool rotateRight_ = false;
 	std::vector<unsigned> selected_;
 	std::vector<float> requests_;
 };

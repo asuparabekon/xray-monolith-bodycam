@@ -45,4 +45,5 @@ public:
 
 private:
 	void remove_sound();
+	Fvector mouth_position() const;
 };

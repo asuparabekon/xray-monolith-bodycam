@@ -10,6 +10,9 @@
 
 void CResourceManager::reset_begin()
 {
+#ifdef USE_DX11
+    texture_stream::drain(); // Render-thread boundary, before resources or VFS aliases change.
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
     DrainTextureLoads();
     ReleasePrefetchedTextures();
@@ -112,6 +115,9 @@ void mdump(C c)
 
 CResourceManager::~CResourceManager()
 {
+#ifdef USE_DX11
+    texture_stream::drain(); // Render-thread boundary, before resources or VFS aliases change.
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
     DrainTextureLoads(true);
     ReleasePrefetchedTextures();

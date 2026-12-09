@@ -4,6 +4,9 @@
 #include "FBasicVisual.h"
 
 #include "R_sun_support.h"
+#include "render_recorder.h"
+
+extern int ps_r__sun_record;
 #if defined(USE_DX11)
 #include "../xrRenderPC_R4/scope_vslr_renderer.h"
 #endif
@@ -83,9 +86,40 @@ static void smap_null_arm(bool on) { RCache.arm_smap_null_ps(on); }
 static void smap_null_arm(bool) {}
 #endif
 
+#if defined(USE_DX11)
+namespace
+{
+// r__sun_record 3/4: the cascades are prepared before the gbuffer and a worker records their casters meanwhile
+struct
+{
+	bool active = false; // this frame's cascades were prepared and their lists recorded
+	bool verify = false;
+	CRenderTarget* target = nullptr;
+	u32 list[render_recorder::MAX_LISTS] = {};
+	bool deferred[render_recorder::MAX_LISTS] = {};
+	bool forward[render_recorder::MAX_LISTS] = {};
+} s_sun_async;
+}
+#endif
+
+static void sun_cascade_has_casters(sun::cascade& cascade, bool& deferred_shadows, bool& forward_shadows)
+{
+	const auto& G = cascade.GMCascade.RGraph;
+	deferred_shadows = G.mapStaticPasses[0][0].size() || G.mapDynamicPasses[0][0].size();
+	forward_shadows = G.mapStaticPasses[1][0].size() || G.mapDynamicPasses[1][0].size() || G.mapStaticSorted.Sorted.size() ||
+		G.mapDynamicSorted.Sorted.size();
+}
+
 void CRender::render_sun_cascades()
 {
-	bool b_need_to_render_sunshafts = Target->need_to_render_sunshafts();
+#if defined(USE_DX11)
+	const bool prepared = s_sun_async.active;
+	if (prepared)
+		sun_cascades_task.wait(); // the worker's lists for this frame's cascades
+#else
+	const bool prepared = false;
+#endif
+	bool b_need_to_render_sunshafts = !prepared && Target->need_to_render_sunshafts();
 	bool last_cascade_chain_mode = m_sun_cascades.back().reset_chain;
 	if (b_need_to_render_sunshafts)
 		m_sun_cascades[m_sun_cascades.size() - 1].reset_chain = true;
@@ -97,12 +131,18 @@ void CRender::render_sun_cascades()
 		extern void svp_stats_sun_cascade_begin(u32 idx);
 		extern void svp_stats_sun_cascade_end(u32 idx);
 		svp_stats_sun_cascade_begin(i);
-		render_sun_cascade(i);
+		if (prepared)
+			sun_cascade_draw(i);
+		else
+			render_sun_cascade(i);
 		svp_stats_sun_cascade_end(i);
 #else
 		render_sun_cascade(i);
 #endif
 	}
+#if defined(USE_DX11)
+	s_sun_async.active = false;
+#endif
 
 	if (b_need_to_render_sunshafts)
 		m_sun_cascades[m_sun_cascades.size() - 1].reset_chain = last_cascade_chain_mode;
@@ -110,8 +150,117 @@ void CRender::render_sun_cascades()
 
 void CRender::render_sun_cascade(u32 cascade_ind)
 {
-	PROF_EVENT("Render Cascade");
-	if (ps_r__svp_stats) ++svp_stats_shadow; // overlay tally of cascade shadow-map renders
+	sun_cascade_prepare(cascade_ind);
+	sun_cascade_draw(cascade_ind);
+}
+
+#if defined(USE_DX11)
+void CRender::sun_cascades_record_async(BOOL bSUN)
+{
+	sun_cascades_task.wait();
+	lamp_shadows_task.wait();
+	s_sun_async.active = false;
+	if (!bSUN || ps_r__sun_record < 3 || !g_render_recorder.ready() || m_sun_cascades.size() > render_recorder::MAX_LISTS)
+		return;
+	// the chain mode render_sun_cascades prepares with
+	const bool b_need_to_render_sunshafts = Target->need_to_render_sunshafts();
+	const bool last_cascade_chain_mode = m_sun_cascades.back().reset_chain;
+	if (b_need_to_render_sunshafts)
+		m_sun_cascades.back().reset_chain = true;
+	const u32 saved_phase = phase;
+	for (u32 i = 0; i < m_sun_cascades.size(); ++i)
+	{
+		sun_cascade_prepare(i);
+		sun::cascade& cascade = m_sun_cascades[i];
+		sun_cascade_has_casters(cascade, s_sun_async.deferred[i], s_sun_async.forward[i]);
+		// lighting smoothing runs once per object per frame and ray casts on the first call: here, not on the worker
+		for (auto& queue : cascade.GMCascade.RGraph.mapDynamicPasses[0])
+			for (auto& packet : queue)
+				if (IRenderable* O = packet.item.pObject)
+					if (O->renderable_ROS())
+						((CROS_impl*)O->renderable_ROS())->update_smooth(O);
+	}
+	phase = saved_phase;
+	if (b_need_to_render_sunshafts)
+		m_sun_cascades.back().reset_chain = last_cascade_chain_mode;
+
+	s_sun_async.target = (CRenderTarget*)Target;
+	s_sun_async.verify = ps_r__sun_record == 4 && Device.dwFrame % 30 == 0;
+	g_render_recorder.fork();
+	s_sun_async.active = true;
+	sun_cascades_task.run([this]
+	{
+		for (u32 i = 0; i < m_sun_cascades.size(); ++i)
+			if (s_sun_async.deferred[i] || s_sun_async.forward[i])
+			{
+				g_render_recorder.begin(PHASE_SMAP);
+				sun_cascade_casters(i, !s_sun_async.verify, s_sun_async.target);
+				s_sun_async.list[i] = g_render_recorder.end();
+			}
+	});
+}
+#endif
+
+// the cascade's casters into the shadow map; recording_target: drawn on a recorder, which must not touch the
+// active target or its shared size
+void CRender::sun_cascade_casters(u32 cascade_ind, bool clear_graph, CRenderTarget* recording_target)
+{
+	sun::cascade& cascade = m_sun_cascades[cascade_ind];
+	if (recording_target)
+		recording_target->phase_smap_direct_record();
+	else
+		Target->phase_smap_direct((light*)Lights.sun_adapted._get(), SE_SUN_FAR);
+	RCache.set_xform_world(Fidentity);
+	RCache.set_xform_view(Fidentity);
+	RCache.set_xform_project(cascade.xform);
+	smap_null_arm(ps_r__smap_null_ps != 0);
+	cascade.GMCascade.r_dsgraph_render_graph(0, clear_graph);
+	smap_null_arm(false);
+}
+
+// r__sun_record 0 draws the casters directly; 1/2 record and execute them in place; 3/4 execute what the worker
+// recorded during the gbuffer. 2 and 4 also draw them directly every 30 frames and compare the shadow depth.
+void CRender::sun_cascade_smap(u32 cascade_ind)
+{
+#if defined(USE_DX11)
+	const int mode = g_render_recorder.ready() ? ps_r__sun_record : 0;
+	bool verify = false;
+	if (s_sun_async.active)
+	{
+		verify = s_sun_async.verify;
+		g_render_recorder.execute(s_sun_async.list[cascade_ind]);
+	}
+	else if (mode == 1 || mode == 2)
+	{
+		verify = mode == 2 && Device.dwFrame % 30 == 0;
+		g_render_recorder.fork();
+		g_render_recorder.begin(PHASE_SMAP);
+		sun_cascade_casters(cascade_ind, !verify, (CRenderTarget*)Target);
+		g_render_recorder.execute(g_render_recorder.end());
+	}
+	else
+	{
+		sun_cascade_casters(cascade_ind, true, nullptr);
+		return;
+	}
+	// the size and targets phase_smap_direct leaves on the active target, which the passes that follow read
+	Target->u_setrt(Target->rt_smap_surf, NULL, NULL, Target->rt_smap_depth->pZRT);
+	if (verify)
+	{
+		ID3D11Texture2D* depth = (ID3D11Texture2D*)Target->rt_smap_depth->pSurface;
+		recorder_verify_depth(depth, 0, cascade_ind);
+		sun_cascade_casters(cascade_ind, true, nullptr);
+		recorder_verify_depth(depth, 1, cascade_ind);
+	}
+#else
+	sun_cascade_casters(cascade_ind, true, nullptr);
+#endif
+}
+
+void CRender::sun_cascade_prepare(u32 cascade_ind)
+{
+	PROF_EVENT("Render Cascade", PROF_CAT(Rendering));
+	if (ps_r__svp_stats) ++svp_counters.shadow; // overlay tally of cascade shadow-map renders
 	light* fuckingsun = (light*)Lights.sun_adapted._get();
 	sun::cascade& cascade = m_sun_cascades[cascade_ind];
 
@@ -121,7 +270,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	Fmatrix& cull_xform = cascade.cull_xform;
 
 	{
-		PROF_EVENT("Render Cascade: Prepass");
+		PROF_EVENT("Render Cascade: Prepass", PROF_CAT(Rendering));
 
 		// calculate view-frustum bounds in world space
 		Fmatrix ex_project, ex_full, ex_full_inverse;
@@ -316,45 +465,57 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 
 	// Begin SMAP-render
     {
-        PROF_EVENT("Render Cascade: SMAP traverse");
+        PROF_EVENT("Render Cascade: SMAP traverse", PROF_CAT(Rendering));
         phase = PHASE_SMAP;
         // pip cpu cost of this cascade's traverse plus capture, read by the fps audit overlay
         const bool timed = ps_r__svp_stats != 0 && cascade_ind < 3;
         CTimer capture_timer;
         if (timed) capture_timer.Start();
+        cascade.GMCascade.stat_slot = cascade_ind < 3 ? int(cascade_ind) + 1 : -1; // static-draw stats row
         cascade.GMCascade.traverse(pOutdoorSector, cascade.cull_frustum, cascade.cull_COP, cascade.cull_xform);
         cascade.GMCascade.r_dsgraph_capture(false, true);
-        if (timed) svp_stats_capture_cascade_ms[cascade_ind] = capture_timer.GetElapsed_ms_f();
-        // cascade graphs never draw lods so this list only ever grows
-        if (ps_r__svp_stats >= 2 && (Device.dwFrame & 255) == 0)
-            Msg("[SUN-LOD] c%u lod %u", cascade_ind, (u32)cascade.GMCascade.RGraph.mapLOD.size());
+        if (timed) svp_counters.capture_cascade_ms[cascade_ind] = capture_timer.GetElapsed_ms_f();
     }
+
+}
+
+void CRender::sun_cascade_draw(u32 cascade_ind)
+{
+	light* fuckingsun = (light*)Lights.sun_adapted._get();
+	sun::cascade& cascade = m_sun_cascades[cascade_ind];
+	Fmatrix& cull_xform = cascade.cull_xform;
+	phase = PHASE_SMAP;
 
     // Finalize & Cleanup
     {
-        PROF_EVENT("Render Cascade: SMAP Finalize");
+        PROF_EVENT("Render Cascade: SMAP Finalize", PROF_CAT(Rendering));
 
         fuckingsun->X.D.combine = cull_xform;
 
         // Render shadow-map
         //. !!! We should clip based on shrinked frustum (again)
         {
-            bool bDeffered_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[0][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[0][0].size();
-            bool bForward_Shadows = cascade.GMCascade.RGraph.mapStaticPasses[1][0].size() || cascade.GMCascade.RGraph.mapDynamicPasses[1][0].size() || cascade.GMCascade.RGraph.mapStaticSorted.Sorted.size() || cascade.GMCascade.RGraph.mapDynamicSorted.Sorted.size();
+            bool bDeffered_Shadows, bForward_Shadows;
+#if defined(USE_DX11)
+            if (s_sun_async.active)
+                bDeffered_Shadows = s_sun_async.deferred[cascade_ind], bForward_Shadows = s_sun_async.forward[cascade_ind];
+            else
+#endif
+                sun_cascade_has_casters(cascade, bDeffered_Shadows, bForward_Shadows);
             if (bDeffered_Shadows || bForward_Shadows)
             {
+#if defined(USE_DX10) || defined(USE_DX11)
+                PIX_EVENT(SE_SUN_SMAP);
+#endif
                 sun_sub_begin(SUN_SUB_SMAP);
-                Target->phase_smap_direct(fuckingsun, SE_SUN_FAR);
-                RCache.set_xform_world(Fidentity);
-                RCache.set_xform_view(Fidentity);
-                RCache.set_xform_project(fuckingsun->X.D.combine);
-                smap_null_arm(ps_r__smap_null_ps != 0);
-                cascade.GMCascade.r_dsgraph_render_graph(0);
-                smap_null_arm(false);
+                sun_cascade_smap(cascade_ind);
                 sun_sub_end(SUN_SUB_SMAP);
 
                 if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
                 {
+#if defined(USE_DX10) || defined(USE_DX11)
+                    PIX_EVENT(SE_SUN_SMAP_GRASS);
+#endif
                     sun_sub_begin(SUN_SUB_GRASS);
                     Details->fade_distance = dm_fade * dm_fade * ps_ssfx_grass_shadows.y;
                     if (ps_r__detail_shadow_cull)
@@ -385,7 +546,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
     }	
 
 	// Accumulate
-	PROF_EVENT("Render Cascade: Accumulate");
+	PROF_EVENT("Render Cascade: Accumulate", PROF_CAT(Rendering));
 	Target->phase_accumulator();
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -415,25 +576,28 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 	PIX_EVENT(SE_SUN_NEAR);
 #endif
 
-	sun_sub_begin(SUN_SUB_ACCUM);
-	if (cascade_ind == 0)
-		Target->accum_direct_cascade(SE_SUN_NEAR, cascade.xform, cascade.xform,
-		                             cascade.bias);
-	else if (cascade_ind < m_sun_cascades.size() - 1)
-		Target->accum_direct_cascade(SE_SUN_MIDDLE, cascade.xform,
-		                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
-	else
+	const bool far_cascade = cascade_ind != 0 && cascade_ind == m_sun_cascades.size() - 1;
+	// Target is re-read per call: the svp replay below runs it with the svp target active
+	auto accum_cascade = [&]
 	{
-		Target->accum_direct_cascade(SE_SUN_FAR, cascade.xform,
-		                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
+		if (cascade_ind == 0)
+			Target->accum_direct_cascade(SE_SUN_NEAR, cascade.xform, cascade.xform,
+			                             cascade.bias);
+		else
+			Target->accum_direct_cascade(far_cascade ? SE_SUN_FAR : SE_SUN_MIDDLE, cascade.xform,
+			                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
+	};
+
+	sun_sub_begin(SUN_SUB_ACCUM);
+	accum_cascade();
 #if defined(USE_DX11)
+	if (far_cascade)
 		scope_vslr_sun_cascade(cascade.bias); // scope reflections keep the widest sun cascade
 #endif
-	}
 	sun_sub_end(SUN_SUB_ACCUM);
 
 	// pip shared-shadow, the cascade smap was just built on the main atlas, re-accumulate it into the
-	// SVP (the hook re-points the atlas at the main maps so this reads them, no second smap render),
+	// SVP (the svp target never remaps the smap names, so this reads the main maps, no second smap render),
 	// the minmax SM above is generation and is skipped, the SVP reads the shared minmax
 	sun_sub_begin(SUN_SUB_SVP);
 	if (Device.m_SecondViewport.dual_accum)
@@ -441,15 +605,7 @@ void CRender::render_sun_cascade(u32 cascade_ind)
 		auto svp_accum = [&]
 		{
 			Target->phase_accumulator();
-			if (cascade_ind == 0)
-				Target->accum_direct_cascade(SE_SUN_NEAR, cascade.xform, cascade.xform,
-				                             cascade.bias);
-			else if (cascade_ind < m_sun_cascades.size() - 1)
-				Target->accum_direct_cascade(SE_SUN_MIDDLE, cascade.xform,
-				                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
-			else
-				Target->accum_direct_cascade(SE_SUN_FAR, cascade.xform,
-				                             m_sun_cascades[cascade_ind - 1].xform, cascade.bias);
+			accum_cascade();
 		};
 		Device.m_SecondViewport.dual_accum(svp_accum);
 	}

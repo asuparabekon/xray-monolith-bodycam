@@ -1,6 +1,7 @@
 // Operation order and float width reproduce the source bit for bit; the replay tests cover them.
 #include "control.h"
 #include "constants.h"
+#include "scalar_math.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -34,19 +35,15 @@ double NormalizeAxis(double angle)
 double LimitAngle(double angle, float minimum, float maximum)
 {
 	const double half = ClampAxis(double(maximum) - minimum) * .5;
-	const double center = ClampAxis(double(minimum) + half), delta = NormalizeAxis(angle - center);
+	const double center = ClampAxis(double(minimum) + half);
+	const double delta = NormalizeAxis(angle - center);
 	const double chosen = delta > half ? center + half : delta < -half ? center - half : angle;
 	return ClampAxis(NormalizeAxis(chosen));
 }
+// Inputs are checked finite, so WrapDegrees matches the source here.
 bool SameAngle(double current, double incoming)
 {
-	const double value = current - incoming;
-	double a = value - std::trunc(value / 360) * 360;
-	if (a < 0)
-		a += 360;
-	if (a > 180)
-		a -= 360;
-	return std::abs(a) <= kControlTolerance;
+	return std::abs(WrapDegrees(current - incoming)) <= kControlTolerance;
 }
 }
 void MouseAccumulator::Add(double x, double y)
@@ -70,7 +67,8 @@ std::array<double, 2> ModifyRawLook(double x, double y, bool aiming)
 	if (!std::isfinite(x) || !std::isfinite(y))
 		throw std::invalid_argument("Mouse input must be finite");
 	const float scale = aiming ? kAimLookScale : 1;
-	const double lookX = float(double(float(x)) * scale), lookY = float(double(float(-y)) * scale);
+	const double lookX = float(double(float(x)) * scale);
+	const double lookY = float(double(float(-y)) * scale);
 	// The squared look below which the input counts as idle: one float step below 1e-8.
 	const std::uint64_t thresholdBits = 0x3e45798ec0000000ull;
 	double threshold;

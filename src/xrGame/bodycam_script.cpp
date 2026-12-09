@@ -4,6 +4,7 @@
 #include "Actor.h"
 #include "ai_space.h"
 #include "script_engine.h"
+#include "player_hud.h"
 
 using namespace luabind;
 
@@ -80,6 +81,23 @@ static void bodycam_clear_viewmodel_profile(float blend_speed)
 {
 	if (CActor* actor = Bodycam::CurrentActor())
 		actor->cam_BodycamClearViewmodelProfile(blend_speed);
+}
+
+static object bodycam_get_regrip_actions()
+{
+	lua_State* L = ai().script_engine().lua();
+	object actions = newtable(L);
+	int index = 1;
+	for (const auto& descriptor : BodycamReference::RegripActions)
+	{
+		object entry = newtable(L);
+		entry["key"] = descriptor.key;
+		entry["label"] = descriptor.label;
+		entry["enable"] = descriptor.enable;
+		entry["chance"] = descriptor.chance;
+		actions[index++] = entry;
+	}
+	return actions;
 }
 
 static object bodycam_get_bindings()
@@ -190,7 +208,10 @@ static object bodycam_read_file(LPCSTR path)
 	char buffer[16384];
 	for (size_t n; (n = fread(buffer, 1, sizeof(buffer), f)) > 0;)
 		text.append(buffer, n);
+	const bool failed = ferror(f) != 0;
 	fclose(f);
+	if (failed)
+		return object();
 	lua_State* L = ai().script_engine().lua();
 	lua_pushlstring(L, text.data(), text.size());
 	luabind::detail::lua_reference ref;
@@ -227,6 +248,53 @@ static bool bodycam_remove_file(LPCSTR path)
 	return path && DeleteFileA(path) != FALSE;
 }
 
+// level.* camera-delta queue for scripted look tests (Bodycam::ScriptLookQueue)
+static u32 queue_actor_camera_delta(float yaw_delta, float pitch_delta)
+{
+	CActor* actor = Actor();
+	return actor ? actor->cam_QueueScriptCameraDelta(yaw_delta, pitch_delta) : 0;
+}
+
+// Angular mouse look for script-only motion tests; shares queue/ack/cancellation.
+static u32 queue_actor_mouse_look(float yaw_delta, float pitch_delta)
+{
+	CActor* actor = Actor();
+	return actor ? actor->cam_QueueScriptCameraDelta(yaw_delta, pitch_delta, true) : 0;
+}
+
+static u32 poll_actor_camera_delta(u32 request_id, float& yaw, float& pitch)
+{
+	CActor* actor = Actor();
+	Bodycam::ScriptLookQueue::Status status;
+	Fvector2 applied = { 0.f, 0.f };
+	yaw = 0.f;
+	pitch = 0.f;
+	if (!actor || !actor->ScriptLook().Poll(request_id, status, applied))
+		return 0;
+
+	yaw = applied.x;
+	pitch = applied.y;
+	return status + 1;
+}
+
+static bool cancel_actor_camera_delta(u32 request_id)
+{
+	CActor* actor = Actor();
+	return actor && actor->ScriptLook().Cancel(request_id);
+}
+
+// game.* HUD motions that carry a Classic lowering influence
+static u32 PlayHudMotionBodycam(u8 hand, LPCSTR itm_name, LPCSTR anm_name, bool bMixIn, float speed, float lowering_influence)
+{
+	return g_player_hud->script_anim_play(hand, itm_name, anm_name, bMixIn, speed, lowering_influence);
+}
+
+static void PlayBlendAnmBodycam(
+	LPCSTR name, u8 part, float speed, float power, bool bLooped, bool no_restart, LPCSTR pivot_bone, float lowering_influence)
+{
+	g_player_hud->PlayBlendAnm(name, part, speed, power, bLooped, no_restart, pivot_bone, lowering_influence);
+}
+
 #pragma optimize("s", on)
 void Bodycam::script_register(lua_State* L)
 {
@@ -241,7 +309,12 @@ void Bodycam::script_register(lua_State* L)
 		def("set_float", &Bodycam::SetFloat), def("get_bool", &bodycam_get_bool), def("set_bool", &Bodycam::SetBool),
 		def("apply_preset", &Bodycam::ApplyPreset), def("set_viewmodel_profile", &bodycam_set_viewmodel_profile),
 		def("clear_viewmodel_profile", &bodycam_clear_viewmodel_profile), def("dump", &Bodycam::DumpState),
-		def("get_bindings", &bodycam_get_bindings), def("list_dir", &bodycam_list_dir), def("drives", &bodycam_drives),
-		def("file_exists", &bodycam_file_exists), def("read_file", &bodycam_read_file), def("write_file", &bodycam_write_file),
-		def("copy_file", &bodycam_copy_file), def("remove_file", &bodycam_remove_file)];
+		def("get_regrip_actions", &bodycam_get_regrip_actions), def("get_bindings", &bodycam_get_bindings),
+		def("list_dir", &bodycam_list_dir), def("drives", &bodycam_drives), def("file_exists", &bodycam_file_exists),
+		def("read_file", &bodycam_read_file), def("write_file", &bodycam_write_file), def("copy_file", &bodycam_copy_file),
+		def("remove_file", &bodycam_remove_file)];
+	module(L, "level")[def("queue_actor_camera_delta", &queue_actor_camera_delta), def("queue_actor_mouse_look", &queue_actor_mouse_look),
+		def("poll_actor_camera_delta", &poll_actor_camera_delta, pure_out_value<2>() + pure_out_value<3>()),
+		def("cancel_actor_camera_delta", &cancel_actor_camera_delta)];
+	module(L, "game")[def("play_hud_motion_bodycam", &PlayHudMotionBodycam), def("play_hud_anm_bodycam", &PlayBlendAnmBodycam)];
 }

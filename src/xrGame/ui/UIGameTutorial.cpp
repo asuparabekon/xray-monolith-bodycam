@@ -100,6 +100,26 @@ CUISequencer::CUISequencer()
 }
 
 extern BOOL g_bootComplete;
+
+// game_tutorials.xml goes through the DXML Lua hook (about 100 ms); Start reuses it once boot is complete
+static CUIXml tutorials_xml;
+static bool tutorials_xml_loaded = false;
+
+static void load_tutorials_xml()
+{
+    tutorials_xml_loaded = true;
+    tutorials_xml.ClearInternal();
+    tutorials_xml.Load(CONFIG_PATH, UI_PATH, "game_tutorials.xml");
+}
+
+// Parse the tutorials during the load tail, after scripts registered their DXML handlers, as the
+// "press any key" sequencer already does; otherwise the first tutorial (campfire) stalls gameplay.
+void CUISequencer::PreloadXml()
+{
+    if (!tutorials_xml_loaded)
+        load_tutorials_xml();
+}
+
 void CUISequencer::Start(LPCSTR tutor_name)
 {
 	VERIFY(m_sequencer_items.size()==0);
@@ -110,19 +130,10 @@ void CUISequencer::Start(LPCSTR tutor_name)
 
 	m_name = tutor_name;
 
-    static CUIXml uiXml;
-    static bool uiXmlLoaded;
-    if (uiXmlLoaded && g_bootComplete)
-    {
-        uiXml.SetLocalRoot(uiXml.GetRoot());
-    }
-    else
-    {
-        uiXmlLoaded = true;
-        uiXml.ClearInternal();
-        uiXml.Load(CONFIG_PATH, UI_PATH, "game_tutorials.xml");
-        uiXml.SetLocalRoot(uiXml.GetRoot());
-    }
+    CUIXml& uiXml = tutorials_xml;
+    if (!(tutorials_xml_loaded && g_bootComplete))
+        load_tutorials_xml();
+    uiXml.SetLocalRoot(uiXml.GetRoot());
         
 
 	int items_count = uiXml.GetNodesNum(tutor_name, 0, "item");
@@ -323,6 +334,7 @@ void CUISequencer::OnFrame()
 
 void CUISequencer::OnRender()
 {
+	RENDER_SCOPE(ui_tutorial);
 	if (m_UIWindow->IsShown())
 		m_UIWindow->Draw();
 

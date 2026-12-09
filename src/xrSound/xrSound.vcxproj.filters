@@ -63,6 +63,15 @@
     <ClInclude Include="SoundRender_TargetA.h">
       <Filter>Target\OpenAL</Filter>
     </ClInclude>
+    <ClInclude Include="steam_audio.h">
+      <Filter>Target\OpenAL</Filter>
+    </ClInclude>
+    <ClInclude Include="steam_audio_internal.h">
+      <Filter>Target\OpenAL</Filter>
+    </ClInclude>
+    <ClInclude Include="steam_audio_bake_identity.h">
+      <Filter>Target\OpenAL</Filter>
+    </ClInclude>
     <ClInclude Include="SoundRender_Environment.h">
       <Filter>Environment</Filter>
     </ClInclude>
@@ -125,6 +134,30 @@
     <ClCompile Include="SoundRender_TargetA.cpp">
       <Filter>Target\OpenAL</Filter>
     </ClCompile>
+    <ClCompile Include="steam_audio.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_baked.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_debug.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_emitters.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_local.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_mixer.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_scene.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_simulation.cpp">
+      <Filter>Target\OpenAL</Filter>
+    </ClCompile>
     <ClCompile Include="SoundRender_Environment.cpp">
       <Filter>Environment</Filter>
     </ClCompile>
@@ -134,5 +167,21 @@
     <ClCompile Include="NotificationClient.cpp">
       <Filter>Core</Filter>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="audio_cache_decompress.h" />
+    <ClCompile Include="audio_cache_decompress.cpp" />
+    <ClCompile Include="audio_cache_compress.cpp" />
+    <ClCompile Include="steam_audio_bake.cpp" />
+    <ClCompile Include="steam_audio_bake_engine.cpp" />
+    <ClInclude Include="audio_cache_compress.h" />
+    <ClInclude Include="audio_cache_encode.h" />
+    <ClInclude Include="crc32c.h" />
+    <ClInclude Include="steam_audio_bake.h" />
+    <ClInclude Include="steam_audio_bake_bvh.h" />
+    <ClInclude Include="steam_audio_bake_level.h" />
+    <ClInclude Include="steam_audio_bake_planner.h" />
+    <ClInclude Include="steam_audio_bake_regions.h" />
+    <ClCompile Include="..\3rd party\zstd\zstd.c" />
   </ItemGroup>
 </Project>

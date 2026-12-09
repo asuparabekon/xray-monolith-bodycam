@@ -1,12 +1,13 @@
 #include "stdafx.h"
+#include "../../xrCore/perf_slow_event.h"
 #include "r4.h"
 #include "svp_target.h"
 #include "svp_target_size.h"
 #include "svp_stats.h"
+#include "svp_optics.h"
+#include "upscaler/upscaler.h"
 #include "../../xrEngine/igame_persistent.h"
 
-extern int ps_r__svp_flat_window;
-extern Fvector4 ps_s3ds_param_3;
 extern float ps_r__svp_adaptive_res;
 extern int ps_r__svp_adaptive_grow;
 
@@ -14,70 +15,79 @@ namespace
 {
 svp::TargetSettings target_settings()
 {
-	return {ps_r__svp_dlss != 0, ps_r__svp_flat_window && (int)ps_s3ds_param_3.y == 8,
-		ps_r__svp_adaptive_grow != 0, ps_r__svp_adaptive_res,
-		ps_r__svp_supersample, ps_r__svp_render_scale};
+	return { svp_flat_window(), ps_r__svp_adaptive_grow != 0, ps_r__svp_adaptive_res, ps_r__svp_supersample };
 }
 
+// half the main view's display height per side; UPSCALER: Device.dwHeight is the render size during the main scene
 svp::TargetFrame target_frame()
 {
-	return {Device.svp_height(), Device.dwHeight, Device.m_SecondViewport.svp_disc_applied,
-		Device.m_SecondViewport.svp_panel_aspect};
+	const u32 display = RImplementation.TargetMain->PostHeight;
+	return { display >> 1, display, Device.m_SecondViewport.svp_disc_applied, Device.m_SecondViewport.svp_panel_aspect };
 }
-}
-
-u32 svp_render_extent()
-{
-	return svp::RenderExtent(target_settings(), target_frame());
-}
-
-void svp_target_wh(u32& svp_w, u32& svp_h)
-{
-	const auto size = svp::Size(target_settings(), target_frame());
-	svp_w = size.width;
-	svp_h = size.height;
 }
 
 // pip allocate the square SVP target the first time an SVP pass runs, with PiP off this is never
-// called so the SVP RTs cost nothing, the scene render uses svp_render_extent (display-res at gate 0)
+// called so the SVP RTs cost nothing
 void CRender::EnsureTargetSVP()
 {
+	PERF_SCOPE("svp_target_prepare", "EnsureTargetSVP", Device.dwFrame);
 	if (TargetMain)
 		TargetMain->EnsureScopeShaders(); // pip load the lens glue shaders on first aim (idempotent)
-	u32 svp_w, svp_h;
-	svp_target_wh(svp_w, svp_h);
+	const auto size = svp::Size(target_settings(), target_frame());
+	const u32 svp_w = size.width;
+	const u32 svp_h = size.height;
+	const u32 old_width = TargetSVP ? TargetSVP->Width : 0;
+	const u32 old_height = TargetSVP ? TargetSVP->Height : 0;
 	if (TargetSVP)
 	{
-		// pip recreate if the DLSS gate flipped (gbuffer + rt_secondVP UAV change at gate != 0) or the
-		// supersample / panel-aspect changed the size, so r__svp_supersample applies live (no vid_restart)
-		const bool gate_ok = ((ps_r__svp_dlss != 0) == TargetSVP->m_svp_dlss_built);
-		const bool size_ok = (TargetSVP->Width == svp_w && TargetSVP->Height == svp_h);
-		if (gate_ok && size_ok)
+		// pip recreate if the supersample / panel-aspect changed the size, so r__svp_supersample applies live (no vid_restart)
+		if (TargetSVP->Width == svp_w && TargetSVP->Height == svp_h)
 			return;
-		xr_delete(TargetSVP);
+		{
+			PERF_SCOPE("svp_target_release", "EnsureTargetSVP", Device.dwFrame);
+			xr_delete(TargetSVP);
+		}
 	}
-	TargetSVP = xr_new<CRenderTarget>("svp", svp_w, svp_h);
+	{
+		PERF_SCOPE("svp_target_allocate", "EnsureTargetSVP", Device.dwFrame);
+		TargetSVP = xr_new<CRenderTarget>("svp", svp_w, svp_h);
+	}
+	if (perf_capture::enabled())
+	{
+		static unsigned allocation_records = 0;
+		if (allocation_records++ < 128)
+			Msg("[PERF-SVP-TARGET] frame=%u old=%ux%u new=%ux%u", Device.dwFrame, old_width, old_height, svp_w, svp_h);
+	}
 	// CHK_DX is a no-op so a VRAM-exhausted creation fails silently, never keep a half-built target
-	const bool svp_rt_ok = TargetSVP->rt_secondVP && TargetSVP->rt_secondVP->pSurface
-		&& TargetSVP->rt_baseRT && TargetSVP->rt_baseRT->pRT
-		&& TargetSVP->rt_baseZB && TargetSVP->rt_baseZB->pZRT
-		&& TargetSVP->rt_Color && TargetSVP->rt_Color->pRT
-		&& TargetSVP->rt_Position && TargetSVP->rt_Position->pRT;
+	const bool svp_rt_ok = TargetSVP->rt_secondVP && TargetSVP->rt_secondVP->pSurface && TargetSVP->rt_baseRT &&
+		TargetSVP->rt_baseRT->pRT && TargetSVP->rt_baseZB && TargetSVP->rt_baseZB->pZRT && TargetSVP->rt_Color &&
+		TargetSVP->rt_Color->pRT && TargetSVP->rt_Position && TargetSVP->rt_Position->pRT;
 	if (!svp_rt_ok)
 	{
 		Msg("! [SVP-ALLOC] SVP target creation FAILED (out of VRAM?), scope pass disabled");
 		xr_delete(TargetSVP);
 		return;
 	}
-	Device.m_SecondViewport.dlss_reset_next = true; // pip DLSS history reset, SVP surface (re)created incl. res change
 	if (ps_r__svp_diag)
-		PipMsg("[SVP-ALLOC] svp=%ux%u (svp_height=%u aspect=%.2f supersample=%.2f dlss=%d)",
-			svp_w, svp_h, Device.svp_height(), Device.m_SecondViewport.svp_panel_aspect, ps_r__svp_supersample, ps_r__svp_dlss);
+		PipMsg("[SVP-ALLOC] svp=%ux%u (svp_height=%u aspect=%.2f supersample=%.2f)", svp_w, svp_h, target_frame().baseHeight,
+			Device.m_SecondViewport.svp_panel_aspect, ps_r__svp_supersample);
 }
 
-// optic epoch of the last settled disc learn, svp_disc_px belongs to this optic
+// flat-panel V-crop: (svp W/H) / panel aspect. 1 when the SVP already matches the panel (non-square path,
+// no crop needed); 1/aspect when the SVP is square (fallback)
+float svp_panel_vcrop()
+{
+	const CRenderTarget* T = RImplementation.TargetSVP;
+	const float aspect = Device.m_SecondViewport.svp_panel_aspect;
+	return (T && T->Height > 0 && aspect > 0.01f) ? ((float)T->Width / (float)T->Height) / aspect : 1.f;
+}
+
+// optic generation of the last settled disc learn, svp_disc_px belongs to this optic
 static u32 s_disc_px_epoch = 0;
-u32 svp_disc_epoch() { return s_disc_px_epoch; }
+u32 svp_disc_epoch()
+{
+	return s_disc_px_epoch;
+}
 
 // Shared by stock PiP and the Reference optical image.
 void svp_track_disc(u32 width, u32 height)
@@ -105,27 +115,23 @@ void svp_track_disc(u32 width, u32 height)
 		toPx(ei, ix, iy);
 		const float disc = 2.0f * sqrtf((ix - cx) * (ix - cx) + (iy - cy) * (iy - cy)); // on-screen disc diameter px
 		// weapon raise factor, 1 only when fully aimed, gates learning to the settled pose
-		const float rot = (g_pGamePersistent && g_pGamePersistent->m_pGShaderConstants)
-			? g_pGamePersistent->m_pGShaderConstants->hud_params.x
-			: 0.f;
-		// subscribe to the optic epoch, a swap under the jump threshold still re-learns the
-		// new optic's disc, the epoch is consumed only after a settled re-learn
-		const bool disc_epoch_swap = (vpd.svp_optic_epoch != s_disc_px_epoch);
+		const float rot =
+			(g_pGamePersistent && g_pGamePersistent->m_pGShaderConstants) ? g_pGamePersistent->m_pGShaderConstants->hud_params.x : 0.f;
+		// the settled disc of the current optic, the epoch is consumed by the settled learn; the target
+		// applies it only at ADS-in or an optic swap, so following every settled frame never resizes mid-ADS
 		if (disc > 1.f && disc == disc && rot > 0.999f) // settled, ignore NaN / degenerate
 		{
 			float& latched = vpd.svp_disc_px;
-			const float prev_latched = latched;
-			if (latched <= 0.f || disc > latched + 24.f || disc_epoch_swap) // first settle, a jump, or an optic swap
-				latched = disc;
-			else if (disc < latched * 0.85f) // big drop, swapped to a smaller optic
-				latched = disc;
-			if (latched != prev_latched)
+			const u32 optic = vpd.RenderOpticConfig().generation;
+			const bool relearn = latched <= 0.f || optic != s_disc_px_epoch; // first settle or a new optic
+			latched = disc;
+			if (relearn)
 			{
 				if (ps_r__svp_stats)
-					++svp_stats_disc_latch;
+					++svp_counters.disc_latch;
 				svp_ledger_disc_latch = 1;
 			} // overlay + ledger proof the latch moved
-			s_disc_px_epoch = vpd.svp_optic_epoch;
+			s_disc_px_epoch = optic;
 		}
 		static u32 s_svpres_t = 0;
 		if (ps_r__svp_diag && disc > 1.f && Device.dwTimeGlobal - s_svpres_t > 700)
@@ -139,3 +145,156 @@ void svp_track_disc(u32 width, u32 height)
 		}
 	}
 }
+
+// set all per-viewport camera globals from an explicit view/proj/proj_hud
+// called by SetActive, the main path still uses on_idle
+void CRender::SetMatrices(Fmatrix view, Fmatrix projection, Fmatrix projection_hud)
+{
+	Device.mView.set(view);
+	Device.mProject.set(projection);
+	Device.mProjectHud.set(projection_hud);
+	Device.mFullTransform.mul(Device.mProject, Device.mView);
+	Device.mFullTransformHud.mul(Device.mProjectHud, Device.mView);
+
+	Device.mInvView.invert(view);
+	Device.mInvProject.invert(projection);
+	Device.mInvProjectHud.invert(projection_hud);
+	D3DXMatrixInverse((D3DXMATRIX*)&Device.mInvFullTransform, 0, (D3DXMATRIX*)&Device.mFullTransform);
+
+	Device.vCameraPosition = Device.mInvView.c;
+	Device.vCameraDirection = Device.mInvView.k;
+	Device.vCameraTop = Device.mInvView.j;
+	Device.vCameraRight = Device.mInvView.i;
+
+	Device.vCameraPosition_saved.set(Device.vCameraPosition);
+	Device.mView_saved.set(Device.mView);
+	Device.mProject_saved.set(Device.mProject);
+	Device.mFullTransform_saved.set(Device.mFullTransform);
+
+	float fFov, fAspect, _;
+	projection.decompose_projection(fFov, fAspect, _, _);
+	Device.fFOV = rad2deg(fFov);
+	Device.fASPECT = fAspect;
+
+	Device.m_pRender->SetCacheXform(Device.mView, Device.mProject);
+	Device.prepare_matrices();
+}
+
+void CRender::ResetSVPHistory()
+{
+	if (TargetMain)
+		TargetMain->m_taa_seed_history = true;
+	if (TargetSVP)
+		TargetSVP->m_taa_seed_history = true;
+
+	if (TargetSVP)
+	{
+		Device.matrices_previous[1] = Device.matrices[1];
+		TargetSVP->Matrix_current.set(Device.matrices[1].mProject);
+		TargetSVP->Matrix_previous.set(Device.matrices[1].mProject);
+		TargetSVP->Position_previous.set(Device.m_SecondViewport.svp_cam_pos);
+
+		// invalid depth rejects every old screen space sample
+		if (TargetSVP->rt_ssfx_prevPos)
+		{
+			FLOAT invalid_depth[4] = { 0.f, 0.f, -0.001f, 0.f };
+			HW.pContext->ClearRenderTargetView(TargetSVP->rt_ssfx_prevPos->pRT, invalid_depth);
+		}
+		if (TargetSVP->rt_ssfx_ao)
+		{
+			FLOAT neutral_ao[4] = { 1.f, 1.f, 1.f, 1.f };
+			HW.pContext->ClearRenderTargetView(TargetSVP->rt_ssfx_ao->pRT, neutral_ao);
+		}
+		if (TargetSVP->rt_ssfx_il)
+		{
+			FLOAT neutral_il[4] = { 0.f, 0.f, 0.f, 1.f };
+			HW.pContext->ClearRenderTargetView(TargetSVP->rt_ssfx_il->pRT, neutral_il);
+		}
+		if (TargetSVP->rt_ssfx_ssr)
+		{
+			FLOAT neutral_ssr[4] = { 0.f, 0.f, 0.f, 1.f };
+			HW.pContext->ClearRenderTargetView(TargetSVP->rt_ssfx_ssr->pRT, neutral_ssr);
+		}
+
+		if (TargetSVP->rt_ssfx_water && g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+		{
+			const Fvector3& fc = g_pGamePersistent->Environment().CurrentEnv->fog_color;
+			FLOAT neutral_water[4] = { fc.x, fc.y, fc.z, 1.f };
+			HW.pContext->ClearRenderTargetView(TargetSVP->rt_ssfx_water->pRT, neutral_water);
+		}
+	}
+}
+
+#if USE_DX11
+// surface_set recreates the shader view, so an alias that already holds this surface is skipped:
+// it keeps a reference, so an equal pointer is the same live resource.
+void CRenderTarget::RemapTextures()
+{
+	for (auto& r : RenderTargetRemaps)
+		if (!r.first->surface_is(r.second->pSurface))
+			r.first->surface_set(r.second->pSurface);
+}
+
+void CRenderTarget::SetActive(bool force)
+{
+	const bool isMain = this == RImplementation.TargetMain;
+	// UPSCALER: the main view is in its render-size scene stage or, after the upscale, its display-size post stage
+	const bool post = Upscaler::Activate(*this, isMain);
+	const u32 width = post ? PostWidth : Width;
+	const u32 height = post ? PostHeight : Height;
+	if (isMain)
+	{
+		// main restores from the persistent swapchain RTV/DSV, not HW.pBaseRT, which SetActive
+		// clobbers per target so re-reading it would capture the SVP RT and freeze the screen
+		// UPSCALER: an upscaled scene has its own base targets
+		baseRT = rt_baseRT && !post ? rt_baseRT->pRT : HW.secret_pBaseRT;
+		baseZB = rt_baseZB && !post ? rt_baseZB->pZRT : HW.secret_pBaseZB;
+	}
+	HW.pBaseRT = baseRT;
+	HW.pBaseZB = baseZB;
+
+	if (!force && RImplementation.Target == this)
+	{
+		RemapTextures();
+		return;
+	}
+
+	auto m = Device.matrices[isMain ? 0 : 1];
+	if (isMain && !post)
+		Upscaler::Jitter(m.mProject, m.mProjectHud);
+	if (g_pGamePersistent)
+	{
+		g_pGamePersistent->m_pGShaderConstants->hud_params.w = !isMain;
+		Device.m_SecondViewport.m_render_pass_is_svp = !isMain;
+		RImplementation.SetMatrices(m.mView, m.mProject, m.mProjectHud);
+		if (isMain && !post)
+			Upscaler::ApplyPreviousJitter();
+		if (isMain) // F8: the main HUD transform pairs with HUD-frame matrices
+			Device.mFullTransformHud.mul(Device.mProjectHud, Device.mViewHud);
+	}
+	RImplementation.Target = this;
+
+	RImplementation.ViewBase.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+
+	Device.dwWidth = width;
+	Device.dwHeight = height;
+	Device.fASPECT = (float)height / (float)width;
+	Device.fWidth_2 = width >> 1;
+	Device.fHeight_2 = height >> 1;
+
+	// the bind cache keys on STextureList/CTexture identity (R_Backend set_Textures), so the
+	// surface_set remap below is invisible to it, a full invalidate forces every RT/texture/
+	// matrix/constant to re-bind for this viewport (non-MT calls RCache.Invalidate here too)
+	RCache.Invalidate();
+
+	// point the stock-named textures at this viewport's RTs (restore for the main)
+	RemapTextures();
+
+	set_viewport_size(HW.pContext, (float)width, (float)height);
+	RCache.set_RT(baseRT, 0);
+	RCache.set_RT(nullptr, 1);
+	RCache.set_RT(nullptr, 2);
+	RCache.set_RT(nullptr, 3);
+	RCache.set_ZB(baseZB);
+}
+#endif

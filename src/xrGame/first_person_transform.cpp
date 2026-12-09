@@ -58,7 +58,7 @@ struct ScriptPose
 struct SourceRef
 {
 	Source source = Source::Invalid;
-	s16 slot = -1;
+	int slot = -1;
 	shared_str bone;
 };
 
@@ -182,7 +182,7 @@ bool ResolveHudBone(const SourceRef& ref, Pose& pose)
 		return false;
 
 	Fmatrix transform;
-	transform.mul_43(item->m_item_transform, item->m_model->LL_GetTransform(bone_id));
+	transform.mul_43(Device.hud_frame_to_world(item->m_item_transform), item->m_model->LL_GetTransform(bone_id));
 	SetPose(pose, transform, g_providers.hud[ref.slot].item.generation);
 	return pose.valid;
 }
@@ -196,10 +196,17 @@ bool ResolveHudPoint(Source source, s16 slot, Pose& pose)
 	Pose* requested = nullptr;
 	switch (source)
 	{
-	case Source::HudFirePoint: requested = &set.fire_point; break;
-	case Source::HudFirePoint2: requested = &set.fire_point2; break;
-	case Source::HudShellPoint: requested = &set.shell_point; break;
-	default: return false;
+	case Source::HudFirePoint:
+		requested = &set.fire_point;
+		break;
+	case Source::HudFirePoint2:
+		requested = &set.fire_point2;
+		break;
+	case Source::HudShellPoint:
+		requested = &set.shell_point;
+		break;
+	default:
+		return false;
 	}
 	if (requested->frame == Device.dwFrame)
 	{
@@ -239,10 +246,17 @@ bool ResolveWeaponPoint(Source source, Pose& pose)
 	Fvector origin;
 	switch (source)
 	{
-	case Source::WeaponFirePoint: origin = weapon->get_CurrentFirePoint(); break;
-	case Source::WeaponFirePoint2: origin = weapon->get_CurrentFirePoint2(); break;
-	case Source::WeaponShellPoint: origin = weapon->get_LastSP(); break;
-	default: return false;
+	case Source::WeaponFirePoint:
+		origin = weapon->get_CurrentFirePoint();
+		break;
+	case Source::WeaponFirePoint2:
+		origin = weapon->get_CurrentFirePoint2();
+		break;
+	case Source::WeaponShellPoint:
+		origin = weapon->get_LastSP();
+		break;
+	default:
+		return false;
 	}
 
 	SetPose(pose, MakeRayPose(origin, weapon->get_LastFD()), g_providers.generation);
@@ -257,24 +271,42 @@ bool Resolve(const SourceRef& ref, Pose& pose)
 
 	switch (ref.source)
 	{
-	case Source::AimCamera: pose = g_providers.aim_camera; break;
-	case Source::VisualCamera: pose = g_providers.visual_camera; break;
-	case Source::BaseCamera: pose = g_providers.base_camera; break;
-	case Source::CameraDelta: pose = g_providers.camera_delta; break;
-	case Source::ViewmodelDelta: pose = g_providers.viewmodel_delta; break;
-	case Source::HudRoot: pose = g_providers.hud[ref.slot].root; break;
-	case Source::HudItem: pose = g_providers.hud[ref.slot].item; break;
+	case Source::AimCamera:
+		pose = g_providers.aim_camera;
+		break;
+	case Source::VisualCamera:
+		pose = g_providers.visual_camera;
+		break;
+	case Source::BaseCamera:
+		pose = g_providers.base_camera;
+		break;
+	case Source::CameraDelta:
+		pose = g_providers.camera_delta;
+		break;
+	case Source::ViewmodelDelta:
+		pose = g_providers.viewmodel_delta;
+		break;
+	case Source::HudRoot:
+		pose = g_providers.hud[ref.slot].root;
+		break;
+	case Source::HudItem:
+		pose = g_providers.hud[ref.slot].item;
+		break;
 	case Source::HudFirePoint:
 	case Source::HudFirePoint2:
-	case Source::HudShellPoint: return ResolveHudPoint(ref.source, ref.slot, pose);
-	case Source::HudBone: return ResolveHudBone(ref, pose);
+	case Source::HudShellPoint:
+		return ResolveHudPoint(ref.source, ref.slot, pose);
+	case Source::HudBone:
+		return ResolveHudBone(ref, pose);
 	case Source::WeaponFirePoint:
 	case Source::WeaponFirePoint2:
-	case Source::WeaponShellPoint: return ResolveWeaponPoint(ref.source, pose);
+	case Source::WeaponShellPoint:
+		return ResolveWeaponPoint(ref.source, pose);
 	case Source::Sight:
 		pose = IsRecent(g_providers.hud[SCOPE_ATTACH_IDX].item) ? g_providers.hud[SCOPE_ATTACH_IDX].item : g_providers.hud[0].item;
 		break;
-	default: return false;
+	default:
+		return false;
 	}
 	return IsRecent(pose);
 }
@@ -283,7 +315,7 @@ bool ReadPose(LPCSTR source, int slot, LPCSTR bone, ScriptPose& output)
 {
 	SourceRef ref;
 	ref.source = ParseSource(source);
-	ref.slot = static_cast<s16>(slot);
+	ref.slot = slot;
 	ref.bone = bone ? bone : "";
 	Pose pose;
 	if (!Resolve(ref, pose))
@@ -367,7 +399,7 @@ void PublishHud(player_hud& hud)
 	{
 		HudPoseSet& set = g_providers.hud[slot];
 		if (slot < kHudRootSlots)
-			SetPose(set.root, slot == 0 ? hud.m_transform : hud.m_transform_2, g_providers.generation);
+			SetPose(set.root, Device.hud_frame_to_world(slot == 0 ? hud.m_transform : hud.m_transform_2), g_providers.generation);
 
 		attachable_hud_item* item = hud.attached_item(slot);
 		if (!item || !item->m_model)
@@ -376,7 +408,7 @@ void PublishHud(player_hud& hud)
 			continue;
 		}
 
-		SetPose(set.item, item->m_item_transform, g_providers.generation);
+		SetPose(set.item, Device.hud_frame_to_world(item->m_item_transform), g_providers.generation);
 		// Point poses are computed lazily after this HUD transform is published.
 		set.fire_point = set.fire_point2 = set.shell_point = Pose();
 	}

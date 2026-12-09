@@ -9,7 +9,8 @@ namespace BodycamReference
 {
 struct AdditivePose
 {
-	Vector position{}, scaleDelta{};
+	Vector position{};
+	Vector scaleDelta{};
 	Quaternion rotation{ 0, 0, 0, 1 };
 };
 using AnimationCurves = std::map<std::string, float, std::less<>>;

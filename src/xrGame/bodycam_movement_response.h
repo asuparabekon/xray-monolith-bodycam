@@ -6,6 +6,10 @@ namespace Bodycam
 {
 struct MovementInertiaSettings;
 
+// The character controller's top speed is the control acceleration over this
+// (CPHMovementControl::Calculate).
+constexpr float kAccelPerSpeed = 10.f;
+
 struct MovementInertiaState
 {
 	bool initialized = false;

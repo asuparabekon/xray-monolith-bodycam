@@ -5,7 +5,6 @@
 
 dx10ConstantBuffer& R_constants::GetCBuffer(R_constant* C, BufferType BType)
 {
-	PROF_EVENT("R_constants::GetCBuffer");
 	if (BType == BT_PixelBuffer)
 	{
 		//	Decode index
@@ -95,7 +94,6 @@ static void verify_cb_stage(const char* stage, ref_cbuffer* slots, u32 i)
 
 void R_constants::flush_cache()
 {
-	PROF_EVENT("R_constants::flush_cache");
 	extern int ps_r__cb_dirty_list;
 	const int mode = ps_r__cb_dirty_list;
 
@@ -112,7 +110,6 @@ void R_constants::flush_cache()
 		if (mode < 2)
 			return;
 	}
-
 	for (int i = 0; i < CBackend::MaxCBuffers; ++i)
 	{
 		if (mode)

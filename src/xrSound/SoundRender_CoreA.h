@@ -57,8 +57,8 @@ class CSoundRender_CoreA : public CSoundRender_Core
 	LPALEFFECTFV alEffectfv{};
 	LPALGETEFFECTI alGetEffecti{};
 	LPALGETEFFECTIV alGetEffectiv{};
-	LPALGETEFFECTF alGetEffectf;
-	LPALGETEFFECTFV alGetEffectfv;
+	LPALGETEFFECTF alGetEffectf{};
+	LPALGETEFFECTFV alGetEffectfv{};
 	/* Auxiliary Effect Slot object functions */
 	LPALGENAUXILIARYEFFECTSLOTS alGenAuxiliaryEffectSlots{};
 	LPALDELETEAUXILIARYEFFECTSLOTS alDeleteAuxiliaryEffectSlots{};
@@ -98,7 +98,8 @@ public:
 
 	virtual void set_master_volume(float f);
 
-	virtual const Fvector& listener_position() { return Listener.position; }
+	const Fvector& render_listener_position() override { return Listener.position; }
+	bool get_output_loudness(float& momentary, float& short_term, float& peak) override;
 
 	// EFX listener
 	void set_listener(const CSoundRender_Environment& env);

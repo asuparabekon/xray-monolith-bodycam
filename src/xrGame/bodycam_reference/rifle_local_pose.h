@@ -17,7 +17,8 @@ struct RifleFoldedKey
 struct RifleFoldedCurve
 {
 	std::string name;
-	bool constantBefore = false, constantAfter = false;
+	bool constantBefore = false;
+	bool constantAfter = false;
 	std::vector<RifleFoldedKey> keys;
 };
 struct RifleLocalResult

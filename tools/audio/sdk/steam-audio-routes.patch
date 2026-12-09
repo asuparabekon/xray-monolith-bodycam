@@ -1,0 +1,2149 @@
+diff --git a/core/build/radeonrays.patch b/core/build/radeonrays.patch
+index 2a88295..656844c 100644
+--- a/core/build/radeonrays.patch
++++ b/core/build/radeonrays.patch
+@@ -43,3 +43,445 @@ index 0e89fb6..b918240 100644
+      else
+          kind "SharedLib"
+      end
++
++diff --git a/RadeonRays/src/kernels/CL/bvh.cl b/RadeonRays/src/kernels/CL/bvh.cl
++index f19fc35..2de0f21 100644
++--- a/RadeonRays/src/kernels/CL/bvh.cl
+++++ b/RadeonRays/src/kernels/CL/bvh.cl
++@@ -36,8 +36,8 @@ DEFINES
++ /*************************************************************************
++  TYPE DEFINITIONS
++  **************************************************************************/
++-#define STARTIDX(x)     (((int)(x->pmin.w)))
++-#define LEAFNODE(x)     (((x).pmin.w) != -1.f)
+++#define STARTIDX(x)     (as_int(x->pmin.w))
+++#define LEAFNODE(x)     (as_int((x).pmin.w) != -1)
++ 
++ typedef struct 
++ {
++@@ -147,7 +147,7 @@ void IntersectSceneClosest(SceneData const* scenedata,  ray const* r, Intersecti
++             if (LEAFNODE(node))
++             {
++                 IntersectLeafClosest(scenedata, &node, r, isect);
++-                idx = (int)(node.pmax.w);
+++                idx = as_int(node.pmax.w);
++             }
++             // Traverse child nodes otherwise.
++             else
++@@ -157,7 +157,7 @@ void IntersectSceneClosest(SceneData const* scenedata,  ray const* r, Intersecti
++         }
++         else
++         {
++-            idx = (int)(node.pmax.w);
+++            idx = as_int(node.pmax.w);
++         }
++     };
++ }
++@@ -185,7 +185,7 @@ bool IntersectSceneAny(SceneData const* scenedata,  ray const* r)
++                 }
++                 else
++                 {
++-                    idx = (int)(node.pmax.w);
+++                    idx = as_int(node.pmax.w);
++                 }
++             }
++             // Traverse child nodes otherwise.
++@@ -196,7 +196,7 @@ bool IntersectSceneAny(SceneData const* scenedata,  ray const* r)
++         }
++         else
++         {
++-            idx = (int)(node.pmax.w);
+++            idx = as_int(node.pmax.w);
++         }
++     };
++ 
++diff --git a/RadeonRays/src/kernels/CL/bvh2l.cl b/RadeonRays/src/kernels/CL/bvh2l.cl
++index 8f5119d..b6d0297 100644
++--- a/RadeonRays/src/kernels/CL/bvh2l.cl
+++++ b/RadeonRays/src/kernels/CL/bvh2l.cl
++@@ -42,9 +42,9 @@ TYPE DEFINITIONS
++ 
++ 
++ 
++-#define STARTIDX(x)     (((int)(x->pmin.w)))
++-#define SHAPEIDX(x)     (((int)(x.pmin.w)))
++-#define LEAFNODE(x)     (((x).pmin.w) != -1.f)
+++#define STARTIDX(x)     (as_int(x->pmin.w))
+++#define SHAPEIDX(x)     (as_int(x.pmin.w))
+++#define LEAFNODE(x)     (as_int((x).pmin.w) != -1)
++ 
++ typedef struct
++ {
++@@ -155,7 +155,7 @@ bool IntersectSceneClosest2L(SceneData* scenedata, ray* r, Intersection* isect)
++                     }
++ 
++                     // And goto next node
++-                    idx = (int)(node.pmax.w);
+++                    idx = as_int(node.pmax.w);
++                 }
++                 else
++                 {
++@@ -208,7 +208,7 @@ bool IntersectSceneClosest2L(SceneData* scenedata, ray* r, Intersection* isect)
++         else
++         {
++             // We missed the node, goto next one
++-            idx = (int)(node.pmax.w);
+++            idx = as_int(node.pmax.w);
++         }
++ 
++         // Here check if we ended up traversing bottom level BVH
++@@ -216,7 +216,7 @@ bool IntersectSceneClosest2L(SceneData* scenedata, ray* r, Intersection* isect)
++         if (idx == -1 && topidx != -1)
++         {
++             //  Proceed to next top level node
++-            idx = (int)(scenedata->nodes[topidx].pmax.w);
+++            idx = as_int(scenedata->nodes[topidx].pmax.w);
++             // Set topidx
++             topidx = -1;
++             // Restore ray here
++@@ -259,7 +259,7 @@ bool IntersectSceneAny2L(SceneData* scenedata, ray* r)
++                     if (IntersectLeafAny(scenedata, &node, r))
++                         return true;
++                     // And goto next node
++-                    idx = (int)(node.pmax.w);
+++                    idx = as_int(node.pmax.w);
++                 }
++                 else
++                 {
++@@ -313,7 +313,7 @@ bool IntersectSceneAny2L(SceneData* scenedata, ray* r)
++         else
++         {
++             // We missed the node, goto next one
++-            idx = (int)(node.pmax.w);
+++            idx = as_int(node.pmax.w);
++         }
++ 
++         // Here check if we ended up traversing bottom level BVH
++@@ -321,7 +321,7 @@ bool IntersectSceneAny2L(SceneData* scenedata, ray* r)
++         if (idx == -1 && topidx != -1)
++         {
++             //  Proceed to next top level node
++-            idx = (int)(scenedata->nodes[topidx].pmax.w);
+++            idx = as_int(scenedata->nodes[topidx].pmax.w);
++             // Set topidx
++             topidx = -1;
++             // Restore ray here
++diff --git a/RadeonRays/src/kernels/GLSL/bvh.comp b/RadeonRays/src/kernels/GLSL/bvh.comp
++index 0581aed..f528e09 100644
++--- a/RadeonRays/src/kernels/GLSL/bvh.comp
+++++ b/RadeonRays/src/kernels/GLSL/bvh.comp
++@@ -191,8 +191,8 @@ void IntersectClosestRC()
++ }
++ 
++ 
++-#define STARTIDX(x)     ((int(x.pmin.w)))
++-#define LEAFNODE(x)     (((x).pmin.w) != -1.f)
+++#define STARTIDX(x)     ((floatBitsToInt(x.pmin.w)))
+++#define LEAFNODE(x)     (floatBitsToInt((x).pmin.w) != -1)
++ 
++ bool IntersectBox(in ray r, in vec3 invdir, in bbox box, in float maxt)
++ {
++@@ -322,7 +322,7 @@ bool IntersectSceneAny( in ray r )
++                 }
++                 else
++                 {
++-                    idx = int(node.pmax.w);
+++                    idx = floatBitsToInt(node.pmax.w);
++                 }
++             }
++             // Traverse child nodes otherwise.
++@@ -333,7 +333,7 @@ bool IntersectSceneAny( in ray r )
++         }
++         else
++         {
++-            idx = int(node.pmax.w);
+++            idx = floatBitsToInt(node.pmax.w);
++         }
++     };
++ 
++@@ -363,7 +363,7 @@ void IntersectSceneClosest( in ray r, inout Intersection isect)
++             if (LEAFNODE(node))
++             {
++                 IntersectLeafClosest( node, r, isect );
++-                idx = int(node.pmax.w);
+++                idx = floatBitsToInt(node.pmax.w);
++             }
++             // Traverse child nodes otherwise.
++             else
++@@ -373,7 +373,7 @@ void IntersectSceneClosest( in ray r, inout Intersection isect)
++         }
++         else
++         {
++-            idx = int(node.pmax.w);
+++            idx = floatBitsToInt(node.pmax.w);
++         }
++     };
++ }
++diff --git a/RadeonRays/src/kernels/GLSL/bvh2l.comp b/RadeonRays/src/kernels/GLSL/bvh2l.comp
++index 45053b9..83e20b4 100644
++--- a/RadeonRays/src/kernels/GLSL/bvh2l.comp
+++++ b/RadeonRays/src/kernels/GLSL/bvh2l.comp
++@@ -197,9 +197,9 @@ void IntersectClosestRC2L()
++ }
++ 
++ 
++-#define STARTIDX(x)     ((int(x.pmin.w)))
++-#define SHAPEIDX(x)     ((int(x.pmin.w)))
++-#define LEAFNODE(x)     ((x.pmin.w) != -1.f)
+++#define STARTIDX(x)     ((floatBitsToInt(x.pmin.w)))
+++#define SHAPEIDX(x)     ((floatBitsToInt(x.pmin.w)))
+++#define LEAFNODE(x)     (floatBitsToInt(x.pmin.w) != -1)
++ 
++ vec3 transform_point(in vec3 p, in vec4 m0, in vec4 m1, in vec4 m2, in vec4 m3)
++ {
++@@ -359,7 +359,7 @@ bool IntersectSceneAny2L(in ray r)
++                     IntersectLeafAny(node, r);
++ 
++                     // And goto next node
++-                    idx = int(node.pmax.w);
+++                    idx = floatBitsToInt(node.pmax.w);
++                 }
++                 else
++                 {
++@@ -412,7 +412,7 @@ bool IntersectSceneAny2L(in ray r)
++         else
++         {
++             // We missed the node, goto next one
++-            idx = int(node.pmax.w);
+++            idx = floatBitsToInt(node.pmax.w);
++         }
++ 
++         // Here check if we ended up traversing bottom level BVH
++@@ -420,7 +420,7 @@ bool IntersectSceneAny2L(in ray r)
++         if (idx == -1 && topidx != -1)
++         {
++             //  Proceed to next top level node
++-            idx = int(Nodes[topidx].pmax.w);
+++            idx = floatBitsToInt(Nodes[topidx].pmax.w);
++             // Set topidx
++             topidx = -1;
++             // Restore ray here
++@@ -472,7 +472,7 @@ void IntersectSceneClosest2L(in ray r, inout Intersection isect)
++                     IntersectLeafClosest(  node, r, shapeid, isect );
++ 
++                     // And goto next node
++-                    idx = int(node.pmax.w);
+++                    idx = floatBitsToInt(node.pmax.w);
++                 }
++                 else
++                 {
++@@ -525,7 +525,7 @@ void IntersectSceneClosest2L(in ray r, inout Intersection isect)
++         else
++         {
++             // We missed the node, goto next one
++-            idx = int(node.pmax.w);
+++            idx = floatBitsToInt(node.pmax.w);
++         }
++ 
++         // Here check if we ended up traversing bottom level BVH
++@@ -533,7 +533,7 @@ void IntersectSceneClosest2L(in ray r, inout Intersection isect)
++         if (idx == -1 && topidx != -1)
++         {
++             //  Proceed to next top level node
++-            idx = int(Nodes[topidx].pmax.w);
+++            idx = floatBitsToInt(Nodes[topidx].pmax.w);
++             // Set topidx
++             topidx = -1;
++             // Restore ray here
++diff --git a/RadeonRays/src/translator/plain_bvh_translator.cpp b/RadeonRays/src/translator/plain_bvh_translator.cpp
++index 2fab808..076e8fd 100644
++--- a/RadeonRays/src/translator/plain_bvh_translator.cpp
+++++ b/RadeonRays/src/translator/plain_bvh_translator.cpp
++@@ -26,11 +26,29 @@ THE SOFTWARE.
++ #include "../except/except.h"
++ 
++ #include <cassert>
+++#include <cstring>
+++#include <cstdint>
++ #include <stack>
++ #include <iostream>
++ 
++ namespace RadeonRays
++ {
+++    // Keep all 32 index bits in the unused bounding-box lanes.
+++    // Numeric float conversions lose links once a tree exceeds 2^24 nodes.
+++    static float EncodeIndex(int32_t value)
+++    {
+++        float bits;
+++        static_assert(sizeof(bits) == sizeof(value), "index storage size");
+++        std::memcpy(&bits, &value, sizeof(bits));
+++        return bits;
+++    }
+++    static int32_t DecodeIndex(float bits)
+++    {
+++        int32_t value;
+++        std::memcpy(&value, &bits, sizeof(value));
+++        return value;
+++    }
+++
++     void PlainBvhTranslator::Process(Bvh& bvh)
++     {
++         // WARNING: this is crucial in order for the nodes not to migrate in memory as push_back adds nodes
++@@ -49,27 +67,27 @@ namespace RadeonRays
++         ProcessNode(bvh.m_root);
++ 
++         // Set next ptr
++-        nodes_[rootidx].bounds.pmax.w = -1;
+++        nodes_[rootidx].bounds.pmax.w = EncodeIndex(-1);
++ 
++         //
++         for (int i = rootidx; i < (int)nodes_.size(); ++i)
++         {
++-            if (nodes_[i].bounds.pmin.w != -1.f)
+++            if (DecodeIndex(nodes_[i].bounds.pmin.w) != -1)
++             {
++                 nodes_[i + 1].bounds.pmax.w = nodes_[i].bounds.pmin.w;
++-                nodes_[(int)(nodes_[i].bounds.pmin.w)].bounds.pmax.w = nodes_[i].bounds.pmax.w;
+++                nodes_[DecodeIndex(nodes_[i].bounds.pmin.w)].bounds.pmax.w = nodes_[i].bounds.pmax.w;
++             }
++         }
++ 
++         for (int i = rootidx; i < (int)nodes_.size(); ++i)
++         {
++-            if (nodes_[i].bounds.pmin.w == -1.f)
+++            if (DecodeIndex(nodes_[i].bounds.pmin.w) == -1)
++             {
++-                nodes_[i].bounds.pmin.w = (float)extra_[i];
+++                nodes_[i].bounds.pmin.w = EncodeIndex(extra_[i]);
++             }
++             else
++             {
++-                nodes_[i].bounds.pmin.w = -1.f;
+++                nodes_[i].bounds.pmin.w = EncodeIndex(-1);
++             }
++         }
++     }
++@@ -82,26 +100,26 @@ namespace RadeonRays
++         ProcessNode(bvh.m_root);
++ 
++         // Set next ptr
++-        nodes_[root_].bounds.pmax.w = -1;
+++        nodes_[root_].bounds.pmax.w = EncodeIndex(-1);
++ 
++         for (int j = root_; j < root_ + bvh.m_nodecnt; ++j)
++         {
++-            if (nodes_[j].bounds.pmin.w != -1.f)
+++            if (DecodeIndex(nodes_[j].bounds.pmin.w) != -1)
++             {
++                 nodes_[j + 1].bounds.pmax.w = nodes_[j].bounds.pmin.w;
++-                nodes_[(int)(nodes_[j].bounds.pmin.w)].bounds.pmax.w = nodes_[j].bounds.pmax.w;
+++                nodes_[DecodeIndex(nodes_[j].bounds.pmin.w)].bounds.pmax.w = nodes_[j].bounds.pmax.w;
++             }
++         }
++ 
++         for (int j = root_; j < root_ + bvh.m_nodecnt; ++j)
++         {
++-            if (nodes_[j].bounds.pmin.w == -1.f)
+++            if (DecodeIndex(nodes_[j].bounds.pmin.w) == -1)
++             {
++-                nodes_[j].bounds.pmin.w = (float)extra_[j];
+++                nodes_[j].bounds.pmin.w = EncodeIndex(extra_[j]);
++             }
++             else
++             {
++-                nodes_[j].bounds.pmin.w = -1.f;
+++                nodes_[j].bounds.pmin.w = EncodeIndex(-1);
++             }
++         }
++ 
++@@ -140,26 +158,26 @@ namespace RadeonRays
++             ProcessNode(bvhs[i]->m_root, offsets[i]);
++ 
++             // Set next ptr
++-            nodes_[currentroot].bounds.pmax.w = -1;
+++            nodes_[currentroot].bounds.pmax.w = EncodeIndex(-1);
++ 
++             for (int j = currentroot; j < currentroot + bvhs[i]->m_nodecnt; ++j)
++             {
++-                if (nodes_[j].bounds.pmin.w != -1.f)
+++                if (DecodeIndex(nodes_[j].bounds.pmin.w) != -1)
++                 {
++                     nodes_[j + 1].bounds.pmax.w = nodes_[j].bounds.pmin.w;
++-                    nodes_[(int)(nodes_[j].bounds.pmin.w)].bounds.pmax.w = nodes_[j].bounds.pmax.w;
+++                    nodes_[DecodeIndex(nodes_[j].bounds.pmin.w)].bounds.pmax.w = nodes_[j].bounds.pmax.w;
++                 }
++             }
++ 
++             for (int j = currentroot; j < currentroot + bvhs[i]->m_nodecnt; ++j)
++             {
++-                if (nodes_[j].bounds.pmin.w == -1.f)
+++                if (DecodeIndex(nodes_[j].bounds.pmin.w) == -1)
++                 {
++-                    nodes_[j].bounds.pmin.w = (float)extra_[j];
+++                    nodes_[j].bounds.pmin.w = EncodeIndex(extra_[j]);
++                 }
++                 else
++                 {
++-                    nodes_[j].bounds.pmin.w = -1.f;
+++                    nodes_[j].bounds.pmin.w = EncodeIndex(-1);
++                 }
++             }
++         }
++@@ -171,26 +189,26 @@ namespace RadeonRays
++         ProcessNode(bvhs[numbvhs]->m_root);
++ 
++         // Set next ptr
++-        nodes_[root_].bounds.pmax.w = -1;
+++        nodes_[root_].bounds.pmax.w = EncodeIndex(-1);
++ 
++         for (int j = root_; j < root_ + bvhs[numbvhs]->m_nodecnt; ++j)
++         {
++-            if (nodes_[j].bounds.pmin.w != -1.f)
+++            if (DecodeIndex(nodes_[j].bounds.pmin.w) != -1)
++             {
++                 nodes_[j + 1].bounds.pmax.w = nodes_[j].bounds.pmin.w;
++-                nodes_[(int)(nodes_[j].bounds.pmin.w)].bounds.pmax.w = nodes_[j].bounds.pmax.w;
+++                nodes_[DecodeIndex(nodes_[j].bounds.pmin.w)].bounds.pmax.w = nodes_[j].bounds.pmax.w;
++             }
++         }
++ 
++         for (int j = root_; j < root_ + bvhs[numbvhs]->m_nodecnt; ++j)
++         {
++-            if (nodes_[j].bounds.pmin.w == -1.f)
+++            if (DecodeIndex(nodes_[j].bounds.pmin.w) == -1)
++             {
++-                nodes_[j].bounds.pmin.w = (float)extra_[j];
+++                nodes_[j].bounds.pmin.w = EncodeIndex(extra_[j]);
++             }
++             else
++             {
++-                nodes_[j].bounds.pmin.w = -1.f;
+++                nodes_[j].bounds.pmin.w = EncodeIndex(-1);
++             }
++         }
++ 
++@@ -208,12 +226,12 @@ namespace RadeonRays
++         {
++             int startidx = n->startidx;
++             extra = startidx;
++-            node.bounds.pmin.w = -1.f;
+++            node.bounds.pmin.w = EncodeIndex(-1);
++         }
++         else
++         {
++             ProcessNode(n->lc);
++-            node.bounds.pmin.w = (float)ProcessNode(n->rc);
+++            node.bounds.pmin.w = EncodeIndex(ProcessNode(n->rc));
++         }
++ 
++         return idx;
++@@ -231,12 +249,12 @@ namespace RadeonRays
++         {
++             int startidx = n->startidx + offset;
++             extra = startidx;
++-            node.bounds.pmin.w = -1.f;
+++            node.bounds.pmin.w = EncodeIndex(-1);
++         }
++         else
++         {
++             ProcessNode(n->lc, offset);
++-            node.bounds.pmin.w = (float)ProcessNode(n->rc, offset);
+++            node.bounds.pmin.w = EncodeIndex(ProcessNode(n->rc, offset));
++         }
++ 
++         return idx;
+diff --git a/core/src/core/api_probes.cpp b/core/src/core/api_probes.cpp
+index d30795c..3c05839 100644
+--- a/core/src/core/api_probes.cpp
++++ b/core/src/core/api_probes.cpp
+@@ -320,6 +320,35 @@ void CProbeBatch::getReverb(IPLBakedDataIdentifier* identifier, int probeIndex,
+     memcpy(reverbTimes, _sourceReverbTimes->reverbTimes, Bands::kNumBands * sizeof(float));
+ }
+ 
++void CProbeBatch::copyBakedProbe(IPLint32 probeIndex, IProbeBatch* source, IPLint32 sourceIndex, IPLBakedDataIdentifier* identifier)
++{
++    if (!source || !identifier)
++        return;
++
++    auto _probeBatch = mHandle.get();
++    auto _source = static_cast<CProbeBatch*>(source)->mHandle.get();
++    if (!_probeBatch || !_source)
++        return;
++
++    const auto& _identifier = *reinterpret_cast<BakedDataIdentifier*>(identifier);
++    if (_identifier.type != BakedDataType::Reflections || !_source->hasData(_identifier))
++        return;
++
++    if (probeIndex < 0 || _probeBatch->numProbes() <= probeIndex || sourceIndex < 0 || _source->numProbes() <= sourceIndex)
++        return;
++
++    const auto& sourceData = static_cast<BakedReflectionsData&>((*_source)[_identifier]);
++    if (!_probeBatch->hasData(_identifier))
++    {
++        _probeBatch->addData(_identifier, make_unique<BakedReflectionsData>(_identifier, _probeBatch->numProbes(),
++            sourceData.hasConvolution(), sourceData.hasParametric()));
++    }
++
++    auto& dstData = static_cast<BakedReflectionsData&>((*_probeBatch)[_identifier]);
++    dstData.ensureLayers(sourceData.hasConvolution(), sourceData.hasParametric());
++    dstData.copyProbe(probeIndex, sourceData, sourceIndex);
++}
++
+ 
+ // --------------------------------------------------------------------------------------------------------------------
+ // CContext
+diff --git a/core/src/core/api_probes.h b/core/src/core/api_probes.h
+index 9e67605..3ade209 100644
+--- a/core/src/core/api_probes.h
++++ b/core/src/core/api_probes.h
+@@ -99,6 +99,8 @@ public:
+     virtual void getEnergyField(IPLBakedDataIdentifier* identifier, int probeIndex, IEnergyField* energyField) override;
+ 
+     virtual void getReverb(IPLBakedDataIdentifier* identifier, int probeIndex, float* reverbTimes) override;
++
++    virtual void copyBakedProbe(IPLint32 probeIndex, IProbeBatch* source, IPLint32 sourceIndex, IPLBakedDataIdentifier* identifier) override;
+ };
+ 
+ }
+diff --git a/core/src/core/api_validation_layer.cpp b/core/src/core/api_validation_layer.cpp
+index a55ec9a..ab42b61 100644
+--- a/core/src/core/api_validation_layer.cpp
++++ b/core/src/core/api_validation_layer.cpp
+@@ -2082,6 +2082,19 @@ public:
+ 
+         CProbeBatch::getReverb(identifier, probeIndex, reverbTimes);
+     }
++
++    virtual void copyBakedProbe(IPLint32 probeIndex, IProbeBatch* source, IPLint32 sourceIndex, IPLBakedDataIdentifier* identifier) override
++    {
++        VALIDATE(IPLint32, probeIndex, (0 <= probeIndex && probeIndex < getNumProbes()));
++        VALIDATE_POINTER(source);
++        VALIDATE_POINTER(identifier);
++        if (identifier)
++        {
++            VALIDATE_IPLBakedDataIdentifier((*identifier));
++        }
++
++        CProbeBatch::copyBakedProbe(probeIndex, source, sourceIndex, identifier);
++    }
+ };
+ 
+ 
+diff --git a/core/src/core/array_math.cpp b/core/src/core/array_math.cpp
+index 58a2352..1b8453e 100644
+--- a/core/src/core/array_math.cpp
++++ b/core/src/core/array_math.cpp
+@@ -257,7 +257,7 @@ void ArrayMath::multiplyAccumulate(int size,
+ 
+             auto y = float4::add(float4::mul(b1, x2), float4::mul(b0, float4::mul(b3, b4)));
+ 
+-            y = float4::add(y, float4::load(&outData[i]));
++            y = float4::add(y, float4::loadu(&outData[i]));
+ 
+             float4::storeu(&outData[i], y);
+         }
+diff --git a/core/src/core/baked_reflection_data.cpp b/core/src/core/baked_reflection_data.cpp
+index 2d1ab4c..347e172 100644
+--- a/core/src/core/baked_reflection_data.cpp
++++ b/core/src/core/baked_reflection_data.cpp
+@@ -16,6 +16,8 @@
+ 
+ #include "baked_reflection_data.h"
+ 
++#include <cmath>
++
+ #include "thread_pool.h"
+ 
+ namespace ipl {
+@@ -275,6 +277,45 @@ int BakedReflectionsData::numProbes() const
+     return static_cast<int>(mNeedsUpdate.size());
+ }
+ 
++void BakedReflectionsData::copyProbe(int index, const BakedReflectionsData& source, int sourceIndex)
++{
++    if (&source == this && index == sourceIndex)
++        return;
++
++    if (mHasConvolution && source.mHasConvolution)
++    {
++        mEnergyFields[index].reset();
++        if (const auto* field = source.mEnergyFields[sourceIndex].get())
++        {
++            // ceil(duration / kBinDuration) must give back exactly numBins.
++            auto order = static_cast<int>(std::lround(std::sqrt(static_cast<float>(field->numChannels())))) - 1;
++            auto copy = make_unique<EnergyField>((field->numBins() - 0.5f) * EnergyField::kBinDuration, order);
++            copy->copyFrom(*field);
++            mEnergyFields[index] = std::move(copy);
++        }
++    }
++
++    if (mHasParametric && source.mHasParametric)
++        mReverbs[index] = source.mReverbs[sourceIndex];
++
++    mNeedsUpdate[index] = source.mNeedsUpdate[sourceIndex];
++}
++
++void BakedReflectionsData::ensureLayers(bool convolution, bool parametric)
++{
++    if (convolution && !mHasConvolution)
++    {
++        mEnergyFields.resize(mNeedsUpdate.size());
++        mHasConvolution = true;
++    }
++
++    if (parametric && !mHasParametric)
++    {
++        mReverbs.resize(mNeedsUpdate.size());
++        mHasParametric = true;
++    }
++}
++
+ void BakedReflectionsData::setHasConvolution(bool hasConvolution)
+ {
+     if (!mHasConvolution && hasConvolution)
+diff --git a/core/src/core/baked_reflection_data.h b/core/src/core/baked_reflection_data.h
+index 521cf33..e4512be 100644
+--- a/core/src/core/baked_reflection_data.h
++++ b/core/src/core/baked_reflection_data.h
+@@ -92,6 +92,15 @@ public:
+ 
+     Reverb* lookupReverb(int index);
+ 
++    // Copies one probe's baked energy field and reverb from another batch's data of the same kind.
++    void copyProbe(int index, const BakedReflectionsData& source, int sourceIndex);
++
++    // Grows missing convolution/parametric storage without marking unrelated probes dirty.
++    void ensureLayers(bool convolution, bool parametric);
++
++    bool hasConvolution() const { return mHasConvolution; }
++    bool hasParametric() const { return mHasParametric; }
++
+     vector<unique_ptr<EnergyField>>& getEnergyFields() { return mEnergyFields; }
+     vector<Reverb>& getReverbs() { return mReverbs; }
+ 
+diff --git a/core/src/core/deviation.cpp b/core/src/core/deviation.cpp
+index cbd305a..e42efe1 100644
+--- a/core/src/core/deviation.cpp
++++ b/core/src/core/deviation.cpp
+@@ -51,7 +51,30 @@ float DeviationModel::evaluate(float angle, int band) const
+     }
+ }
+ 
+-// The EQ coefficients for a given total deviation angle are calculated using UTD.
++float DeviationModel::evaluatePath(const float* bends, int count, int band) const
++{
++    const auto reference = isDefault() ? evaluate(1e-8f, band) : 1.0f;
++    if (!Math::isFinite(reference) || reference <= 0.0f)
++        return 0.0f;
++    auto gain = 1.0f;
++    auto total = 0.0f;
++    for (auto i = 0; i < count; ++i)
++    {
++        if (!Math::isFinite(bends[i]) || bends[i] < 0.0f || bends[i] > Math::kPi)
++            return 0.0f;
++        total += bends[i];
++        if (isDefault())
++        {
++            const auto loss = evaluate(std::max(1e-8f, bends[i]), band) / reference;
++            gain *= std::max(0.0f, std::min(1.0f, loss));
++        }
++    }
++    if (!isDefault())
++        gain = evaluate(total, band);
++    return Math::isFinite(gain) ? gain : 0.0f;
++}
++
++// UTD attenuation for a bend angle in [0, pi].
+ // See http://www-sop.inria.fr/reves/Nicolas.Tsingos/publis/sig2001.pdf.
+ float DeviationModel::utdDeviation(float angle, int band)
+ {
+diff --git a/core/src/core/deviation.h b/core/src/core/deviation.h
+index 61a3836..1c3b520 100644
+--- a/core/src/core/deviation.h
++++ b/core/src/core/deviation.h
+@@ -37,6 +37,9 @@ public:
+ 
+     float evaluate(float angle, int band) const;
+ 
++    // Multiply the default loss for each bend. Custom callbacks receive the total angle.
++    float evaluatePath(const float* bends, int count, int band) const;
++
+ private:
+     DeviationCallback mCallback;
+     void* mUserData;
+diff --git a/core/src/core/opencl_device.cpp b/core/src/core/opencl_device.cpp
+index c7404bf..efc4c32 100644
+--- a/core/src/core/opencl_device.cpp
++++ b/core/src/core/opencl_device.cpp
+@@ -18,7 +18,10 @@
+ 
+ #include "opencl_device.h"
+ 
++#if defined(IPL_OS_WINDOWS)
+ #include <Windows.h>
++#include "library.h"
++#endif
+ 
+ #if defined(IPL_USES_TRUEAUDIONEXT)
+ #include <public/include/core/Factory.h>
+@@ -52,6 +55,18 @@ OpenCLDeviceList::OpenCLDeviceList(OpenCLDeviceType type,
+ 
+ void OpenCLDeviceList::enumerateOpenCL(OpenCLDeviceType type)
+ {
++#if defined(IPL_OS_WINDOWS)
++    // OpenCL.dll is delay-loaded. Without an OpenCL runtime, the first OpenCL call would
++    // raise an unhandled delay-load exception instead of reporting that there is no device.
++    // Same search as the delay-load hook in library.cpp: next to phonon.dll, then the default.
++    auto openCL = Library::load("OpenCL.dll");
++    if (!openCL)
++        openCL = LoadLibraryA("OpenCL.dll");
++    if (!openCL)
++        throw Exception(Status::Initialization);
++    FreeLibrary(openCL);
++#endif
++
+     cl_uint numPlatforms = 0;
+     auto status = clGetPlatformIDs(0, nullptr, &numPlatforms);
+     if (status != CL_SUCCESS)
+@@ -407,10 +422,12 @@ OpenCLDevice::~OpenCLDevice()
+     clReleaseCommandQueue(mConvolutionQueue);
+     clReleaseContext(mContext);
+ 
++#if defined(IPL_USES_TRUEAUDIONEXT)
+     if (mAMF)
+     {
+         FreeLibrary(reinterpret_cast<HMODULE>(mAMF));
+     }
++#endif
+ }
+ 
+ size_t OpenCLDevice::paddedSize(size_t size) const
+diff --git a/core/src/core/path_simulator.cpp b/core/src/core/path_simulator.cpp
+index 11a0074..5efae5b 100644
+--- a/core/src/core/path_simulator.cpp
++++ b/core/src/core/path_simulator.cpp
+@@ -37,7 +37,16 @@ PathSimulator::PathSimulator(const ProbeBatch& probes,
+                              const Vector3f& down)
+     : mVisTester(numSamples, asymmetricVisRange, down)
+     , mPathFinder(probes, 1)
+-{}
++{
++    mProbePath.nodes.reserve(16);
++    mRoutePoints.reserve(18);
++    for (auto i = 0; i < kMaxPaths; ++i)
++    {
++        mResolvedPaths[i].bends.reserve(16);
++        mPulledPoints[i].reserve(18);
++        mRelaxedPoints[i].reserve(18);
++    }
++}
+ 
+ bool PathSimulator::isPathOccluded(const SoundPath& path,
+                                    const IScene& scene,
+@@ -48,7 +57,8 @@ bool PathSimulator::isPathOccluded(const SoundPath& path,
+                                    int end,
+                                    bool enableValidation,
+                                    ValidationRayVisualizationCallback validationRayVisualization,
+-                                   void* userData) const
++                                   void* userData,
++                                   bool visualizeValidSegments) const
+ {
+     PROFILE_FUNCTION();
+ 
+@@ -78,7 +88,7 @@ bool PathSimulator::isPathOccluded(const SoundPath& path,
+             }
+             else
+             {
+-                if (validationRayVisualization)
++                if (validationRayVisualization && visualizeValidSegments)
+                 {
+                     validationRayVisualization(probes[prev].influence.center,
+                                                probes[current].influence.center, false, userData);
+@@ -149,8 +159,6 @@ bool PathSimulator::findPaths(const Vector3f& source,
+ {
+     PROFILE_FUNCTION();
+ 
+-    const int kMaxPaths = 64;
+-
+     int numPaths = 0;
+     SoundPath paths[kMaxPaths];
+     float pathWeights[kMaxPaths];
+@@ -173,29 +181,29 @@ bool PathSimulator::findPaths(const Vector3f& source,
+                 {
+                     for (auto i = 0; i < sourceProbes.numProbes(); ++i)
+                     {
+-                        findPathsFromSourceProbe(scene, probes, sourceProbes, listenerProbes, bakedPathData, i, sourceProbes.weights[i],
++                        findPathsFromSourceProbe(source, listener, scene, probes, sourceProbes, listenerProbes, bakedPathData, i, sourceProbes.weights[i],
+                                                  radius, threshold, visRange, enableValidation, findAlternatePaths, simplifyPaths, realTimeVis,
+                                                  validationRayVisualization, userData, numPaths, paths, pathWeights, starts, ends);
+                     }
+                 }
+                 else
+                 {
+-                    findPathsFromSourceProbe(scene, probes, sourceProbes, listenerProbes, bakedPathData, sourceProbes.findNearest(source), 1.0f,
++                    findPathsFromSourceProbe(source, listener, scene, probes, sourceProbes, listenerProbes, bakedPathData, sourceProbes.findNearest(source), 1.0f,
+                                              radius, threshold, visRange, enableValidation, findAlternatePaths, simplifyPaths, realTimeVis,
+                                              validationRayVisualization, userData, numPaths, paths, pathWeights, starts, ends);
+                 }
+             }
+         }
+-        else
+-        {
+-            return false;
+-        }
++        // With no valid probe there is no route: the outputs below say so, instead of keeping the last route's.
+     }
+     else
+     {
+         SoundPath directPath;
+         directPath.direct = true;
+ 
++        mResolvedPaths[numPaths].bends.clear();
++        mResolvedPaths[numPaths].length = (source - listener).length();
++        mResolvedPaths[numPaths].direction = Vector3f::unitVector(source - listener);
+         paths[numPaths] = directPath;
+         pathWeights[numPaths] = 1.0f;
+         starts[numPaths] = -1;
+@@ -203,18 +211,20 @@ bool PathSimulator::findPaths(const Vector3f& source,
+         ++numPaths;
+     }
+ 
+-    calcAmbisonicsCoeffsForPaths(source, listener, probes, starts, ends, numPaths, paths, pathWeights, order, distanceAttenuationModel, coeffs);
++    calcAmbisonicsCoeffsForPaths(numPaths, paths, pathWeights, order, distanceAttenuationModel, coeffs);
+ 
+-    calcEQForPaths(probes, starts, ends, numPaths, paths, pathWeights, deviationModel, eqGains, totalDeviation);
++    calcEQForPaths(starts, ends, numPaths, paths, pathWeights, deviationModel, mResolvedPaths.data(), eqGains, totalDeviation);
+ 
+-    calcAverageDirectionForPaths(source, listener, probes, starts, ends, numPaths, paths, pathWeights, avgDirection);
++    calcAverageDirectionForPaths(numPaths, paths, pathWeights, avgDirection);
+ 
+-    calcDistanceRatioForPaths(source, probes, starts, ends, numPaths, paths, pathWeights, distanceRatio);
++    calcDistanceRatioForPaths(source, listener, numPaths, paths, pathWeights, distanceRatio);
+ 
+     return true;
+ }
+ 
+-void PathSimulator::findPathsFromSourceProbe(const IScene& scene,
++void PathSimulator::findPathsFromSourceProbe(const Vector3f& source,
++                                             const Vector3f& listener,
++                                             const IScene& scene,
+                                              const ProbeBatch& probes,
+                                              const ProbeNeighborhood& sourceProbes,
+                                              const ProbeNeighborhood& listenerProbes,
+@@ -243,14 +253,16 @@ void PathSimulator::findPathsFromSourceProbe(const IScene& scene,
+ 
+     for (auto i = 0; i < listenerProbes.numProbes(); ++i)
+     {
+-        findPathsFromSourceProbeToListenerProbe(scene, probes, listenerProbes, bakedPathData, sourceProbeIndex, sourceProbeWeight, i,
++        findPathsFromSourceProbeToListenerProbe(source, listener, scene, probes, listenerProbes, bakedPathData, sourceProbeIndex, sourceProbeWeight, i,
+                                                 radius, threshold, visRange, enableValidation, findAlternatePaths,
+                                                 simplifyPaths, realTimeVis, validationRayVisualization, userData,
+                                                 numPaths, paths, pathWeights, starts, ends);
+     }
+ }
+ 
+-void PathSimulator::findPathsFromSourceProbeToListenerProbe(const IScene& scene,
++void PathSimulator::findPathsFromSourceProbeToListenerProbe(const Vector3f& source,
++                                                            const Vector3f& listener,
++                                                            const IScene& scene,
+                                                             const ProbeBatch& probes,
+                                                             const ProbeNeighborhood& listenerProbes,
+                                                             const BakedPathData& bakedPathData,
+@@ -280,12 +292,14 @@ void PathSimulator::findPathsFromSourceProbeToListenerProbe(const IScene& scene,
+     SoundPath soundPath;
+     auto tryRealTime = false;
+ 
+-    soundPath = bakedPathData.lookupShortestPath(sourceProbeIndex, listenerProbeIndex, nullptr);
++    mProbePath.reset();
++    soundPath = bakedPathData.lookupShortestPath(sourceProbeIndex, listenerProbeIndex, &mProbePath);
+     if (soundPath.isValid())
+     {
+         if (isPathOccluded(soundPath, scene, probes, radius, threshold, sourceProbeIndex,
+-            listenerProbeIndex, enableValidation, validationRayVisualization, userData))
++            listenerProbeIndex, enableValidation, validationRayVisualization, userData, false))
+         {
++            soundPath = SoundPath(); // Discard the occluded path before trying an alternative.
+             if (findAlternatePaths)
+             {
+                 tryRealTime = true;
+@@ -295,16 +309,50 @@ void PathSimulator::findPathsFromSourceProbeToListenerProbe(const IScene& scene,
+ 
+     if (tryRealTime)
+     {
+-        ProbePath probePath;
+-        probePath = mPathFinder.findShortestPath(scene, probes, bakedPathData.visGraph(),
++        mProbePath = mPathFinder.findShortestPath(scene, probes, bakedPathData.visGraph(),
+                                                  mVisTester, sourceProbeIndex, listenerProbeIndex, radius,
+                                                  threshold, visRange, simplifyPaths, realTimeVis);
+ 
+-        soundPath = SoundPath(probePath, probes);
++        soundPath = SoundPath(mProbePath, probes);
+     }
+ 
+-    if (soundPath.isValid())
++    if (soundPath.isValid() && mProbePath.valid && numPaths < kMaxPaths)
+     {
++        // Include source and listener connections before simplifying the probe route.
++        mRoutePoints.clear();
++        auto append = [&](const Vector3f& point) {
++            if (mRoutePoints.empty() || (point - mRoutePoints.back()).length() > 1e-5f)
++                mRoutePoints.push_back(point);
++        };
++        append(source);
++        append(probes[sourceProbeIndex].influence.center);
++        for (auto node : mProbePath.nodes)
++            append(probes[node].influence.center);
++        append(probes[listenerProbeIndex].influence.center);
++        append(listener);
++
++        const auto occluded = [&](const Vector3f& a, const Vector3f& b) { return scene.isOccluded(a, b); };
++        if (!ResolvedPath::pull(mRoutePoints, occluded))
++            return;
++        // Routes through different listener probes often pull to the same points, and relaxing them gives the same
++        // result: reuse it (the refinement is most of the pathing cost).
++        auto same = 0;
++        while (same < numPaths && mPulledPoints[same] != mRoutePoints)
++            ++same;
++        mPulledPoints[numPaths] = mRoutePoints;
++        if (same < numPaths)
++        {
++            mResolvedPaths[numPaths] = mResolvedPaths[same];
++            mRoutePoints = mRelaxedPoints[same];
++        }
++        else if (!mResolvedPaths[numPaths].relax(mRoutePoints, occluded))
++            return;
++        mRelaxedPoints[numPaths] = mRoutePoints;
++        if (validationRayVisualization)
++        {
++            for (auto i = size_t{1}; i < mRoutePoints.size(); ++i)
++                validationRayVisualization(mRoutePoints[i - 1], mRoutePoints[i], false, userData);
++        }
+         paths[numPaths] = soundPath;
+         pathWeights[numPaths] = sourceProbeWeight * listenerProbes.weights[listenerProbeNeighborhoodIndex];
+         starts[numPaths] = sourceProbeIndex;
+@@ -352,24 +400,8 @@ SoundPath PathSimulator::findShortestPathFromSourceProbeToListenerProbe(const IS
+     return soundPath;
+ }
+ 
+-void PathSimulator::calcDeviationTerm(float deviation,
+-                                      const DeviationModel& deviationModel,
+-                                      float* deviationTerm)
+-{
+-    for (auto i = 0; i < Bands::kNumBands; ++i)
+-    {
+-        deviationTerm[i] = deviationModel.evaluate(deviation, i);
+-    }
+-}
+-
+-// For any single SoundPath, we project the corresponding virtual source into Ambisonics and scale the resulting SH
+-// coefficients by a distance attenuation factor. The SH coefficients for all paths are weighted and summed.
+-void PathSimulator::calcAmbisonicsCoeffsForPaths(const Vector3f& source,
+-                                                 const Vector3f& listener,
+-                                                 const ProbeBatch& probes,
+-                                                 int* starts,
+-                                                 int* ends,
+-                                                 int numPaths,
++// Project resolved arrival directions into Ambisonics, weighted by path weight and distance attenuation.
++void PathSimulator::calcAmbisonicsCoeffsForPaths(int numPaths,
+                                                  const SoundPath* paths,
+                                                  const float* weights,
+                                                  int order,
+@@ -388,36 +420,21 @@ void PathSimulator::calcAmbisonicsCoeffsForPaths(const Vector3f& source,
+             if (!paths[i].isValid())
+                 continue;
+ 
+-            Vector3f virtualSource;
+-            float distance;
+-
+-            if (starts[i] >= 0 && ends[i] >= 0)
+-            {
+-                virtualSource = paths[i].toVirtualSource(probes, starts[i], ends[i]);
+-                distance = (virtualSource - probes[ends[i]].influence.center).length();
+-            }
+-            else
+-            {
+-                virtualSource = source;
+-                distance = (virtualSource - listener).length();
+-            }
+-
+-            auto distanceAttenuation = distanceAttenuationModel.evaluate(distance);
+-            auto gain = weights[i] * distanceAttenuation;
+-
+-            auto direction = Vector3f::unitVector(virtualSource - listener);
++            const auto distanceAttenuation = distanceAttenuationModel.evaluate(mResolvedPaths[i].length);
++            const auto gain = weights[i] * distanceAttenuation;
++            const auto& direction = mResolvedPaths[i].direction;
+             SphericalHarmonics::projectSinglePointAndUpdate(direction, order, gain, coeffs);
+         }
+     }
+ }
+ 
+-void PathSimulator::calcEQForPaths(const ProbeBatch& probes,
+-                                   int* starts,
++void PathSimulator::calcEQForPaths(int* starts,
+                                    int* ends,
+                                    int numPaths,
+                                    const SoundPath* paths,
+                                    const float* weights,
+                                    const DeviationModel& deviationModel,
++                                   const ResolvedPath* resolvedPaths,
+                                    float* eqGains,
+                                    float* totalDeviation)
+ {
+@@ -436,13 +453,10 @@ void PathSimulator::calcEQForPaths(const ProbeBatch& probes,
+             if (starts[i] >= 0 && ends[i] >= 0)
+             {
+                 float deviationTerm[Bands::kNumBands];
+-                calcDeviationTerm(std::max(1e-8f, paths[i].deviation(probes, starts[i], ends[i])), deviationModel, deviationTerm);
+-
+-                float deviationTermReference[Bands::kNumBands];
+-                calcDeviationTerm(1e-8f, deviationModel, deviationTermReference);
+                 for (auto j = 0; j < Bands::kNumBands; ++j)
+                 {
+-                    deviationTerm[j] /= deviationTermReference[j];
++                    deviationTerm[j] = deviationModel.evaluatePath(resolvedPaths[i].bends.data(),
++                        static_cast<int>(resolvedPaths[i].bends.size()), j);
+                 }
+ 
+                 auto overallGain = 1.0f;
+@@ -484,19 +498,15 @@ void PathSimulator::calcEQForPaths(const ProbeBatch& probes,
+ 
+             if (starts[i] >= 0 && ends[i] >= 0)
+             {
+-                *totalDeviation += weights[i] * paths[i].deviation(probes, starts[i], ends[i]);
++                for (auto bend : resolvedPaths[i].bends)
++                    *totalDeviation += weights[i] * bend;
+             }
+         }
+     }
+ }
+ 
+ 
+-void PathSimulator::calcAverageDirectionForPaths(const Vector3f& source,
+-                                                 const Vector3f& listener,
+-                                                 const ProbeBatch& probes,
+-                                                 int* starts,
+-                                                 int* ends,
+-                                                 int numPaths,
++void PathSimulator::calcAverageDirectionForPaths(int numPaths,
+                                                  const SoundPath* paths,
+                                                  const float* weights,
+                                                  Vector3f* avgDirection)
+@@ -512,23 +522,9 @@ void PathSimulator::calcAverageDirectionForPaths(const Vector3f& source,
+         if (!paths[i].isValid())
+             continue;
+ 
+-        Vector3f virtualSource;
+-        float distance;
+-
+-        if (starts[i] >= 0 && ends[i] >= 0)
+-        {
+-            virtualSource = paths[i].toVirtualSource(probes, starts[i], ends[i]);
+-            distance = (virtualSource - probes[ends[i]].influence.center).length();
+-        }
+-        else
+-        {
+-            virtualSource = source;
+-            distance = (virtualSource - listener).length();
+-        }
+-
+-        auto distanceAttenuation = 1.0f / std::max(distance, 1.0f);
+-        auto gain = weights[i] * distanceAttenuation;
+-        auto pathDirection = Vector3f::unitVector(virtualSource - listener);
++        const auto distanceAttenuation = 1.0f / std::max(mResolvedPaths[i].length, 1.0f);
++        const auto gain = weights[i] * distanceAttenuation;
++        const auto& pathDirection = mResolvedPaths[i].direction;
+ 
+         direction += (pathDirection * gain);
+     }
+@@ -537,9 +533,7 @@ void PathSimulator::calcAverageDirectionForPaths(const Vector3f& source,
+ }
+ 
+ void PathSimulator::calcDistanceRatioForPaths(const Vector3f& source,
+-                                              const ProbeBatch& probes,
+-                                              int* starts,
+-                                              int* ends,
++                                              const Vector3f& listener,
+                                               int numPaths,
+                                               const SoundPath* paths,
+                                               const float* weights,
+@@ -556,15 +550,10 @@ void PathSimulator::calcDistanceRatioForPaths(const Vector3f& source,
+         if (!paths[i].isValid())
+             continue;
+ 
+-        float pathRatio = 1.0;
+-
+-        if (starts[i] >= 0 && ends[i] >= 0)
+-        {
+-            Vector3f virtualSource = paths[i].toVirtualSource(probes, source, ends[i]);
+-            float pathDistance = (virtualSource - probes[ends[i]].influence.center).length();
+-            float directDistance = (source - probes[ends[i]].influence.center).length();
+-            pathRatio = (pathDistance > 1.0f && directDistance > 1.0f) ? directDistance / pathDistance : 1.0f;
+-        }
++        const auto pathDistance = mResolvedPaths[i].length;
++        const auto directDistance = (source - listener).length();
++        const auto pathRatio = (pathDistance > 1.0f && directDistance > 1.0f)
++            ? directDistance / pathDistance : 1.0f;
+ 
+         ratio += weights[i] * pathRatio;
+     }
+diff --git a/core/src/core/path_simulator.h b/core/src/core/path_simulator.h
+index af743d7..5b15656 100644
+--- a/core/src/core/path_simulator.h
++++ b/core/src/core/path_simulator.h
+@@ -20,6 +20,8 @@
+ #include "probe_manager.h"
+ #include "distance_attenuation.h"
+ #include "deviation.h"
++#include "resolved_path.h"
++#include <array>
+ 
+ namespace ipl {
+ 
+@@ -80,8 +82,17 @@ public:
+ private:
+     ProbeVisibilityTester mVisTester; // A visibility tester.
+     PathFinder mPathFinder; // A path finder, used to find alternate paths at run-time if needed.
+-
+-    void findPathsFromSourceProbe(const IScene& scene,
++    static constexpr int kMaxPaths = 64;
++    // Reuse route storage between simulation updates.
++    std::array<ResolvedPath, kMaxPaths> mResolvedPaths;
++    ProbePath mProbePath;
++    vector<Vector3f> mRoutePoints;
++    std::array<vector<Vector3f>, kMaxPaths> mPulledPoints; // this source's routes, for reuse of the refinement
++    std::array<vector<Vector3f>, kMaxPaths> mRelaxedPoints;
++
++    void findPathsFromSourceProbe(const Vector3f& source,
++                                  const Vector3f& listener,
++                                  const IScene& scene,
+                                   const ProbeBatch& probes,
+                                   const ProbeNeighborhood& sourceProbes,
+                                   const ProbeNeighborhood& listenerProbes,
+@@ -103,7 +114,9 @@ private:
+                                   int* starts,
+                                   int* ends);
+ 
+-    void findPathsFromSourceProbeToListenerProbe(const IScene& scene,
++    void findPathsFromSourceProbeToListenerProbe(const Vector3f& source,
++                                                 const Vector3f& listener,
++                                                 const IScene& scene,
+                                                  const ProbeBatch& probes,
+                                                  const ProbeNeighborhood& listenerProbes,
+                                                  const BakedPathData& bakedPathData,
+@@ -134,61 +147,46 @@ private:
+                         int end,
+                         bool enableValidation,
+                         ValidationRayVisualizationCallback validationRayVisualization,
+-                        void* userData) const;
++                        void* userData,
++                        bool visualizeValidSegments = true) const;
+ 
+     // Given a set of SoundPaths describing multiple paths that reach the listener, and corresponding weights,
+     // calculates the SH coefficients describing the total sound field.
+-    static void calcAmbisonicsCoeffsForPaths(const Vector3f& source,
+-                                             const Vector3f& listener,
+-                                             const ProbeBatch& probes,
+-                                             int* starts,
+-                                             int* ends,
+-                                             int numPaths,
+-                                             const SoundPath* paths,
+-                                             const float* weights,
+-                                             int order,
+-                                             const DistanceAttenuationModel& distanceAttenuationModel,
+-                                             float* coeffs);
++    void calcAmbisonicsCoeffsForPaths(int numPaths,
++                                      const SoundPath* paths,
++                                      const float* weights,
++                                      int order,
++                                      const DistanceAttenuationModel& distanceAttenuationModel,
++                                      float* coeffs);
+ 
+     // Given a set of SoundPaths describing multiple paths that reach the listener, and corresponding weights,
+     // calculates weighted EQ and total deviation of the paths.
+-    static void calcEQForPaths(const ProbeBatch& probes,
+-                               int* starts,
++    static void calcEQForPaths(int* starts,
+                                int* ends,
+                                int numPaths,
+                                const SoundPath* paths,
+                                const float* weights,
+                                const DeviationModel& deviationModel,
++                               const ResolvedPath* resolvedPaths,
+                                float* eqGains,
+                                float* totalDeviation);
+ 
+     // Given a set of SoundPaths describing multiple paths that reach the listener, and corresponding weights,
+     // calculates average direction of the paths.
+-    static void calcAverageDirectionForPaths(const Vector3f& source,
+-                                             const Vector3f& listener,
+-                                             const ProbeBatch& probes,
+-                                             int* starts,
+-                                             int* ends,
+-                                             int numPaths,
+-                                             const SoundPath* paths,
+-                                             const float* weights,
+-                                             Vector3f* avgDirection);
++    void calcAverageDirectionForPaths(int numPaths,
++                                      const SoundPath* paths,
++                                      const float* weights,
++                                      Vector3f* avgDirection);
+ 
+     // Given a set of SoundPaths describing multiple paths that reach the listener, and corresponding weights,
+     // calculates average ratio between direct path and pathing path.
+-    static void calcDistanceRatioForPaths(const Vector3f& source,
+-                                          const ProbeBatch& probes,
+-                                          int* starts,
+-                                          int* ends,
+-                                          int numPaths,
+-                                          const SoundPath* paths,
+-                                          const float* weights,
+-                                          float* avgDistanceRatio);
+-
+-    // Calculates EQ coefficients corresponding to a given total deviation angle.
+-    static void calcDeviationTerm(float deviation,
+-                                  const DeviationModel& deviationModel,
+-                                  float* deviationTerm);
++    void calcDistanceRatioForPaths(const Vector3f& source,
++                                   const Vector3f& listener,
++                                   int numPaths,
++                                   const SoundPath* paths,
++                                   const float* weights,
++                                   float* avgDistanceRatio);
++
+ };
+ 
+ }
+diff --git a/core/src/core/phonon.h b/core/src/core/phonon.h
+index 4c22edd..b0849c1 100644
+--- a/core/src/core/phonon.h
++++ b/core/src/core/phonon.h
+@@ -3468,6 +3468,17 @@ IPLAPI void IPLCALL iplProbeBatchGetEnergyField(IPLProbeBatch probeBatch, IPLBak
+ */
+ IPLAPI void IPLCALL iplProbeBatchGetReverb(IPLProbeBatch probeBatch, IPLBakedDataIdentifier* identifier, IPLint32 probeIndex, IPLfloat32* reverbTimes);
+ 
++/** Copies one probe's baked reflections data (energy field and parametric reverb) from a probe in another probe batch,
++    adding the data layer to \c probeBatch if it has none. Lets a probe shared by overlapping batches be baked once.
++
++    \param  probeBatch  The probe batch to copy into.
++    \param  probeIndex  The index of the probe to copy into.
++    \param  source      The probe batch to copy from.
++    \param  sourceIndex The index of the probe to copy from.
++    \param  identifier  The identifier of the baked reflections data layer.
++*/
++IPLAPI void IPLCALL iplProbeBatchCopyBakedProbe(IPLProbeBatch probeBatch, IPLint32 probeIndex, IPLProbeBatch source, IPLint32 sourceIndex, IPLBakedDataIdentifier* identifier);
++
+ /** \} */
+ 
+ 
+diff --git a/core/src/core/phonon_interfaces.h b/core/src/core/phonon_interfaces.h
+index 7a386a7..5559897 100644
+--- a/core/src/core/phonon_interfaces.h
++++ b/core/src/core/phonon_interfaces.h
+@@ -595,6 +595,8 @@ public:
+     virtual void getEnergyField(IPLBakedDataIdentifier* identifier, int probeIndex, IEnergyField* energyField) = 0;
+ 
+     virtual void getReverb(IPLBakedDataIdentifier* identifier, int probeIndex, float* reverbTimes) = 0;
++
++    virtual void copyBakedProbe(IPLint32 probeIndex, IProbeBatch* source, IPLint32 sourceIndex, IPLBakedDataIdentifier* identifier) = 0;
+ };
+ 
+ class ISimulator
+@@ -2237,6 +2239,14 @@ void IPLCALL iplProbeBatchGetReverb(IPLProbeBatch probeBatch, IPLBakedDataIdenti
+     reinterpret_cast<api::IProbeBatch*>(probeBatch)->getReverb(identifier, probeIndex, reverbTimes);
+ }
+ 
++void IPLCALL iplProbeBatchCopyBakedProbe(IPLProbeBatch probeBatch, IPLint32 probeIndex, IPLProbeBatch source, IPLint32 sourceIndex, IPLBakedDataIdentifier* identifier)
++{
++    if (!probeBatch || !source)
++        return;
++
++    reinterpret_cast<api::IProbeBatch*>(probeBatch)->copyBakedProbe(probeIndex, reinterpret_cast<api::IProbeBatch*>(source), sourceIndex, identifier);
++}
++
+ void IPLCALL iplReflectionsBakerBake(IPLContext context,
+                              IPLReflectionsBakeParams* params,
+                              IPLProgressCallback progressCallback,
+diff --git a/core/src/core/probe_batch.cpp b/core/src/core/probe_batch.cpp
+index 1414d93..79fac84 100644
+--- a/core/src/core/probe_batch.cpp
++++ b/core/src/core/probe_batch.cpp
+@@ -18,6 +18,9 @@
+ 
+ #include "baked_reflection_data.h"
+ #include "path_data.h"
++#include "scene.h"
++
++#include <algorithm>
+ 
+ namespace ipl {
+ 
+@@ -157,6 +160,61 @@ void ProbeBatch::getInfluencingProbes(const Vector3f& point,
+     }
+ }
+ 
++void ProbeBatch::getVisibleInfluencingProbes(const IScene& scene,
++                                             const Vector3f& point,
++                                             ProbeNeighborhood& neighborhood)
++{
++    assert(mProbeTree);
++
++    constexpr auto kSlots = ProbeNeighborhood::kMaxProbesPerBatch;
++    vector<std::pair<float, int>> candidates;
++    mProbeTree->getAllInfluencingProbes(point, mProbes.data(), candidates);
++    std::sort(candidates.begin(), candidates.end());
++
++    auto kept = 0;
++    for (size_t first = 0; first < candidates.size() && kept < kSlots; first += kSlots)
++    {
++        const auto n = static_cast<int>(std::min<size_t>(kSlots, candidates.size() - first));
++        Ray rays[kSlots];
++        float minDistances[kSlots], maxDistances[kSlots];
++        bool occluded[kSlots] = {};
++        bool rayOccluded[kSlots] = {};
++        int raySlots[kSlots];
++        int rayCount = 0;
++        for (auto i = 0; i < n; ++i)
++        {
++            const auto dir = mProbes[candidates[first + i].second].influence.center - point;
++            const auto dist = dir.length();
++            if (dist <= 1e-6f)
++                continue;
++            rays[rayCount] = {point, dir / dist};
++            minDistances[rayCount] = 0.0f;
++            maxDistances[rayCount] = dist;
++            raySlots[rayCount] = i;
++            ++rayCount;
++        }
++        if (rayCount > 0)
++        {
++            scene.anyHits(rayCount, rays, minDistances, maxDistances, rayOccluded);
++            for (auto r = 0; r < rayCount; ++r)
++                occluded[raySlots[r]] = rayOccluded[r];
++        }
++        for (auto i = 0; i < n && kept < kSlots; ++i)
++        {
++            if (occluded[i])
++                continue;
++            neighborhood.batches[kept] = this;
++            neighborhood.probeIndices[kept] = candidates[first + i].second;
++            ++kept;
++        }
++    }
++    for (; kept < kSlots; ++kept)
++    {
++        neighborhood.batches[kept] = nullptr;
++        neighborhood.probeIndices[kept] = -1;
++    }
++}
++
+ flatbuffers::Offset<Serialized::ProbeBatch> ProbeBatch::serialize(SerializedObject& serializedObject) const
+ {
+     auto& fbb = serializedObject.fbb();
+diff --git a/core/src/core/probe_batch.h b/core/src/core/probe_batch.h
+index ee41ed2..47a7010 100644
+--- a/core/src/core/probe_batch.h
++++ b/core/src/core/probe_batch.h
+@@ -183,6 +183,13 @@ public:
+                                       ProbeNeighborhood& neighborhood,
+                                       int offset = 0);
+ 
++    // The nearest kMaxProbesPerBatch probes whose sphere holds the point and that see it. Large overlapping spheres
++    // (a sparse layer) can hold dozens of probes, the nearest of them all behind a wall: picking first and testing
++    // visibility after would leave the point without a probe while farther visible ones hold it.
++    void getVisibleInfluencingProbes(const IScene& scene,
++                                     const Vector3f& point,
++                                     ProbeNeighborhood& neighborhood);
++
+     flatbuffers::Offset<Serialized::ProbeBatch> serialize(SerializedObject& serializedObject) const;
+ 
+     void serializeAsRoot(SerializedObject& serializedObject) const;
+diff --git a/core/src/core/probe_manager.cpp b/core/src/core/probe_manager.cpp
+index 350f773..7c30348 100644
+--- a/core/src/core/probe_manager.cpp
++++ b/core/src/core/probe_manager.cpp
+@@ -17,6 +17,8 @@
+ #include "probe_manager.h"
+ #include "profiler.h"
+ 
++#include <algorithm>
++
+ namespace ipl {
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+@@ -175,10 +177,16 @@ void ProbeManager::getInfluencingProbes(const Vector3f& point,
+         neighborhood.reset();
+     }
+ 
++    // Only baked reflections look probes up here: a batch without them (pathing only) would take a share of the
++    // weights, and BakedReflectionsData would read its own arrays with that batch's probe indices.
+     auto offset = 0;
+     for (const auto& batch : mProbeBatches[0])
+     {
+-        batch->getInfluencingProbes(point, neighborhood, offset);
++        const auto& data = batch->getData();
++        const auto hasReflections = std::any_of(data.begin(), data.end(),
++            [](const auto& entry) { return entry.first.type == BakedDataType::Reflections; });
++        if (hasReflections)
++            batch->getInfluencingProbes(point, neighborhood, offset);
+         offset += ProbeNeighborhood::kMaxProbesPerBatch;
+     }
+ }
+diff --git a/core/src/core/probe_tree.cpp b/core/src/core/probe_tree.cpp
+index 4743f69..5fd43cb 100644
+--- a/core/src/core/probe_tree.cpp
++++ b/core/src/core/probe_tree.cpp
+@@ -155,12 +155,33 @@ void ProbeTree::getInfluencingProbes(const Vector3f& point,
+         {
+             if (node->isLeaf())
+             {
+-                if (probes[node->getProbeIndex()].influence.contains(point))
++                // Keep the nearest maxInfluencingProbes of all probes whose sphere holds the point, not the first ones
++                // the traversal meets: with overlapping spheres, a near probe must not lose its slot to a far one.
++                const auto index = node->getProbeIndex();
++                const auto& influence = probes[index].influence;
++                if (influence.contains(point))
+                 {
+-                    probeIndices[numInfluencingProbes] = node->getProbeIndex();
+-                    ++numInfluencingProbes;
+-                    if (numInfluencingProbes >= maxInfluencingProbes)
+-                        break;
++                    const auto distance = (influence.center - point).lengthSquared();
++                    if (numInfluencingProbes < maxInfluencingProbes)
++                    {
++                        probeIndices[numInfluencingProbes++] = index;
++                    }
++                    else
++                    {
++                        auto farthest = 0;
++                        auto farthestDistance = -1.0f;
++                        for (auto i = 0; i < maxInfluencingProbes; ++i)
++                        {
++                            const auto d = (probes[probeIndices[i]].influence.center - point).lengthSquared();
++                            if (d > farthestDistance)
++                            {
++                                farthest = i;
++                                farthestDistance = d;
++                            }
++                        }
++                        if (distance < farthestDistance)
++                            probeIndices[farthest] = index;
++                    }
+                 }
+             }
+             else
+@@ -185,4 +206,41 @@ void ProbeTree::getInfluencingProbes(const Vector3f& point,
+     }
+ }
+ 
++void ProbeTree::getAllInfluencingProbes(const Vector3f& point,
++                                        const Probe* probes,
++                                        vector<std::pair<float, int>>& found) const
++{
++    PROFILE_FUNCTION();
++
++    found.clear();
++
++    Stack<const ProbeTreeNode*, kProbeLookupStackSize> stack;
++    const auto* node = &mNodes[0];
++
++    while (true)
++    {
++        if (node->box.contains(point))
++        {
++            if (node->isLeaf())
++            {
++                const auto index = node->getProbeIndex();
++                const auto& influence = probes[index].influence;
++                if (influence.contains(point))
++                    found.push_back({(influence.center - point).lengthSquared(), index});
++            }
++            else
++            {
++                stack.push(&node->getRightChild());
++                node = &node->getLeftChild();
++                continue;
++            }
++        }
++
++        if (stack.isEmpty())
++            break;
++
++        node = stack.pop();
++    }
++}
++
+ }
+diff --git a/core/src/core/probe_tree.h b/core/src/core/probe_tree.h
+index 03db1da..41fb960 100644
+--- a/core/src/core/probe_tree.h
++++ b/core/src/core/probe_tree.h
+@@ -104,6 +104,11 @@ public:
+                               int maxInfluencingProbes,
+                               int* probeIndices);
+ 
++    // Every probe whose sphere holds the point, as (squared distance to its centre, index), unsorted.
++    void getAllInfluencingProbes(const Vector3f& point,
++                                 const Probe* probes,
++                                 vector<std::pair<float, int>>& found) const;
++
+ private:
+     static const int kProbeLookupStackSize;
+ 
+diff --git a/core/src/core/radeonrays_reflection_simulator.cl b/core/src/core/radeonrays_reflection_simulator.cl
+index a914a7d..48a3c6b 100644
+--- a/core/src/core/radeonrays_reflection_simulator.cl
++++ b/core/src/core/radeonrays_reflection_simulator.cl
+@@ -110,23 +110,23 @@ uint wangHash(uint seed)
+     return seed;
+ }
+ 
+-uint randUint(local RNG* rng)
++uint randUint(private RNG* rng)
+ {
+     rng->value = wangHash(1664525U * rng->value + 1013904223U);
+     return rng->value;
+ }
+ 
+-float randFloat(local RNG* rng)
++float randFloat(private RNG* rng)
+ {
+     return ((float)randUint(rng)) / 0xffffffffU;
+ }
+ 
+-void initRNG(uint seed, local RNG* rng)
++void initRNG(uint seed, private RNG* rng)
+ {
+     rng->value = wangHash(seed);
+ }
+ 
+-float2 uniformRandom2d(local RNG* rng)
++float2 uniformRandom2d(private RNG* rng)
+ {
+     return (float2) (randFloat(rng), randFloat(rng));
+ }
+@@ -267,31 +267,35 @@ kernel void sphereOcclusion(uint numSources,
+                             global Ray* rays,
+                             global Hit* hits)
+ {
+-    uint numRays = get_global_size(0);
+-    uint rayIndex = get_global_id(0);
++    uint index = get_global_id(0);
++    uint raysPerListener = get_global_size(0) / numListeners;
++    uint listenerIndex = index / raysPerListener;
++    if (rays[index].extra.y == 0 || hits[index].primid < 0)
++        return;
+ 
+-    for (int i = 0; i < numListeners; ++i)
++    float listenerHit = raySphereIntersect(&rays[index], listeners[listenerIndex].origin, LISTENER_RADIUS);
++    if (0.0f <= listenerHit && listenerHit < hits[index].uvwt.s3)
+     {
+-        uint index = i * numRays + rayIndex;
++        rays[index].extra.y = 0;
++        hits[index].primid = -1;
++        return;
++    }
+ 
+-        float listenerSphereHitDistance = raySphereIntersect(&rays[index], listeners[i].origin, LISTENER_RADIUS);
+-        if (0.0f <= listenerSphereHitDistance && listenerSphereHitDistance < hits[index].uvwt.s3)
++    // Reverb batches contain independent source/listener pairs, not mutually occluding sources.
++    bool paired = numListeners > 1 && numSources == numListeners;
++    uint firstSource = paired ? listenerIndex : 0;
++    uint lastSource = paired ? listenerIndex + 1 : numSources;
++    for (uint j = firstSource; j < lastSource; ++j)
++    {
++        if (distance(sources[j].origin, listeners[listenerIndex].origin) <= SOURCE_RADIUS)
++            continue;
++        float sourceHit = raySphereIntersect(&rays[index], sources[j].origin, SOURCE_RADIUS);
++        if (0.0f <= sourceHit && sourceHit < hits[index].uvwt.s3)
+         {
+             rays[index].extra.y = 0;
+             hits[index].primid = -1;
+             return;
+         }
+-
+-        for (int j = 0; j < numSources; ++j)
+-        {
+-            float sourceSphereHitDistance = raySphereIntersect(&rays[index], sources[j].origin, SOURCE_RADIUS);
+-            if (0.0f <= sourceSphereHitDistance && sourceSphereHitDistance < hits[index].uvwt.s3)
+-            {
+-                rays[index].extra.y = 0;
+-                hits[index].primid = -1;
+-                return;
+-            }
+-        }
+     }
+ }
+ 
+@@ -364,86 +368,85 @@ kernel void shadeAndBounce(uint numSources,
+     uint sourceIndex = (numSources > 1) ? chunkIndex : 0;
+     uint shadowRayIndex = get_global_id(0);
+ 
+-    // If this ray is disabled, don't do anything.
+-    if (rays[rayIndex].extra.y == 0 || hits[rayIndex].primid < 0)
++    // Inactive rays must still reach the barrier before updating bounced rays.
++    bool active = rays[rayIndex].extra.y != 0 && hits[rayIndex].primid >= 0
++        && hits[rayIndex].uvwt.s3 >= LISTENER_RADIUS;
++    // Each ray samples its own bounce; shared samples correlate entire work groups.
++    RNG rng;
++    initRNG(randomNumber + rayIndex, &rng);
++    float randomFloat = randFloat(&rng);
++    uint randomUint = randUint(&rng);
++
++    float3 hitPoint, hitNormal, hitMaterialAbsorption, rayDirection;
++    float hitDistance;
++    Material hitMaterial;
++    if (active)
+     {
+-        shadowRays[shadowRayIndex].extra = 0;
+-        reflectedRays[rayIndex].extra = 0;
+-        energyDelay[shadowRayIndex] = (float4) 0.0f;
+-        return;
+-    }
+-
+-    // Random number generation for work group.
+-    local RNG rng;
+-    local float randomFloat;
+-    local uint randomUint;
+-    if (get_local_id(0) == 0)
+-    {
+-        initRNG(randomNumber + rayIndex, &rng);
+-        randomFloat = randFloat(&rng);
+-        randomUint = randUint(&rng);
+-    }
+-
+-    barrier(CLK_LOCAL_MEM_FENCE);
++        // Calculate hit point.
++        rayDirection = rays[rayIndex].d.xyz;
++        int triangleIndex = hits[rayIndex].primid;
++        hitDistance = hits[rayIndex].uvwt.s3;
++        hitPoint = rays[rayIndex].o.xyz + hitDistance * rayDirection;
++
++        // Calculate hit normal.
++        hitNormal = normals[triangleIndex].xyz;
++        if (dot(hitNormal, rayDirection) > 0.0f)
++        {
++            hitNormal = -hitNormal;
++        }
+ 
+-    // Calculate hit point.
+-    float3 rayDirection = rays[rayIndex].d.xyz;
+-    int triangleIndex = hits[rayIndex].primid;
+-    float hitDistance = hits[rayIndex].uvwt.s3;
+-    float3 hitPoint = rays[rayIndex].o.xyz + hitDistance * rayDirection;
++        // Calculate hit material.
++        hitMaterial = materials[materialIndices[triangleIndex]];
++        hitMaterialAbsorption = (float3) (hitMaterial.absorptionLow, hitMaterial.absorptionMid, hitMaterial.absorptionHigh);
++
++        // Calculate shadow ray direction.
++        float3 source = sources[sourceIndex].origin;
++        float hitToSourceDistance = distance(hitPoint, source);
++        float4 hitToSource = (float4) (normalize(source - hitPoint), 0.0f);
++
++        // Skip the ray if:
++        //  a) the hit point is inside the listener, or
++        //  b) the hit point is too close to the source, or
++        //  c) the ray hit a backfacing triangle.
++        if (hitDistance <= LISTENER_RADIUS ||
++            hitToSourceDistance <= irradianceMinDistance ||
++            dot(hitToSource.xyz, hitNormal) < 0.0f)
++        {
++            shadowRays[shadowRayIndex].extra = 0;
++            energyDelay[shadowRayIndex] = (float4) 0.0f;
++        }
++        else
++        {
++            // Generate the shadow ray.
++            shadowRays[shadowRayIndex].o = (float4) (hitPoint + RAY_SURFACE_OFFSET * hitToSource.xyz, hitToSourceDistance);
++            shadowRays[shadowRayIndex].d = hitToSource;
++            shadowRays[shadowRayIndex].extra = (int2) (0xffffffff, 1);
++
++            // Calculate shading values.
++            float3 energy = (1.0f / PI) * hitMaterial.scattering * max(0.0f, dot(hitNormal, hitToSource.xyz));
++            energy += ((SPECULAR_EXPONENT + 2.0f) / (8.0f * PI)) * (1.0f - hitMaterial.scattering) * pow(fabs(dot(normalize(hitToSource.xyz - rayDirection), hitNormal)), SPECULAR_EXPONENT);
++            energy *= scalar;
++            energy *= evaluateDirectivity(hitPoint, sources[sourceIndex], directivities[sourceIndex]);
++            energy *= pointSourceIrradiance(hitToSourceDistance, irradianceMinDistance);
++            energy *= accumEnergyDelay[rayIndex].xyz * ((float3) 1.0f - hitMaterialAbsorption);
++
++            float delay = (hitDistance + hitToSourceDistance) / SPEED_OF_SOUND;
++            delay += accumEnergyDelay[rayIndex].w - (distance(source, listeners[listenerIndex].origin) / SPEED_OF_SOUND);
++
++            energyDelay[shadowRayIndex] = (float4) (energy, delay);
++        }
+ 
+-    // Calculate hit normal.
+-    float3 hitNormal = normals[triangleIndex].xyz;
+-    if (dot(hitNormal, rayDirection) > 0.0f)
+-    {
+-        hitNormal = -hitNormal;
+     }
+-
+-    // Calculate hit material.
+-    Material hitMaterial = materials[materialIndices[triangleIndex]];
+-    float3 hitMaterialAbsorption = (float3) (hitMaterial.absorptionLow, hitMaterial.absorptionMid, hitMaterial.absorptionHigh);
+-
+-    // Calculate shadow ray direction.
+-    float3 source = sources[sourceIndex].origin;
+-    float hitToSourceDistance = distance(hitPoint, source);
+-    float4 hitToSource = (float4) (normalize(source - hitPoint), 0.0f);
+-
+-    // Skip the ray if:
+-    //  a) the hit point is inside the listener, or
+-    //  b) the hit point is too close to the source, or
+-    //  c) the ray hit a backfacing triangle.
+-    if (hitDistance <= LISTENER_RADIUS ||
+-        hitToSourceDistance <= irradianceMinDistance ||
+-        dot(hitToSource.xyz, hitNormal) < 0.0f)
++    else
+     {
+         shadowRays[shadowRayIndex].extra = 0;
++        reflectedRays[rayIndex].extra = 0;
+         energyDelay[shadowRayIndex] = (float4) 0.0f;
+     }
+-    else
+-    {
+-        // Generate the shadow ray.
+-        shadowRays[shadowRayIndex].o = (float4) (hitPoint + RAY_SURFACE_OFFSET * hitToSource.xyz, hitToSourceDistance);
+-        shadowRays[shadowRayIndex].d = hitToSource;
+-        shadowRays[shadowRayIndex].extra = (int2) (0xffffffff, 1);
+-
+-        // Calculate shading values.
+-        float3 energy = (1.0f / PI) * hitMaterial.scattering * max(0.0f, dot(hitNormal, hitToSource.xyz));
+-        energy += ((SPECULAR_EXPONENT + 2.0f) / (8.0f * PI)) * (1.0f - hitMaterial.scattering) * pow(fabs(dot(normalize(hitToSource.xyz - rayDirection), hitNormal)), SPECULAR_EXPONENT);
+-        energy *= scalar;
+-        energy *= evaluateDirectivity(hitPoint, sources[sourceIndex], directivities[sourceIndex]);
+-        energy *= pointSourceIrradiance(hitToSourceDistance, irradianceMinDistance);
+-        energy *= accumEnergyDelay[rayIndex].xyz * ((float3) 1.0f - hitMaterialAbsorption);
+-
+-        float delay = (hitDistance + hitToSourceDistance) / SPEED_OF_SOUND;
+-        delay += accumEnergyDelay[rayIndex].w - (distance(source, listeners[listenerIndex].origin) / SPEED_OF_SOUND);
+-
+-        energyDelay[shadowRayIndex] = (float4) (energy, delay);
+-    }
+-
+     barrier(CLK_GLOBAL_MEM_FENCE);
+ 
+     // Generate the bounced ray.
+-    if (numListeners > 1 || sourceIndex == 0)
++    if (active && (numListeners > 1 || sourceIndex == 0))
+     {
+         accumEnergyDelay[rayIndex].xyz *= ((float3) 1.0f - hitMaterialAbsorption);
+         accumEnergyDelay[rayIndex].w += hitDistance / SPEED_OF_SOUND;
+@@ -550,13 +553,13 @@ kernel void gatherEnergyField(float scale,
+         global float* rayEnergy = (global float*) (&totalEnergy[offset + rayIndex]);
+ 
+         float time = totalEnergy[offset + rayIndex].w;
+-        uint bin = convert_uint_sat(floor(time / BIN_DURATION)) * NUM_LOCAL_HISTOGRAMS;
++        uint bin = convert_uint_sat(floor(time / BIN_DURATION));
+ 
+         if (bin < NUM_BINS)
+         {
+             float energyValue = scale * rayEnergy[band] * shCoefficients[channel * numRays + rayIndex];
+             int quantizedEnergyValue = convert_int_sat(floor(energyValue));
+-            atomic_add(shiftedLocalEnergy + bin, quantizedEnergyValue);
++            atomic_add(shiftedLocalEnergy + bin * NUM_LOCAL_HISTOGRAMS, quantizedEnergyValue);
+         }
+     }
+ 
+diff --git a/core/src/core/radeonrays_reflection_simulator.cpp b/core/src/core/radeonrays_reflection_simulator.cpp
+index 08992f8..1bd1851 100644
+--- a/core/src/core/radeonrays_reflection_simulator.cpp
++++ b/core/src/core/radeonrays_reflection_simulator.cpp
+@@ -447,7 +447,7 @@ void RadeonRaysReflectionSimulator::sphereOcclusion(int numSources,
+     clSetKernelArg(mSphereOcclusion.kernel(), argIndex++, sizeof(cl_mem), &mRays[mCurrentRayBuffer].clBuffer());
+     clSetKernelArg(mSphereOcclusion.kernel(), argIndex++, sizeof(cl_mem), &mHits.clBuffer());
+ 
+-    size_t globalSize[] = { static_cast<size_t>(numRays) };
++    size_t globalSize[] = { static_cast<size_t>(numRays * numListeners) };
+ 
+     clEnqueueNDRangeKernel(mRadeonRays->openCL().irUpdateQueue(), mSphereOcclusion.kernel(), 1, nullptr,
+                            globalSize, nullptr, 0, nullptr, nullptr);
+diff --git a/core/src/core/resolved_path.h b/core/src/core/resolved_path.h
+new file mode 100644
+index 0000000..c04431d
+--- /dev/null
++++ b/core/src/core/resolved_path.h
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include "vector.h"
++#include "containers.h"
++#include "math_functions.h"
++#include <cstdint>
++
++namespace ipl
++{
++// Route length, arrival direction and bends after visibility-based simplification.
++struct ResolvedPath
++{
++    vector<float> bends;
++    float length = 0.0f;
++    Vector3f direction;
++
++    // Updates points in place. The first and last points are the source and listener;
++    // consecutive duplicates must be removed by the caller.
++    template <typename Occluded> bool resolve(vector<Vector3f> &points, Occluded occluded)
++    {
++        reset();
++        return pull(points, occluded) && relax(points, occluded);
++    }
++
++    void reset()
++    {
++        length = 0.0f;
++        direction = Vector3f(0.0f, 0.0f, 0.0f);
++        bends.clear();
++    }
++
++    // Keeps only the points the route needs to stay visible. The result depends on the points alone.
++    template <typename Occluded> static bool pull(vector<Vector3f> &points, Occluded &occluded)
++    {
++        if (points.size() < 2)
++            return false;
++        for (const auto &point : points)
++        {
++            if (!Math::isFinite(point.x()) || !Math::isFinite(point.y()) || !Math::isFinite(point.z()))
++                return false;
++        }
++        // Connect each point to the farthest visible point remaining in the route.
++        auto write = size_t{1};
++        auto current = size_t{0};
++        while (current + 1 < points.size())
++        {
++            auto next = points.size() - 1;
++            while (next > current && occluded(points[current], points[next]))
++                --next;
++            if (next == current)
++                return false;
++            points[write++] = points[next];
++            current = next;
++        }
++        points.resize(write);
++        return points.size() >= 2;
++    }
++
++    // Refines pulled points and sets the length, bends and direction. The result depends on the points alone.
++    template <typename Occluded> bool relax(vector<Vector3f> &points, Occluded &occluded)
++    {
++        reset();
++
++        // Move intermediate points toward the chord between their neighbors,
++        // checking visibility of both segments after each proposed move.
++        constexpr float spatialTolerance = 0.02f;
++        // A point whose last visit moved nothing would repeat the same searches until it or a neighbor moves: such
++        // points are skipped (bit i set). Points past the 64th are always visited.
++        std::uint64_t settled = 0;
++        const auto unsettle = [&](size_t i) { if (i < 64) settled &= ~(std::uint64_t{1} << i); };
++        for (auto pass = 0; pass < 4 && points.size() > 2; ++pass)
++        {
++            auto moved = false;
++            for (auto step = size_t{1}; step + 1 < points.size(); ++step)
++            {
++                const auto i = (pass % 2 == 0) ? step : points.size() - 1 - step;
++                if (i < 64 && (settled >> i & 1))
++                    continue;
++                auto movedHere = false;
++                const auto a = points[i - 1];
++                const auto b = points[i + 1];
++                const auto chord = b - a;
++                const auto squaredLength = Vector3f::dot(chord, chord);
++                if (squaredLength < 1e-8f)
++                    continue;
++                const auto t =
++                    std::max(0.0f, std::min(1.0f, Vector3f::dot(points[i] - a, chord) / squaredLength));
++                // Also try each neighbor: projection onto the chord alone can leave
++                // a point behind the listener and distort the arrival direction.
++                const Vector3f targets[] = {a + chord * t, a, b};
++                const size_t firstTarget = (t <= 0.0f || t >= 1.0f) ? 1 : 0;
++                for (auto targetIndex = firstTarget; targetIndex < 3; ++targetIndex)
++                {
++                    const auto &target = targets[targetIndex];
++                    const auto delta = target - points[i];
++                    const auto distance = delta.length();
++                    if (distance <= spatialTolerance)
++                        continue;
++                    auto low = 0.0f;
++                    auto high = 1.0f;
++                    for (auto iteration = 0; iteration < 14 && (high - low) * distance > spatialTolerance;
++                         ++iteration)
++                    {
++                        const auto fraction = (low + high) * 0.5f;
++                        const auto candidate = points[i] + delta * fraction;
++                        if (!occluded(a, candidate) && !occluded(candidate, b))
++                            low = fraction;
++                        else
++                            high = fraction;
++                    }
++                    if (low * distance > spatialTolerance)
++                    {
++                        points[i] += delta * low;
++                        moved = movedHere = true;
++                    }
++                }
++                if (movedHere)
++                {
++                    unsettle(i - 1);
++                    unsettle(i + 1);
++                }
++                else if (i < 64)
++                    settled |= std::uint64_t{1} << i;
++            }
++            // A relaxed point can make an adjacent node redundant.
++            for (auto i = size_t{1}; i + 1 < points.size();)
++            {
++                if (!occluded(points[i - 1], points[i + 1]))
++                {
++                    points.erase(points.begin() + i);
++                    if (i < 64)
++                    {
++                        const auto below = settled & ((std::uint64_t{1} << i) - 1);
++                        settled = below | (i < 63 ? (settled >> (i + 1)) << i : 0);
++                    }
++                    unsettle(i - 1);
++                    unsettle(i);
++                }
++                else
++                    ++i;
++            }
++            if (!moved)
++                break;
++        }
++
++        // Collapse intermediate points that converged onto a neighbor during relaxation.
++        for (auto i = size_t{1}; i + 1 < points.size();)
++        {
++            if ((points[i] - points[i - 1]).length() <= 1e-5f || (points[i + 1] - points[i]).length() <= 1e-5f)
++                points.erase(points.begin() + i);
++            else
++                ++i;
++        }
++
++        Vector3f previousDirection;
++        for (auto i = size_t{1}; i < points.size(); ++i)
++        {
++            const auto segment = points[i] - points[i - 1];
++            const auto segmentLength = segment.length();
++            if (!Math::isFinite(segmentLength) || segmentLength <= 1e-5f)
++                return false;
++            const auto direction = segment / segmentLength;
++            length += segmentLength;
++            if (i > 1)
++                bends.push_back(Vector3f::angleBetween(previousDirection, direction));
++            previousDirection = direction;
++        }
++        this->direction = -previousDirection;
++        return true;
++    }
++};
++} // namespace ipl
+diff --git a/core/src/core/simulation_manager.cpp b/core/src/core/simulation_manager.cpp
+index baf9193..847ae5f 100644
+--- a/core/src/core/simulation_manager.cpp
++++ b/core/src/core/simulation_manager.cpp
+@@ -110,6 +110,18 @@ SimulationManager::SimulationManager(bool enableDirect,
+         }
+ 
+         mThreadPool = make_unique<ThreadPool>(numThreads);
++
++        // The CPU reconstructor's noise is seeded alike in every instance, so a source's response does not depend on
++        // which thread builds it.
++        if (numThreads > 1 && sceneType != SceneType::RadeonRays &&
++            (indirectType == IndirectEffectType::Convolution || indirectType == IndirectEffectType::Hybrid))
++        {
++            for (auto i = 0; i < numThreads; ++i)
++            {
++                mThreadReconstructors.push_back(make_unique<Reconstructor>(maxDuration, maxOrder, samplingRate));
++                mThreadPartitioners.push_back(make_unique<OverlapSavePartitioner>(frameSize));
++            }
++        }
+     }
+ 
+     mSharedData = make_unique<SharedSimulationData>();
+@@ -481,7 +493,21 @@ void SimulationManager::reconstructImpulseResponses()
+                                        mSharedData->reflection.duration, mSharedData->reflection.order);
+     }
+ 
+-    if (mEnergyFieldsForReconstruction.size() > 0)
++    if (!mThreadReconstructors.empty() && mImpulseResponses.size() > 1)
++    {
++        mJobGraph.reset();
++        for (auto i = 0; i < static_cast<int>(mImpulseResponses.size()); ++i)
++        {
++            mJobGraph.addJob([this, i](int threadId, std::atomic<bool>&)
++            {
++                mThreadReconstructors[threadId]->reconstruct(1, &mEnergyFieldsForReconstruction[i], &mDistanceAttenuationCorrectionCurves[i],
++                                                             &mAirAbsorptionModels[i], &mImpulseResponses[i], mSharedData->reflection.reconstructionType,
++                                                             mSharedData->reflection.duration, mSharedData->reflection.order);
++            });
++        }
++        mThreadPool->process(mJobGraph);
++    }
++    else if (mEnergyFieldsForReconstruction.size() > 0)
+     {
+         mReconstructor->reconstruct(static_cast<int>(mImpulseResponses.size()), mEnergyFieldsForReconstruction.data(),
+                                     mDistanceAttenuationCorrectionCurves.data(), mAirAbsorptionModels.data(),
+@@ -564,6 +590,9 @@ void SimulationManager::partitionImpulseResponses(int numChannels, int numSample
+ {
+     PROFILE_FUNCTION();
+ 
++    vector<SimulationData*> partitionSources;
++    partitionSources.reserve(mSourceData[0].size());
++
+     for (auto& source : mSourceData[0])
+     {
+         if (!source->reflectionInputs.enabled)
+@@ -583,14 +612,32 @@ void SimulationManager::partitionImpulseResponses(int numChannels, int numSample
+         }
+         else if (mIndirectType != IndirectEffectType::Parametric)
+         {
+-            mPartitioner->partition(*source->reflectionState.impulseResponse, numChannels, numSamples, *source->reflectionOutputs.overlapSaveFIR.writeBuffer);
+-
+-            source->reflectionOutputs.overlapSaveFIR.commitWriteBuffer();
+-            source->reflectionOutputs.numChannels = numChannels;
+-            source->reflectionOutputs.numSamples = numSamples;
++            partitionSources.push_back(source.get());
+         }
+     }
+ 
++    auto partitionSource = [numChannels, numSamples](SimulationData* source, OverlapSavePartitioner& partitioner)
++    {
++        partitioner.partition(*source->reflectionState.impulseResponse, numChannels, numSamples, *source->reflectionOutputs.overlapSaveFIR.writeBuffer);
++
++        source->reflectionOutputs.overlapSaveFIR.commitWriteBuffer();
++        source->reflectionOutputs.numChannels = numChannels;
++        source->reflectionOutputs.numSamples = numSamples;
++    };
++
++    if (!mThreadPartitioners.empty() && partitionSources.size() > 1)
++    {
++        mJobGraph.reset();
++        for (auto* source : partitionSources)
++            mJobGraph.addJob([this, source, partitionSource](int threadId, std::atomic<bool>&) { partitionSource(source, *mThreadPartitioners[threadId]); });
++        mThreadPool->process(mJobGraph);
++    }
++    else
++    {
++        for (auto* source : partitionSources)
++            partitionSource(source, *mPartitioner);
++    }
++
+ #if defined(IPL_USES_TRUEAUDIONEXT)
+     if (mIndirectType == IndirectEffectType::TrueAudioNext)
+     {
+@@ -618,8 +665,7 @@ void SimulationManager::simulatePathing()
+             auto& simulator = *mPathSimulators[0][source->pathingInputs.probes.get()];
+ 
+             sourceProbes.reset();
+-            probeBatch->getInfluencingProbes(source->pathingInputs.source.origin, sourceProbes);
+-            sourceProbes.checkOcclusion(*mScene, source->pathingInputs.source.origin);
++            probeBatch->getVisibleInfluencingProbes(*mScene, source->pathingInputs.source.origin, sourceProbes);
+             sourceProbes.calcWeights(source->pathingInputs.source.origin);
+ 
+             if (prevListenerProbeBatch != probeBatch)
+@@ -627,8 +673,7 @@ void SimulationManager::simulatePathing()
+                 prevListenerProbeBatch = probeBatch;
+ 
+                 listenerProbes.reset();
+-                probeBatch->getInfluencingProbes(mSharedData->pathing.listener.origin, listenerProbes);
+-                listenerProbes.checkOcclusion(*mScene, mSharedData->pathing.listener.origin);
++                probeBatch->getVisibleInfluencingProbes(*mScene, mSharedData->pathing.listener.origin, listenerProbes);
+                 listenerProbes.calcWeights(mSharedData->pathing.listener.origin);
+             }
+ 
+diff --git a/core/src/core/simulation_manager.h b/core/src/core/simulation_manager.h
+index 080c01f..27644b7 100644
+--- a/core/src/core/simulation_manager.h
++++ b/core/src/core/simulation_manager.h
+@@ -212,6 +212,9 @@ private:
+     unique_ptr<IReconstructor> mCPUReconstructor;
+     unique_ptr<HybridReverbEstimator> mHybridReverbEstimator;
+     unique_ptr<OverlapSavePartitioner> mPartitioner;
++    // One per pool thread: each source's impulse response is reconstructed and partitioned on its own job.
++    vector<unique_ptr<IReconstructor>> mThreadReconstructors;
++    vector<unique_ptr<OverlapSavePartitioner>> mThreadPartitioners;
+     shared_ptr<OpenCLDevice> mOpenCL;
+     shared_ptr<TANDevice> mTAN;
+     map<const ProbeBatch*, shared_ptr<PathSimulator>> mPathSimulators[2];
+diff --git a/core/src/core/triple_buffer.h b/core/src/core/triple_buffer.h
+index 1ddf337..c2df77a 100644
+--- a/core/src/core/triple_buffer.h
++++ b/core/src/core/triple_buffer.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <cstdint>
+ 
+ namespace ipl {
+ 
+@@ -28,47 +29,53 @@ template <typename T>
+ class TripleBuffer
+ {
+ public:
++    static_assert(alignof(T) >= 2, "TripleBuffer tags bit 0 of T*");
++
+     unique_ptr<T>       writeBuffer;
+-    unique_ptr<T>       shareBuffer;
+     unique_ptr<T>       readBuffer;
+ 
+-    TripleBuffer()
+-        : mNewDataWritten(false)
+-    {}
++    TripleBuffer() = default;
++    TripleBuffer(const TripleBuffer&) = delete;
++    TripleBuffer& operator=(const TripleBuffer&) = delete;
++
++    ~TripleBuffer()
++    {
++        unique_ptr<T>{ pointer(mShare.load()) };
++    }
+ 
+     template <typename... Args>
+     void initBuffers(Args&&... args)
+     {
+         writeBuffer = ipl::make_unique<T>(std::forward<Args>(args)...);
+-        shareBuffer = ipl::make_unique<T>(std::forward<Args>(args)...);
++        unique_ptr<T>{ pointer(mShare.exchange(reinterpret_cast<uintptr_t>(ipl::make_unique<T>(std::forward<Args>(args)...).release()))) };
+         readBuffer  = ipl::make_unique<T>(std::forward<Args>(args)...);
+     }
+ 
++    // The newest data wins: a commit replaces an unread one. Dropping the new data instead left a reader that had
++    // not read for a while (an idle effect) on an older result for good, once the writer had no reason to write again.
++    // Lock-free: the shared buffer is one atomic pointer, its low bit set while it holds unread data; each side
++    // exchanges its own buffer for it, so neither ever waits for the other (the reader is the audio thread).
+     void commitWriteBuffer()
+     {
+-        if (!mNewDataWritten)
+-        {
+-            shareBuffer.swap(writeBuffer);
+-            mNewDataWritten = true;
+-        }
++        const auto old = mShare.exchange(reinterpret_cast<uintptr_t>(writeBuffer.release()) | kNew, std::memory_order_acq_rel);
++        writeBuffer.reset(pointer(old));
+     }
+ 
+     bool updateReadBuffer()
+     {
+-        auto newDataRead = false;
+-
+-        if (mNewDataWritten)
+-        {
+-            readBuffer.swap(shareBuffer);
+-            newDataRead = true;
+-            mNewDataWritten = false;
+-        }
++        if (!(mShare.load(std::memory_order_acquire) & kNew))
++            return false;
+ 
+-        return newDataRead;
++        const auto old = mShare.exchange(reinterpret_cast<uintptr_t>(readBuffer.release()), std::memory_order_acq_rel);
++        readBuffer.reset(pointer(old));
++        return true;
+     }
+ 
+ private:
+-    std::atomic<bool>   mNewDataWritten;
++    static constexpr uintptr_t kNew = 1;
++    static T* pointer(uintptr_t value) { return reinterpret_cast<T*>(value & ~kNew); }
++
++    std::atomic<uintptr_t> mShare{ 0 };
+ };
+ 
+ }

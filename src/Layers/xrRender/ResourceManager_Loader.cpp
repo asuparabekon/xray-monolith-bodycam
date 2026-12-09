@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../../xrCore/perf_slow_event.h"
 #pragma hdrstop
 
 #include "ResourceManager.h"
@@ -7,11 +8,15 @@
 
 void CResourceManager::OnDeviceDestroy(BOOL)
 {
+#ifdef USE_DX11
+    texture_stream::drain(); // Render-thread boundary, before resources or VFS aliases change.
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
     DrainTextureLoads();
     ReleasePrefetchedTextures();
 #endif
 	if (RDEVICE.b_is_Ready) return;
+	ReleasePinnedShaders();
 	m_textures_description.UnLoad();
 
 	// Matrices
@@ -61,7 +66,10 @@ void CResourceManager::OnDeviceCreate(IReader* F)
 
 #ifndef _EDITOR
 	// scripting
-	LS_Load();
+	{
+		PERF_SCOPE("boot_shader_scripts", "LS_Load");
+		LS_Load();
+	}
 #endif
 	IReader* fs = 0;
 	// Load constants
@@ -133,7 +141,10 @@ void CResourceManager::OnDeviceCreate(IReader* F)
 		fs->close();
 	}
 
-	m_textures_description.Load();
+	{
+		PERF_SCOPE("boot_texture_metadata", "TextureDescr Load");
+		m_textures_description.Load();
+	}
 }
 
 void CResourceManager::OnDeviceCreate(LPCSTR shName)
@@ -187,4 +198,20 @@ void CResourceManager::StoreNecessaryTextures()
 void CResourceManager::DestroyNecessaryTextures()
 {
 	m_necessary.clear();
+}
+
+void CResourceManager::PinShader(const ref_shader& S)
+{
+	xrCriticalSectionGuard guard(creationGuard);
+	if (std::find(m_pinned_shaders.begin(), m_pinned_shaders.end(), S) == m_pinned_shaders.end())
+		m_pinned_shaders.push_back(S);
+}
+
+void CResourceManager::ReleasePinnedShaders()
+{
+	xr_vector<ref_shader> pinned;
+	{
+		xrCriticalSectionGuard guard(creationGuard);
+		pinned.swap(m_pinned_shaders);
+	}
 }

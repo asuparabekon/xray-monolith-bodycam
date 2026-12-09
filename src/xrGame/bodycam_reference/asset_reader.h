@@ -60,7 +60,8 @@ public:
 	}
 	double F64()
 	{
-		const auto low = U32(), high = U32();
+		const auto low = U32();
+		const auto high = U32();
 		const std::uint64_t bits = low | (std::uint64_t(high) << 32);
 		double value;
 		std::memcpy(&value, &bits, 8);

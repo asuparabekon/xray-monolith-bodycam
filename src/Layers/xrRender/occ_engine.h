@@ -6,9 +6,7 @@ class occTri;
 class IOccEngine
 {
 public:
-	virtual ~IOccEngine()
-	{
-	}
+	virtual ~IOccEngine() {}
 
 	virtual void begin_frame(const Fmatrix& full, const Fvector& cop, float near_w) = 0;
 

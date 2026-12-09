@@ -12,7 +12,14 @@ constexpr float kTwoPiF = 2 * kPiF;
 // QuaternionProduct in the source operation order.
 Quaternion SourceQuaternionProduct(Quaternion a, Quaternion b)
 {
-	const double x = b[0], y = b[1], z = b[2], w = b[3], px = a[0], py = a[1], pz = a[2], pw = a[3];
+	const double x = b[0];
+	const double y = b[1];
+	const double z = b[2];
+	const double w = b[3];
+	const double px = a[0];
+	const double py = a[1];
+	const double pz = a[2];
+	const double pw = a[3];
 	return { ((w * px + x * pw) + z * py) - y * pz, ((y * pw - z * px) + w * py) + x * pz, ((y * px + z * pw) - x * py) + w * pz,
 		((w * pw - x * px) - y * py) - z * pz };
 }

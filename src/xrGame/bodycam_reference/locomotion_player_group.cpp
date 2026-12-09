@@ -30,7 +30,9 @@ bool RegisterBlendPlayer(LocomotionPlayerState& state, const PlayerAssetBinding&
 	CheckRegistration(asset);
 	state.blendWeight = float(context.weight);
 	state.relevanceFlag = state.relevanceFlag || state.blendWeight >= kBlendFull;
-	const float x = float(properties.strideBlend), y = float(properties.walkRunBlend), rate = float(properties.standingPlayRate);
+	const float x = float(properties.strideBlend);
+	const float y = float(properties.walkRunBlend);
+	const float rate = float(properties.standingPlayRate);
 	if (!asset.valid || !asset.skeletonValid)
 		return false;
 	auto record = RegistrationRecord(asset, context, SyncPlayerKind::BlendSpace);
@@ -49,7 +51,7 @@ bool RegisterSprintPlayer(SprintPlayerState& state, const PlayerAssetBinding& as
 	if (!asset.valid || !asset.skeletonValid)
 		return false;
 	state.marker.time = std::clamp(state.marker.time, 0.f, kSprintCycleSeconds);
-	const float rate = playRate / (asset.nodeId == kSprintPlayerNodes[1] ? .833f : 1.f);
+	const float rate = playRate / kSprintPlayRateBasis[asset.nodeId == kSprintPlayerNodes[1] ? 1 : 0];
 	state.rateClampInitialized = true;
 	auto record = RegistrationRecord(asset, context, SyncPlayerKind::Sequence);
 	record.recordRate = rate;
@@ -69,7 +71,10 @@ void SprintPlayerState::Initialize(const std::function<void(SprintPlayerState&)>
 }
 LocomotionPlayerGroup::LocomotionPlayerGroup(std::map<unsigned, LocomotionPlayer*> blend, std::map<unsigned, SprintPlayerState*> sprint,
 	std::array<std::string, 2> names, std::array<float, 2> times)
-	: blend_(std::move(blend)), sprint_(std::move(sprint)), names_(std::move(names)), times_(times)
+	: blend_(std::move(blend)),
+	  sprint_(std::move(sprint)),
+	  names_(std::move(names)),
+	  times_(times)
 {
 }
 void LocomotionPlayerGroup::BeginUpdate()

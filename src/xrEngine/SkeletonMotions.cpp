@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "SkeletonMotions.h"
+#include "../xrCore/perf_slow_event.h"
 //#include "SkeletonAnimated.h"
 #include "Fmesh.h"
 #include "motion.h"
@@ -22,15 +23,26 @@ u16 CPartition::part_id(const shared_str& name) const
 	return u16(-1);
 }
 
+extern bool force_hands_bone_parts;
+
 void CPartition::load(IKinematics* V, LPCSTR model_name)
 {
 	string_path fn, fn_full;
-	xr_strcpy(fn, sizeof(fn), model_name);
-	if (strext(fn))
-		*strext(fn) = 0;
-	xr_strcat(fn, sizeof(fn), ".ltx");
 
-	FS.update_path(fn_full, "$game_meshes$", fn);
+	// Force engine to load anomaly hands bone_parts.ltx instead of individual wpn_hand_xx.ltx to enable 5 partitions for all hand meshes
+	if (force_hands_bone_parts)
+	{
+		FS.update_path(fn_full, "$game_meshes$", "anomaly_weapons\\hands\\bone_parts.ltx");
+	}
+	else
+	{
+		xr_strcpy(fn, sizeof(fn), model_name);
+		if (strext(fn))
+			*strext(fn) = 0;
+		xr_strcat(fn, sizeof(fn), ".ltx");
+
+		FS.update_path(fn_full, "$game_meshes$", fn);
+	}
 
 	CInifile ini(fn_full, TRUE, TRUE, FALSE);
 
@@ -40,6 +52,8 @@ void CPartition::load(IKinematics* V, LPCSTR model_name)
 	{
 		string64 buff;
 		xr_sprintf(buff, sizeof(buff), "part_%d", i);
+
+		if (!ini.section_exist(buff)) continue; // Older models can have fewer partitions.
 
 		CInifile::Sect S = ini.r_section(buff);
 		CInifile::SectCIt it = S.Data.begin();
@@ -85,6 +99,7 @@ static void bind_fail_note(LPCSTR line)
 //-----------------------------------------------------------------------
 BOOL motions_value::load(LPCSTR N, IReader* data, vecBones* bones)
 {
+	PERF_SCOPE("motion_keys", N);
 	m_id = N;
 	g_motions_bind_fail_reason[0] = 0;
 
@@ -309,11 +324,13 @@ motions_container::~motions_container()
 
 bool motions_container::has(shared_str key)
 {
+	xrCriticalSectionGuard guard(lock);
 	return (container.find(key) != container.end());
 }
 
 motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* bones)
 {
+	xrCriticalSectionGuard guard(lock);
 	motions_value* result = 0;
 	SharedMotionsMapIt I = container.find(key);
 	if (I != container.end()) result = I->second;
@@ -334,6 +351,7 @@ motions_value* motions_container::dock(shared_str key, IReader* data, vecBones* 
 
 void motions_container::clean(bool force_destroy)
 {
+	xrCriticalSectionGuard guard(lock);
 	SharedMotionsMapIt it = container.begin();
 	SharedMotionsMapIt _E = container.end();
 	if (force_destroy)
@@ -413,8 +431,17 @@ bool CMotionDef::StopAtEnd()
 	return !!(flags & esmStopAtEnd);
 }
 
+void shared_motions::destroy()
+{
+	if (0 == p_) return;
+	xrCriticalSectionGuard guard(g_pMotionsContainer->lock);
+	p_->m_dwReference--;
+	if (0 == p_->m_dwReference) p_ = 0;
+}
+
 bool shared_motions::create(shared_str key, IReader* data, vecBones* bones)
 {
+	xrCriticalSectionGuard guard(g_pMotionsContainer->lock);
 	motions_value* v = g_pMotionsContainer->dock(key, data, bones);
 	if (0 != v)
 		v->m_dwReference++;
@@ -425,6 +452,7 @@ bool shared_motions::create(shared_str key, IReader* data, vecBones* bones)
 
 bool shared_motions::create(shared_motions const& rhs)
 {
+	xrCriticalSectionGuard guard(g_pMotionsContainer->lock);
 	motions_value* v = rhs.p_;
 	if (0 != v)
 		v->m_dwReference++;

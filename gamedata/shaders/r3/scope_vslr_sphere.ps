@@ -28,15 +28,11 @@ float4 main(float4 pixel : SV_Position) : SV_Target
     if (scene.P.z > 0 && scene.P.z < hitDepth) discard;
     float3 normal = normalize(hitPosition - vslr_sphere.xyz);
     float3 reflection = reflect(ray, normal);
-    VslrHit hit = vslr_trace(hitPosition + normal * 0.01f - vslr_origin.xyz,
-        reflection, vslr_debug_params.z, vslr_hit_tolerance);
+    float3 hit = vslr_hit_direction(hitPosition + normal * 0.01f - vslr_origin.xyz, reflection, vslr_debug_params.z);
     // The weather sky behind directions the capture holds nothing in.
     float3 sky = SRGBToLinear(max(lerp(env_s0.SampleLevel(smp_base, reflection, 0).rgb,
         env_s1.SampleLevel(smp_base, reflection, 0).rgb, env_color.w) * env_color.rgb, 0));
-    float3 fallback = vslr_lobe(reflection, 0, sky);
-    float3 colour = fallback;
-    if (hit.confidence > 0)
-        colour = lerp(fallback, vslr_lobe(hit.direction, 0, sky), hit.confidence);
+    float3 colour = vslr_lobe(hit, 0, sky);
     // Debug SDR output.
     colour *= vslr_debug_params.w;
     return float4(pow(colour / (1 + colour), 1.0f / 2.2f), 1);

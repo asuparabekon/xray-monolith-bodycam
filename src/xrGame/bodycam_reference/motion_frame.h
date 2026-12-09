@@ -13,7 +13,10 @@ namespace BodycamReference
 struct MotionMovement
 {
 	// Movement-simulation world basis in metres per second, not skeleton space.
-	double actorYawRadians = 0, velocityX = 0, velocityZ = 0, strafeInput = 0;
+	double actorYawRadians = 0;
+	double velocityX = 0;
+	double velocityZ = 0;
+	double strafeInput = 0;
 	bool leaningPressed = false;
 };
 struct MotionFrameOutput
@@ -25,9 +28,14 @@ struct MotionFrameOutput
 	RecoilPoseSnapshot recoil;
 	CurveInputs consumedCurves;
 	std::array<SwayNode, 10> springs{};
-	Vector elbowCm{}, magnifiedScale{};
-	double applicationSeconds = 0, worldTime = 0, lowerSwayCm = 0;
-	float worldSeconds = 0, adsProgress = 0, adsAlpha = 0;
+	Vector elbowCm{};
+	Vector magnifiedScale{};
+	double applicationSeconds = 0;
+	double worldTime = 0;
+	double lowerSwayCm = 0;
+	float worldSeconds = 0;
+	float adsProgress = 0;
+	float adsAlpha = 0;
 };
 // Begin, AfterMovement and CompletePose bracket one frame's movement and animation update.
 class MotionFrame
@@ -71,7 +79,8 @@ private:
 	Rotation pendingController_{};
 	std::array<double, 2> look_{};
 	Phase phase_ = Phase::Idle;
-	bool aiming_ = false, ready_ = false;
+	bool aiming_ = false;
+	bool ready_ = false;
 	std::optional<bool> sightMode_;
 };
 }

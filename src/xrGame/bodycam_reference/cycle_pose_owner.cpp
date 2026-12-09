@@ -8,6 +8,7 @@ namespace
 {
 const std::array<std::string, 2> kFootMarkers{ "Left", "Right" };
 constexpr std::array<float, 2> kFootMarkerTimes{ .053792756f, .35397556f };
+const std::set<std::string> kSprintCurves{ "Weight_Gait" };
 }
 CyclePoseOwner::CyclePoseOwner(const CyclePoseAssets& assets, const PoseAssetBank& poses) : assets_(assets), poses_(poses)
 {
@@ -32,13 +33,23 @@ CyclePoseOwner::CyclePoseOwner(const CyclePoseAssets& assets, const PoseAssetBan
 	{
 		(void)assets.sprint.at(id);
 		sprintBindings[id] = &sprint_.emplace(id, SprintPlayerState{}).first->second;
+		sprintPoseNames_[id] = "sprint:" + std::to_string(id);
 	}
 	group_ = std::make_unique<LocomotionPlayerGroup>(blendBindings, sprintBindings, kFootMarkers, kFootMarkerTimes);
 	CycleGraphHooks hooks;
-	hooks.resolveCacheInitialize = [](unsigned, const std::string&) { return false; };
+	hooks.resolveCacheInitialize = [](unsigned, const std::string&)
+	{
+		return false;
+	};
 	hooks.refreshBarrier = [](const CycleTarget&) {};
-	hooks.onPlayer = [this](const CyclePlayerEvent& e) { PlayerEvent(e); };
-	hooks.initializeStateRoot = [](unsigned, const std::function<void()>& source) { source(); };
+	hooks.onPlayer = [this](const CyclePlayerEvent& e)
+	{
+		PlayerEvent(e);
+	};
+	hooks.initializeStateRoot = [](unsigned, const std::function<void()>& source)
+	{
+		source();
+	};
 	hooks.updateStateRoot = [this](unsigned state, const std::function<void()>& source)
 	{
 		source();
@@ -61,7 +72,10 @@ void CyclePoseOwner::PlayerEvent(const CyclePlayerEvent& e)
 	}
 	const auto& c = e.context.value();
 	const PlayerGraphContext context{ c.weight, c.rootMotionWeight };
-	const auto emit = [this](BoundLocomotionRecord record) { group_->Register(std::move(record)); };
+	const auto emit = [this](BoundLocomotionRecord record)
+	{
+		group_->Register(std::move(record));
+	};
 	if (isSprint)
 		RegisterSprintPlayer(sprint_.at(e.nodeId), assets_.sprint.at(e.nodeId), context, properties_, emit);
 	else
@@ -98,7 +112,7 @@ PoseCurveBundle CyclePoseOwner::Evaluate() const
 	std::map<unsigned, PoseCurveBundle> cache, leaves;
 	const auto snapshot = graph_->EvaluationSnapshot();
 	const TwoWayPoseState sprint{ graph_->Sprint().Alpha(), graph_->Sprint().Relevant() };
-	const auto player = [&](unsigned id)
+	const auto player = [&](unsigned id) -> const PoseCurveBundle&
 	{
 		auto it = leaves.find(id);
 		if (it != leaves.end())
@@ -107,8 +121,8 @@ PoseCurveBundle CyclePoseOwner::Evaluate() const
 		if (sprint_.count(id))
 		{
 			const float time = std::clamp(sprint_.at(id).marker.time, 0.f, kSprintCycleSeconds);
-			out.pose = PackPose(poses_.Sample("sprint:" + std::to_string(id), time));
-			out.curves = assets_.sprintCurves.at(id).Sample(time, { "Weight_Gait" });
+			out.pose = PackPose(poses_.Sample(sprintPoseNames_.at(id), time));
+			out.curves = assets_.sprintCurves.at(id).Sample(time, kSprintCurves);
 		}
 		else
 		{
@@ -121,7 +135,7 @@ PoseCurveBundle CyclePoseOwner::Evaluate() const
 		}
 		return leaves.emplace(id, std::move(out)).first->second;
 	};
-	const auto readCache = [&](unsigned id, const std::function<PoseCurveBundle()>& evaluate)
+	const auto readCache = [&](unsigned id, const std::function<PoseCurveBundle()>& evaluate) -> const PoseCurveBundle&
 	{
 		const auto found = cache.find(id);
 		if (found != cache.end())
@@ -130,7 +144,7 @@ PoseCurveBundle CyclePoseOwner::Evaluate() const
 	};
 	const auto& directional = graph_->Directional();
 	return EvaluateStatePoseStack(
-		6, directional.CurrentState(), directional.Records(),
+		directional.CurrentState(), directional.Records(),
 		[&](unsigned state)
 		{
 			auto out = EvaluateDirectionalInput(

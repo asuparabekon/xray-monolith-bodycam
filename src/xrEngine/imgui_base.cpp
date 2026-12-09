@@ -1,14 +1,16 @@
 #include "stdafx.h"
 #include "imgui_base.h"
 #include <imgui.h>
+#include <implot.h>
 #include <imgui/IconsFontAwesome6.h>
 #include "device.h"
 #include "IGame_Persistent.h"
 #include "peak_volumetric_debug.h"
+#include "steam_audio_debug.h"
+#include "XR_IOConsole.h"
 
 PeakVolumetricDebug::State g_peak_volumetric_debug;
 
-static const char* GetCustomCompressedFontDataTTF(int* out_size);
 static const char* GetIconCompressedFontDataTTF(int* out_size);
 constexpr float xrImGuiFontSize = 16.f;
 
@@ -37,6 +39,7 @@ namespace xr_imgui
         );
 
         m_context = ImGui::CreateContext();
+        ImPlot::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
         io.BackendPlatformName = "imgui_impl_xray";
@@ -49,6 +52,7 @@ namespace xr_imgui
 
     ide::~ide()
     {
+        ImPlot::DestroyContext();
         ImGui::DestroyContext(m_context);
     }
 
@@ -191,33 +195,40 @@ namespace xr_imgui
 
     void ide::OnRender()
     {
-        // After level rendering: both views share a device-frame ledger.
-        if(ps_pfx_volumetric_debug){
-            auto& debug=g_peak_volumetric_debug;debug.Begin(Device.dwFrame);
-            ImGui::SetNextWindowPos(ImVec2(16,70),ImGuiCond_Always);
-            ImGui::SetNextWindowBgAlpha(.85f);
-            const auto flags=ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoSavedSettings|
-                ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoFocusOnAppearing;
-            if(ImGui::Begin(".peak Volumetrics submissions",nullptr,flags)){
-                ImGui::Text("Frame %u | selected mode: %d (%s)",debug.frame,ps_pfx_volumetric_mode,
-                    ps_pfx_volumetric_mode==1?"Peak":"standard");
-                if(!debug.dx11Seen)ImGui::TextUnformatted("DX11 render path not observed this frame");
-                for(unsigned i=0;i<2;++i){
-                    const auto& v=debug.views[i];
-                    ImGui::Separator();
-                    ImGui::Text("%s: %s",i?"PiP / scope":"Main view",PeakVolumetricDebug::Status(ps_pfx_volumetric_mode,v.submissions));
-                    ImGui::Text("Draw submissions: %u | skipped: %u | dispatch candidates: %u",
-                        v.submissions,v.Skipped(),v.candidates);
-                    for(unsigned reason=0;reason<unsigned(PeakVolumetricDebug::Skip::Count);++reason)
-                        if(v.skipped[reason])ImGui::Text("  %s: %u",PeakVolumetricDebug::Reason(PeakVolumetricDebug::Skip(reason)),v.skipped[reason]);
-                }
-                ImGui::Separator();
-                ImGui::TextUnformatted("Candidates: shadowed-light volumetric dispatch / scope-cone filter.");
-                ImGui::TextUnformatted("Earlier light visibility/shadow culling is not counted.");
-                ImGui::TextUnformatted("Submission does not prove visible pixels. No GPU timing measured.");
-            }
-            ImGui::End();
-        }
+		// After level rendering: both views share a device-frame ledger.
+		if (ps_pfx_volumetric_debug)
+		{
+			auto& debug = g_peak_volumetric_debug;
+			debug.Begin(Device.dwFrame);
+			ImGui::SetNextWindowPos(ImVec2(16, 70), ImGuiCond_Always);
+			ImGui::SetNextWindowBgAlpha(.85f);
+			const auto flags = ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+				ImGuiWindowFlags_NoFocusOnAppearing;
+			if (ImGui::Begin(".peak Volumetrics submissions", nullptr, flags))
+			{
+				ImGui::Text("Frame %u | selected mode: %d (%s)", debug.frame, ps_pfx_volumetric_mode,
+					ps_pfx_volumetric_mode == 1 ? "Peak" : "standard");
+				if (!debug.dx11Seen)
+					ImGui::TextUnformatted("DX11 render path not observed this frame");
+				for (unsigned i = 0; i < 2; ++i)
+				{
+					const auto& v = debug.views[i];
+					ImGui::Separator();
+					ImGui::Text(
+						"%s: %s", i ? "PiP / scope" : "Main view", PeakVolumetricDebug::Status(ps_pfx_volumetric_mode, v.submissions));
+					ImGui::Text("Draw submissions: %u | skipped: %u | dispatch candidates: %u", v.submissions, v.Skipped(), v.candidates);
+					for (unsigned reason = 0; reason < unsigned(PeakVolumetricDebug::Skip::Count); ++reason)
+						if (v.skipped[reason])
+							ImGui::Text("  %s: %u", PeakVolumetricDebug::Reason(PeakVolumetricDebug::Skip(reason)), v.skipped[reason]);
+				}
+				ImGui::Separator();
+				ImGui::TextUnformatted("Candidates: shadowed-light volumetric dispatch / scope-cone filter.");
+				ImGui::TextUnformatted("Earlier light visibility/shadow culling is not counted.");
+				ImGui::TextUnformatted("Submission does not prove visible pixels. No GPU timing measured.");
+			}
+			ImGui::End();
+		}
+		SteamAudioDebug::Draw(); // Steam Audio path overlay (steam_audio_debug.cpp)
         ImGui::Render();
         m_render->Render(ImGui::GetDrawData());
 
@@ -238,6 +249,9 @@ namespace xr_imgui
             {
                 if (ImGui::MenuItem("Stats", nullptr, psDeviceFlags.test(rsStatistic)))
                     psDeviceFlags.set(rsStatistic, !psDeviceFlags.test(rsStatistic));
+
+                if (ImGui::MenuItem("Performance"))
+                    Console->Execute("gpu_timeline");
 
                 g_pGamePersistent->ImGui_OnRender("MenuFile");
 
@@ -295,6 +309,7 @@ namespace xr_imgui
 
         m_shown = bShow;
         m_shown ? IR_Capture() : IR_Release();
+        g_pGamePersistent->ImGui_OnShow(m_shown);
     }
 
     ImFont* ide::GetFont(LPCSTR name)
@@ -4967,7 +4982,7 @@ static const unsigned int hack_ttf_compressed_data[220268 / 4] =
     0x24bf8370, 0x65637865, 0x27698770, 0x6e6f630a, 0x6c6f7274, 0x73234a82, 0x88757274, 0x0a0a2481, 0x05000000, 0x8a1428fa, 0x0000009d,
 };
 
-static const char* GetCustomCompressedFontDataTTF(int* out_size)
+ENGINE_API const char* GetCustomCompressedFontDataTTF(int* out_size)
 {
     *out_size = hack_ttf_compressed_size;
     return (const char*)hack_ttf_compressed_data;

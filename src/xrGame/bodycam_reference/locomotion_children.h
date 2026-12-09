@@ -29,7 +29,10 @@ struct DetailRuleInputs
 {
 	unsigned gait = 0;
 	bool pivot = false;
-	double mainGroundedWeight = 0, detailWeight = 0, publishedWeightGait = 0, stateElapsed = 0;
+	double mainGroundedWeight = 0;
+	double detailWeight = 0;
+	double publishedWeightGait = 0;
+	double stateElapsed = 0;
 	std::array<double, 4> relevantRemaining{}; // States 1, 3, 4, 6.
 };
 std::array<bool, 12> DetailRuleResults(const DetailRuleInputs&);

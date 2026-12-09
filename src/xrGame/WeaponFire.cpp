@@ -11,6 +11,7 @@
 #include "effectorshot.h"
 
 #include "level_bullet_manager.h"
+#include "bodycam_npc_handling.h"
 
 #include "game_cl_mp.h"
 #include "reward_event_generator.h"
@@ -117,6 +118,9 @@ void CWeapon::FireTrace(const Fvector& P, const Fvector& D)
 		}
 	}
 
+
+	if (Bodycam::NpcProbeEnabled())
+		Bodycam::NpcProbeShot(*this, P, D, fire_disp, SBullet::bulletCount, l_cartridge.param_s.buckShot);
 
 	bool SendHit = SendHitAllowed(H_Parent());
 	//выстерлить пулю (с учетом возможной стрельбы дробью)

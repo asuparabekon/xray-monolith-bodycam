@@ -1,15 +1,10 @@
-#if defined(SVP_TEST_CLIENT)
-#include "../xrCore/xrCore.h"
-#else
 #include "stdafx.h"
-#endif
 #include "svp_mags.h"
 #include "../xrEngine/svp_gameplay_cvars.h"
 
 float svp_magnification_scroll_multiplier(float scroll_multiplier)
 {
-	return _valid(scroll_multiplier) && scroll_multiplier > 0.f
-		? scroll_multiplier : 1.f;
+	return _valid(scroll_multiplier) && scroll_multiplier > 0.f ? scroll_multiplier : 1.f;
 }
 
 float svp_magnification_to_runtime_factor(float magnification)
@@ -30,30 +25,24 @@ float svp_runtime_factor_to_magnification(float runtime_factor)
 
 float svp_magnification_to_weapon_factor(float magnification, float scroll_multiplier)
 {
-	return svp_magnification_to_runtime_factor(magnification) /
-		svp_magnification_scroll_multiplier(scroll_multiplier);
+	return svp_magnification_to_runtime_factor(magnification) / svp_magnification_scroll_multiplier(scroll_multiplier);
 }
 
 float svp_weapon_factor_to_magnification(float weapon_factor, float scroll_multiplier)
 {
-	return svp_runtime_factor_to_magnification(weapon_factor *
-		svp_magnification_scroll_multiplier(scroll_multiplier));
+	return svp_runtime_factor_to_magnification(weapon_factor * svp_magnification_scroll_multiplier(scroll_multiplier));
 }
 
 bool svp_magnification_ladder_valid(const svp_mags_data& ladder)
 {
-	const bool count_valid =
-		(ladder.mode == svp_mag_fixed && ladder.count == 1) ||
+	const bool count_valid = (ladder.mode == svp_mag_fixed && ladder.count == 1) ||
 		(ladder.mode == svp_mag_continuous && ladder.count == 2) ||
-		(ladder.mode == svp_mag_detent && ladder.count >= 2 &&
-			ladder.count <= _countof(ladder.values));
+		(ladder.mode == svp_mag_detent && ladder.count >= 2 && ladder.count <= _countof(ladder.values));
 	if (!count_valid)
 		return false;
 	for (u32 i = 0; i < ladder.count; ++i)
-		if (!_valid(ladder.values[i]) || ladder.values[i] <= 0.f ||
-			ladder.values[i] > SVP_MAG_LIMIT ||
-			svp_magnification_to_runtime_factor(ladder.values[i]) <= 0.f ||
-			(i && !(ladder.values[i] > ladder.values[i - 1])))
+		if (!_valid(ladder.values[i]) || ladder.values[i] <= 0.f || ladder.values[i] > SVP_MAG_LIMIT ||
+			svp_magnification_to_runtime_factor(ladder.values[i]) <= 0.f || (i && !(ladder.values[i] > ladder.values[i - 1])))
 			return false;
 	return true;
 }
@@ -108,8 +97,7 @@ int svp_magnification_nearest_index(const svp_mags_data& ladder, float magnifica
 
 float svp_magnification_adjacent(const svp_mags_data& ladder, float magnification, int direction)
 {
-	if (ladder.mode != svp_mag_detent ||
-		!svp_magnification_ladder_valid(ladder))
+	if (ladder.mode != svp_mag_detent || !svp_magnification_ladder_valid(ladder))
 		return 0.f;
 	int index = svp_magnification_exact_index(ladder, magnification);
 	if (index < 0)

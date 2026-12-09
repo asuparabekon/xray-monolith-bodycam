@@ -3,6 +3,32 @@
 void fix_texture_name(LPSTR fn);
 
 #include "dxRenderDeviceRender.h"
+#include "ResourceManager.h"
+#include "TextureDescrManager.h"
+#include "../../xrCore/perf_slow_event.h"
+
+namespace
+{
+// Material selection needs only the bump name, so read it from the texture
+// description table instead of waiting for the texture load to finish. Reading
+// CTexture::m_bumpmap without waiting is unsafe: Preload() may be writing it.
+// Same result as CTexture::Preload(), which also skips the table under r4_dev.
+shared_str material_bump_name(ref_texture& texture, LPCSTR name)
+{
+#if defined(USE_DX10) || defined(USE_DX11)
+	static const bool wait_for_texture = strstr(Core.Params, "-no_async_bump_metadata") != nullptr;
+	if (!wait_for_texture)
+	{
+		if (Core.ParamsData.test(ECoreParams::r4_dev))
+			return shared_str();
+		return dxRenderDeviceRender::Instance().Resources->m_textures_description.GetBumpName(name);
+	}
+#endif
+	PERF_SCOPE("texture_metadata_wait", name);
+	return texture.bump_get();
+}
+}
+
 
 void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOOL _aref, LPCSTR _detail_replace,
                  bool DO_NOT_FINISH, bool DO_NOT_WRITE)
@@ -13,7 +39,8 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 	fix_texture_name(fname);
 	ref_texture _t;
 	_t.create(fname);
-	bool bump = _t.bump_exist();
+	const shared_str bump_name = material_bump_name(_t, fname);
+	bool bump = bump_name.size() != 0;
 
 	// detect lmap
 	bool lmap = true;
@@ -66,7 +93,7 @@ void uber_deffer(CBlender_Compile& C, bool hq, LPCSTR _vspec, LPCSTR _pspec, BOO
 	}
 	else
 	{
-		xr_strcpy(fnameA, _t.bump_get().c_str());
+		xr_strcpy(fnameA, bump_name.c_str());
 		strconcat(sizeof(fnameB), fnameB, fnameA, "#");
 		xr_strcat(vs, "_bump");
 		if (hq && C.bUseSteepParallax)
@@ -229,7 +256,8 @@ void uber_shadow(CBlender_Compile& C, LPCSTR _vspec)
 	fix_texture_name(fname);
 	ref_texture _t;
 	_t.create(fname);
-	bool bump = _t.bump_exist();
+	const shared_str bump_name = material_bump_name(_t, fname);
+	bool bump = bump_name.size() != 0;
 
 	// detect lmap
 	bool lmap = true;
@@ -269,7 +297,7 @@ void uber_shadow(CBlender_Compile& C, LPCSTR _vspec)
 	}
 	else
 	{
-		xr_strcpy(fnameA, _t.bump_get().c_str());
+		xr_strcpy(fnameA, bump_name.c_str());
 		strconcat(sizeof(fnameB), fnameB, fnameA, "#");
 	}
 

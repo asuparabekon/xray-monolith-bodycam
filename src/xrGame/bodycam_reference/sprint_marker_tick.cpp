@@ -7,8 +7,12 @@ SprintMarkerResult TickSprintMarkers(
 	constexpr float length = kSprintCycleSeconds;
 	const float rate = float(recordRate);
 	PositiveMarkerClock clock(length, names, times);
-	const auto valid = [](MarkerState s) { return s.previous.index >= 0 && s.next.index >= 0; };
-	float previousTime = state.time, movement = 0;
+	const auto valid = [](MarkerState s)
+	{
+		return s.previous.index >= 0 && s.next.index >= 0;
+	};
+	float previousTime = state.time;
+	float movement = 0;
 	if (context.resync)
 	{
 		state.time = length * context.currentRatio;

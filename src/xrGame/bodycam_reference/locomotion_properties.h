@@ -22,12 +22,20 @@ private:
 };
 struct LocomotionEssential
 {
-	Vector velocity{}, movementInput{}, actorAcceleration{};
+	Vector velocity{};
+	Vector movementInput{};
+	Vector actorAcceleration{};
 	Rotation aimingRotation, currentControlRotation, actorRotation;
-	double speed = 0, movementInputAmount = 0, maxAcceleration = 0, maxBrakingDeceleration = 0, componentScaleZ = 1;
-	int gait = 0, rotationMode = 1;
+	double speed = 0;
+	double movementInputAmount = 0;
+	double maxAcceleration = 0;
+	double maxBrakingDeceleration = 0;
+	double componentScaleZ = 1;
+	int gait = 0;
+	int rotationMode = 1;
 	std::optional<int> engineRifleGait;
-	bool isMoving = false, hasMovementInput = false;
+	bool isMoving = false;
+	bool hasMovementInput = false;
 };
 LocomotionEssential MakeLocomotionEssential(const GroundedState& movement, Rotation control, double componentScaleZ = 1);
 using VelocityBlend = std::array<double, 4>; // F, B, L, R.
@@ -46,7 +54,10 @@ struct LocomotionPropertyState
 	double diagonalScaleAmount = 0;
 	Vector relativeAcceleration{};
 	std::array<double, 2> leanAmount{}; // LR, FB.
-	double walkRunBlend = 0, strideBlend = 0, standingPlayRate = 1, crouchingPlayRate = 1;
+	double walkRunBlend = 0;
+	double strideBlend = 0;
+	double standingPlayRate = 1;
+	double crouchingPlayRate = 1;
 };
 class GroundedLocomotionProperties
 {

@@ -12,7 +12,6 @@ PipView PipAdapter::Update(const PipInput& input, const PipRuntimeState& runtime
 
 	PipView view;
 	view.active = m_session_active;
-	view.freeze_world_pose = m_session_active && !runtime.world_camera_effects;
 	view.main_fov = m_session_active ? runtime.main_fov : input.requested_fov;
 	return view;
 }

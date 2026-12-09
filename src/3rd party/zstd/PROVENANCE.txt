@@ -1,0 +1,5 @@
+Zstandard1.5.7, commit f8745da6ff1ad1e7bab384bd1f9d742439278e99
+https://github.com/facebook/zstd/tree/v1.5.7
+BSD license: LICENSE.
+zstd.c generated with build/single_file_libs/create_single_file_library.sh.
+Encoder used by audio cache baking; decoder accessed through audio_cache_decompress.cpp.

@@ -49,7 +49,9 @@ inline bool ActionAliasAimed(const std::string& alias)
 inline ActionKind ClassifyActionAlias(const std::string& alias, const std::vector<std::string>& extraReloads = {})
 {
 	const auto family = [&](std::string_view base)
-	{ return alias == base || (alias.size() > base.size() && alias.compare(0, base.size(), base) == 0 && alias[base.size()] == '_'); };
+	{
+		return alias == base || (alias.size() > base.size() && alias.compare(0, base.size(), base) == 0 && alias[base.size()] == '_');
+	};
 	if (family("anm_reload") || family("anm_open") || family("anm_add_cartridge") || family("anm_close"))
 		return ActionKind::Reload;
 	for (const auto& extra : extraReloads)
@@ -73,13 +75,16 @@ inline bool EmptyActionAlias(const std::string& alias)
 	return end == alias.size() || alias[end] == '_';
 }
 
-// Clips of the action semantics package, in package order.
-constexpr unsigned kAmmoCheckClip = 0, kReloadClip = 2, kEmptyReloadClip = 3;
+// Clips of the action semantics package, in package order (MagCheckFull, MagCheckEmpty,
+// ReloadTacCalm, ReloadEmptyCalm; tests/reference/native-action-semantics-assets.mjs).
+constexpr unsigned kAmmoCheckClip = 0, kEmptyAmmoCheckClip = 1, kReloadClip = 2, kEmptyReloadClip = 3;
 
 // The semantics clip of an action. Inspection has no clip of its own and takes the reload one.
 inline unsigned ActionSemanticsClip(ActionKind kind, bool empty)
 {
-	return kind == ActionKind::AmmoCheck ? kAmmoCheckClip : (empty ? kEmptyReloadClip : kReloadClip);
+	if (kind == ActionKind::AmmoCheck)
+		return empty ? kEmptyAmmoCheckClip : kAmmoCheckClip;
+	return empty ? kEmptyReloadClip : kReloadClip;
 }
 
 // Action kinds of a weapon's HUD motions, and the aimed aliases that may keep ADS.
@@ -224,7 +229,8 @@ public:
 	{
 		if (a == b)
 			return true;
-		const auto left = motions_.find(a), right = motions_.find(b);
+		const auto left = motions_.find(a);
+		const auto right = motions_.find(b);
 		return left != motions_.end() && right != motions_.end() && !left->second.clip.empty() && left->second.clip == right->second.clip;
 	}
 	bool SameKind(std::uint64_t a, std::uint64_t b) const { return HasMotion(a) && HasMotion(b) && Kind(a) == Kind(b); }
@@ -242,9 +248,9 @@ public:
 	{
 		if (!HasMotion(motion))
 			return false;
-		if (selected_ && selected_->identity != std::make_pair(motion, generation))
-			selected_.reset();
 		const auto identity = std::make_pair(motion, generation);
+		if (selected_ && selected_->identity != identity)
+			selected_.reset();
 		if (admitted_ && *admitted_ == identity)
 			return false;
 		admitted_ = identity;

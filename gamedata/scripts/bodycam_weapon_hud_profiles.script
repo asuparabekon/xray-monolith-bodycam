@@ -71,7 +71,7 @@ local function write_profile()
 end
 
 local function apply_profile()
-    if not bodycam or not current_profile then
+    if not current_profile then
         return
     end
 

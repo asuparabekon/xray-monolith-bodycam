@@ -5,7 +5,8 @@ namespace BodycamReference
 {
 struct MouseHistoryState
 {
-	std::array<float, 2> zeroTime{}, previous{};
+	std::array<float, 2> zeroTime{};
+	std::array<float, 2> previous{};
 	std::int32_t sampleCount = 1;
 	float samplingTotal = .0083f;
 	float timeDilation = 1;

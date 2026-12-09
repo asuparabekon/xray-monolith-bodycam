@@ -53,10 +53,9 @@ private:
 	REGISTRY Registry; // Just pairing of pointer / Name
 	POOL Pool; // Unused / Inactive
 	BOOL bLogging;
-	BOOL bForceDiscard;
-	BOOL bAllowChildrenDuplicate;
 	xrCriticalSection deffered_del_lock;
 	xrSRWLock ModelsLock;
+	xrCriticalSection PoolLock; // guards Pool, Registry and ModelsToDelete
 
 	void Destroy();
 public:
@@ -84,7 +83,7 @@ public:
 
 	void Prefetch();
 	void Prefetch_One(LPCSTR N, bool assert = true);
-	bool Exists(LPCSTR N);
+	bool Exists(LPCSTR N, bool no_prefetch = false);
 	void ClearPool(BOOL b_complete);
 
 	void dump();

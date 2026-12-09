@@ -13,7 +13,9 @@ constexpr double kFoldedReachMargin = .000102;
 constexpr unsigned kReachScanSteps = 16, kReachBisections = 24;
 struct ClassicArmReach
 {
-	Vector shoulder{}, elbow{}, wrist{};
+	Vector shoulder{};
+	Vector elbow{};
+	Vector wrist{};
 };
 inline double ClassicReachDistance(const Vector& a, const Vector& b)
 {
@@ -33,12 +35,15 @@ inline Vector ClassicTransformPoint(const Matrix& matrix, const Vector& point)
 }
 struct ClassicReachBounds
 {
-	Vector shoulder{}, wrist{};
-	double minimum = 0, maximum = 0;
+	Vector shoulder{};
+	Vector wrist{};
+	double minimum = 0;
+	double maximum = 0;
 };
 inline ClassicReachBounds ClassicArmBounds(const ClassicArmReach& arm)
 {
-	const double upper = ClassicReachDistance(arm.shoulder, arm.elbow), lower = ClassicReachDistance(arm.elbow, arm.wrist);
+	const double upper = ClassicReachDistance(arm.shoulder, arm.elbow);
+	const double lower = ClassicReachDistance(arm.elbow, arm.wrist);
 	return { arm.shoulder, arm.wrist, std::abs(upper - lower) + kFoldedReachMargin,
 		std::max(upper + lower - kReachMargin, kReachMargin) - kReachFloatGuard };
 }
@@ -57,18 +62,30 @@ inline ClassicRigidLimit LimitClassicRigidController(const Matrix& engineGun, co
 	const auto baseline = Decompose(baselineDelta);
 	const auto desired = Decompose(Multiply(desiredGun, InverseAffine(engineGun)));
 	// Arm lengths stay fixed throughout the scan and bisection.
-	const auto rightBounds = ClassicArmBounds(right);
-	const auto leftBounds = left ? ClassicArmBounds(*left) : ClassicReachBounds{};
-	const auto at = [&](double alpha) { return Compose(BlendAnimationLocal(baseline, desired, alpha)); };
-	const auto valid = [&](const Matrix& delta)
-	{ return ClassicRigidReachable(rightBounds, delta) && (!left || ClassicRigidReachable(leftBounds, delta)); };
-	ClassicRigidLimit result{ baselineDelta, 0 };
-	// A baseline that is already out of reach is returned as it is: only the movement beyond it is limited.
-	if (!valid(result.delta))
+	// A bound takes in the baseline's own reach: an arm already past its limit may move anywhere not further past it.
+	const auto bounds = [&](const ClassicArmReach& arm)
+	{
+		ClassicReachBounds result = ClassicArmBounds(arm);
+		const double distance = ClassicReachDistance(result.shoulder, ClassicTransformPoint(baselineDelta, result.wrist));
+		result.maximum = std::max(result.maximum, distance);
+		result.minimum = std::min(result.minimum, distance);
 		return result;
+	};
+	const auto rightBounds = bounds(right);
+	const auto leftBounds = left ? bounds(*left) : ClassicReachBounds{};
+	const auto at = [&](double alpha)
+	{
+		return Compose(BlendAnimationLocal(baseline, desired, alpha));
+	};
+	const auto valid = [&](const Matrix& delta)
+	{
+		return ClassicRigidReachable(rightBounds, delta) && (!left || ClassicRigidReachable(leftBounds, delta));
+	};
+	ClassicRigidLimit result{ baselineDelta, 0 };
 	// Scan the path in equal steps, then bisect between the last reachable step and the first
 	// unreachable one. Reachability is checked at the sampled points only.
-	double low = 0, high = 1;
+	double low = 0;
+	double high = 1;
 	for (unsigned step = 1; step <= kReachScanSteps; ++step)
 	{
 		const double fraction = step / double(kReachScanSteps);

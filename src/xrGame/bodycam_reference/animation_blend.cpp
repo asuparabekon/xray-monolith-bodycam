@@ -10,7 +10,8 @@ namespace
 {
 std::array<float, 2> Weights(double alpha)
 {
-	const float a = float(1. - float(alpha)), b = float(1. - a);
+	const float a = float(1. - float(alpha));
+	const float b = float(1. - a);
 	if (!std::isfinite(a) || a < 0 || a > 1)
 		throw std::invalid_argument("Animation alpha must be in [0,1]");
 	return { a, b };

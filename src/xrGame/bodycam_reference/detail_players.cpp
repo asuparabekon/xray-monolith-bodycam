@@ -117,7 +117,9 @@ std::vector<DetailTickGroup> DetailPlayers::Tick(const std::vector<DetailSyncRec
 				ordered.push_back({ unsigned(ordered.size()), r });
 		SortByDescendingWeight(ordered, [](const auto& entry) { return entry.second.weight; });
 		const auto leader = ordered[0].second.playerId;
-		const float previous = players_.at(leader).sequence.accumulator, move = kDetailPlayRate * dt, unbounded = previous + move;
+		const float previous = players_.at(leader).sequence.accumulator;
+		const float move = kDetailPlayRate * dt;
+		const float unbounded = previous + move;
 		const bool outside = unbounded < 0 || unbounded > 1;
 		const float next = std::clamp(unbounded, 0.f, 1.f);
 		DetailTickGroup result{ group, leader, previous, next, outside, {} };
@@ -133,32 +135,6 @@ std::vector<DetailTickGroup> DetailPlayers::Tick(const std::vector<DetailSyncRec
 		results.push_back(std::move(result));
 	}
 	return results;
-}
-void MachineWeightPublication::Initialize(unsigned count)
-{
-	for (auto& bank : banks_)
-		bank.assign(count, 0);
-}
-void MachineWeightPublication::Prepare()
-{
-	std::fill(banks_[current_].begin(), banks_[current_].end(), 0);
-	pending_ = true;
-}
-void MachineWeightPublication::Write(unsigned index, double weight)
-{
-	banks_[current_].at(index) = float(weight);
-}
-float MachineWeightPublication::Read(unsigned index) const
-{
-	return banks_[1 - current_].at(index);
-}
-bool MachineWeightPublication::Publish()
-{
-	if (!pending_)
-		return false;
-	current_ = 1 - current_;
-	pending_ = false;
-	return true;
 }
 void PivotNotifyState::Notify(double speed, double limit)
 {

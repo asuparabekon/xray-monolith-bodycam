@@ -1,9 +1,8 @@
 #pragma once
-#include "footstep_camera_data.h"
+#include "gait_phase.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdint>
 #include <optional>
 
 namespace BodycamReference
@@ -14,9 +13,6 @@ namespace BodycamReference
 // The cycle has no rotation; the sway is derived from the translation with the ratios below.
 struct SprintBobInput
 {
-	// A frame that does not follow the last one this bob ran (the other motion mode, another camera)
-	// starts it afresh.
-	std::uint32_t frame = 0;
 	double dt = 0;
 	bool paused = false;
 	// Inside the sprint start, before the hand-off.
@@ -43,9 +39,6 @@ public:
 	void Reset() { *this = ClassicSprintBob{}; }
 	const SprintBobOutput& Update(const SprintBobInput& in)
 	{
-		if (frame_ && in.frame != *frame_ && in.frame != *frame_ + 1)
-			Reset();
-		frame_ = in.frame;
 		if (in.paused || !(in.dt > 0))
 			return out_;
 		if (in.strideSeconds > 0)
@@ -60,8 +53,7 @@ public:
 		const double step = stride_ > 0 ? dt * 2 / stride_ : 1;
 		const double rise = 2 * step;
 		const double speed = std::max(in.speed, 0.);
-		const double walkTarget = std::min(speed / kFootstepWalkSpeed, 1.);
-		const double sprintTarget = std::clamp((speed - kFootstepWalkSpeed) / (kFootstepSprintSpeed - kFootstepWalkSpeed), 0., 1.);
+		const auto [walkTarget, sprintTarget] = FootstepGaitWeights(speed);
 		if (weight_ <= 0)
 		{
 			walkW_ = walkTarget;
@@ -77,7 +69,8 @@ public:
 		const auto& sprint = cycles.curves[1];
 		for (unsigned a = 0; a < 3; ++a)
 		{
-			double lo = 0, hi = 0;
+			double lo = 0;
+			double hi = 0;
 			for (unsigned i = 0; i < kFootstepCameraBins; ++i)
 			{
 				const double value = walk[a][i] * (1 - sprintW_) + sprint[a][i] * sprintW_;
@@ -85,7 +78,7 @@ public:
 				hi = i ? std::max(hi, value) : value;
 			}
 			const double swing = (cycles.swings[0][a] * (1 - sprintW_) + cycles.swings[1][a] * sprintW_) * walkW_;
-			const double shape = Sample(walk[a], phase_) * (1 - sprintW_) + Sample(sprint[a], phase_) * sprintW_;
+			const double shape = SampleFootstepCycle(walk[a], phase_) * (1 - sprintW_) + SampleFootstepCycle(sprint[a], phase_) * sprintW_;
 			out_.offset[a] = hi > lo ? shape * swing / (hi - lo) * w * in.scale : 0;
 		}
 		out_.rotation = { out_.offset[1] * kPitchPerMetre, out_.offset[0] * kYawPerMetre, -out_.offset[0] * kRollPerMetre };
@@ -100,7 +93,10 @@ private:
 	static constexpr double kMaxStepSeconds = .1;
 	// Gun sway per metre of bob: degrees of pitch per vertical metre, yaw and roll per lateral metre, and
 	// the depth push per vertical metre.
-	static constexpr double kPitchPerMetre = 100, kYawPerMetre = 80, kRollPerMetre = 200, kDepthFromVertical = .5;
+	static constexpr double kPitchPerMetre = 100;
+	static constexpr double kYawPerMetre = 80;
+	static constexpr double kRollPerMetre = 200;
+	static constexpr double kDepthFromVertical = .5;
 	// The walk and the sprint cycle as gun motion (the depth axis takes its push from the vertical), and
 	// their peak to peak per axis.
 	using Curve = std::array<double, kFootstepCameraBins>;
@@ -134,15 +130,11 @@ private:
 		}();
 		return cycles;
 	}
-	static double Sample(const Curve& curve, double phase)
-	{
-		const double x = (phase - std::floor(phase)) * kFootstepCameraBins;
-		const unsigned i = unsigned(x) % kFootstepCameraBins;
-		const double t = x - std::floor(x);
-		return curve[i] * (1 - t) + curve[(i + 1) % kFootstepCameraBins] * t;
-	}
 	SprintBobOutput out_;
-	std::optional<std::uint32_t> frame_;
-	double phase_ = 0, stride_ = 0, weight_ = 0, walkW_ = 0, sprintW_ = 0;
+	double phase_ = 0;
+	double stride_ = 0;
+	double weight_ = 0;
+	double walkW_ = 0;
+	double sprintW_ = 0;
 };
 }

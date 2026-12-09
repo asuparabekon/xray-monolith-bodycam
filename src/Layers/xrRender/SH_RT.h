@@ -9,13 +9,17 @@ public:
 	CRT();
 	~CRT();
 #ifdef USE_DX11
-	void	create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false );
+	void	create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false );
+#elif defined(USE_DX10)
+	void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else
 	void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1);
 #endif
 	void destroy();
 	void reset_begin();
 	void reset_end();
+	// UPSCALER: trade GPU resources with a target of another size; every reference follows without a new view
+	void swap(CRT& other);
 	IC BOOL valid() { return !!pTexture; }
 
 public:
@@ -41,7 +45,9 @@ public:
 struct resptrcode_crt : public resptr_base<CRT>
 {
 #ifdef USE_DX11
-	void				create			(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false );
+	void				create			(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool useUAV = false, bool mips = false );
+#elif defined(USE_DX10)
+	void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else
 	void create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1);
 #endif

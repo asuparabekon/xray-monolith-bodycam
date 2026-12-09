@@ -2,15 +2,19 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 
+class CSoundRender_Core;
+
 class CNotificationClient : 
     public IMMNotificationClient 
 {
 public:
-    CNotificationClient();
+    explicit CNotificationClient(CSoundRender_Core& owner);
     ~CNotificationClient();
 
     // IUnknown methods
     STDMETHOD(QueryInterface)(REFIID riid, void** ppvObject) {
+        if (!ppvObject) return E_POINTER;
+        *ppvObject = nullptr;
         if (riid == IID_IUnknown || riid == __uuidof(IMMNotificationClient)) {
             *ppvObject = static_cast<IMMNotificationClient*>(this);
             AddRef();
@@ -43,7 +47,8 @@ private:
     void Close();
 
 private:
-    LONG m_cRef;
-    IMMDeviceEnumerator* m_pEnumerator;
+    CSoundRender_Core& m_owner;
+    LONG m_cRef = 1;
+    IMMDeviceEnumerator* m_pEnumerator = nullptr;
     bool m_bComInitialized;
 };

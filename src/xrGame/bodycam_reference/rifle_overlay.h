@@ -1,7 +1,9 @@
 #pragma once
+#include "asset_reader.h"
 #include "transform.h"
 #include "upper_pose.h"
 #include <optional>
+#include <stdexcept>
 namespace BodycamReference
 {
 struct RifleTrack
@@ -9,6 +11,28 @@ struct RifleTrack
 	std::string name;
 	int parent = -1;
 };
+inline std::vector<int> RifleParents(const std::vector<RifleTrack>& tracks)
+{
+	std::vector<int> out;
+	for (const auto& t : tracks)
+		out.push_back(t.parent);
+	return out;
+}
+// The one track whose lower-cased name is name; a missing or repeated name throws.
+inline unsigned RifleTrackIndex(const std::vector<RifleTrack>& tracks, const std::string& name)
+{
+	std::optional<unsigned> found;
+	for (unsigned i = 0; i < tracks.size(); ++i)
+		if (LowerAscii(tracks[i].name) == name)
+		{
+			if (found)
+				throw std::invalid_argument("Rifle skeleton has two tracks named " + name);
+			found = i;
+		}
+	if (!found)
+		throw std::invalid_argument("Rifle skeleton has no track named " + name);
+	return *found;
+}
 // Converts between the exported basis in metres and the source lanes in centimetres, swapping Y and Z.
 PackedPose GltfToPackedRiflePose(const std::vector<LocalPose>&);
 std::vector<LocalPose> PackedToGltfRiflePose(const PackedPose&);

@@ -1,8 +1,12 @@
 #include "pch_script.h"
+#include "../xrEngine/device.h"
 #include "script_imgui.h"
 #include "script_imgui_inline.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
+
+// Overlay visibility is independent of an individual window's open flag.
+static bool ImGui_IsOverlayVisible() { return Device.imgui_shown(); }
 
 using namespace luabind;
 #pragma optimize("s",on)
@@ -11,6 +15,7 @@ void ScriptImGui::script_register(::lua_State* L)
 	module(L, "ImGui")
 	[
 		def("GetVersion", &ImGui_GetVersion),
+		def("IsOverlayVisible", &ImGui_IsOverlayVisible),
 
 		def("Begin", &ImGui::Begin, out_value<2>()),
 		def("End", &ImGui::End),
@@ -23,6 +28,7 @@ void ScriptImGui::script_register(::lua_State* L)
 		def("GetWindowDpiScale", &ImGui::GetWindowDpiScale),
 		def("GetWindowPos", &ImGui_GetWindowPos),
 		def("GetWindowSize", &ImGui_GetWindowSize),
+        def("GetDisplaySize", &ImGui_GetDisplaySize),
 		def("GetWindowWidth", &ImGui::GetWindowWidth),
 		def("GetWindowHeight", &ImGui::GetWindowHeight),
 
@@ -299,13 +305,24 @@ void ScriptImGui::script_register(::lua_State* L)
 		def("GetMouseDragDelta", &ImGui_GetMouseDragDelta),
 		def("ResetMouseDragDelta", &ImGui::ResetMouseDragDelta),
 		def("SetNextFrameWantCaptureMouse", &ImGui::SetNextFrameWantCaptureMouse),
+		def("SetMouseCursor", &ImGui::SetMouseCursor),
 
 		def("PushFont", &ImGui_PushFont),
 		def("PopFont", &ImGui::PopFont),
 		def("GetFontSize", &ImGui::GetFontSize),
 
 		def("GetClipboardText", &ImGui_GetClipboardText),
-		def("SetClipboardText", &ImGui::SetClipboardText)
+		def("SetClipboardText", &ImGui::SetClipboardText),
+
+		def("BeginChild", (bool (*)(LPCSTR, Fvector2, bool)) &ImGui_BeginChild),
+		def("BeginChild", (bool (*)(LPCSTR, Fvector2, ImGuiChildFlags, ImGuiWindowFlags)) &ImGui_BeginChild),
+		def("EndChild", &ImGui::EndChild),
+
+		def("DrawLine", &ImGui_DrawLine),
+		def("DrawRectFilled", &ImGui_DrawRectFilled),
+		def("DrawRect", &ImGui_DrawRect),
+		def("DrawText", &ImGui_DrawText),
+		def("DrawTriangleFilled", &ImGui_DrawTriangleFilled)
 	],
 	
 	module(L)
@@ -354,6 +371,21 @@ void ScriptImGui::script_register(::lua_State* L)
 			value("NoNav", (int)ImGuiWindowFlags_NoNav),
 			value("NoDecoration", (int)ImGuiWindowFlags_NoDecoration),
 			value("NoInputs", (int)ImGuiWindowFlags_NoInputs)
+		],
+
+		class_<enum_exporter<ImGuiChildFlags_>>("ImGuiChildFlags")
+		.enum_("ImGuiChildFlags")
+		[
+			value("None", (int)ImGuiChildFlags_None),
+			value("Borders", (int)ImGuiChildFlags_Borders),
+			value("AlwaysUseWindowPadding", (int)ImGuiChildFlags_AlwaysUseWindowPadding),
+			value("ResizeX", (int)ImGuiChildFlags_ResizeX),
+			value("ResizeY", (int)ImGuiChildFlags_ResizeY),
+			value("AutoResizeX", (int)ImGuiChildFlags_AutoResizeX),
+			value("AutoResizeY", (int)ImGuiChildFlags_AutoResizeY),
+			value("AlwaysAutoResize", (int)ImGuiChildFlags_AlwaysAutoResize),
+			value("FrameStyle", (int)ImGuiChildFlags_FrameStyle),
+			value("NavFlattened", (int)ImGuiChildFlags_NavFlattened)
 		],
 
 		class_<enum_exporter<ImGuiItemFlags_>>("ImGuiItemFlags")

@@ -160,6 +160,38 @@ xr_string get_modded_exes_version_string() {
 	return table;
 }
 
+// Read-only bulk queries for startup scans: one call instead of a Lua callback and getter calls per section.
+// Sections come in section_for_each order; lines in r_line index order. Nothing is cached.
+::luabind::object sections_with_key(CScriptIniFile* self, LPCSTR key)
+{
+	::luabind::object result = ::luabind::newtable(ai().script_engine().lua());
+	int count = 0;
+	for (CInifile::Sect& sect : self->sections())
+		if (sect.line_exist(key))
+			result[++count] = sect.Name.c_str();
+	return result;
+}
+
+// { {section, key, value}, ... } for every line whose key starts with prefix; a missing value is "".
+::luabind::object lines_with_key_prefix(CScriptIniFile* self, LPCSTR prefix)
+{
+	lua_State* L = ai().script_engine().lua();
+	::luabind::object result = ::luabind::newtable(L);
+	const size_t length = xr_strlen(prefix);
+	int count = 0;
+	for (const CInifile::Sect& sect : self->sections())
+		for (const CInifile::Item& item : sect.Data)
+			if (item.first.c_str() && 0 == strncmp(item.first.c_str(), prefix, length))
+			{
+				::luabind::object line = ::luabind::newtable(L);
+				line[1] = sect.Name.c_str();
+				line[2] = item.first.c_str();
+				line[3] = item.second.c_str() ? item.second.c_str() : "";
+				result[++count] = line;
+			}
+	return result;
+}
+
 #pragma optimize("s",on)
 void CScriptIniFile::script_register(lua_State* L)
 {
@@ -194,6 +226,8 @@ void CScriptIniFile::script_register(lua_State* L)
 		.def("set_override_names", &CScriptIniFile::set_override_names)
 		.def("section_count", &CScriptIniFile::section_count)
 		.def("section_for_each", &::section_for_each)
+		.def("sections_with_key", &::sections_with_key)
+		.def("lines_with_key_prefix", &::lines_with_key_prefix)
 		.def("set_readonly", &CScriptIniFile::set_readonly)
 #endif
 		//Alundaio: END

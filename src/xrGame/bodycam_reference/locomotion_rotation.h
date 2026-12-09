@@ -8,7 +8,10 @@ int MovementDirectionFromAngle(int gait, int rotationMode, double angle);
 struct LocomotionRotationState
 {
 	int movementDirection = 0;
-	double fYaw = 0, bYaw = 0, lYaw = 0, rYaw = 0;
+	double fYaw = 0;
+	double bYaw = 0;
+	double lYaw = 0;
+	double rYaw = 0;
 };
 class GroundedRotationProperties
 {
@@ -33,6 +36,9 @@ public:
 	float GraphAlpha() const { return static_cast<float>(weight_); }
 
 private:
-	double smooth_ = 0, weight_ = 0, target_ = 0, curve_ = 0;
+	double smooth_ = 0;
+	double weight_ = 0;
+	double target_ = 0;
+	double curve_ = 0;
 };
 }

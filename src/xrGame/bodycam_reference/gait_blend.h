@@ -16,11 +16,19 @@ public:
 	void SetDuration(double duration);
 	float Update(double deltaTime);
 	bool Finished() const { return value == target; }
-	float begin = 0, end = 0, value = 0, target = 0, alpha = 0, remaining = 0, duration = 0;
+	float begin = 0;
+	float end = 0;
+	float value = 0;
+	float target = 0;
+	float alpha = 0;
+	float remaining = 0;
+	float duration = 0;
 
 private:
 	float Mapped(float input) const;
-	bool rangeDirty_ = true, durationDirty_ = true, endpointDirty_ = true;
+	bool rangeDirty_ = true;
+	bool durationDirty_ = true;
+	bool endpointDirty_ = true;
 	std::function<float(float)> mapping_;
 };
 struct GaitChildUpdate

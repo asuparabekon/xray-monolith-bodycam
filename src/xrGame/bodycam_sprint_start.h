@@ -17,9 +17,6 @@ constexpr float kBrakeRunShare = 0.6f;
 constexpr float kSprintFullShare = 0.90f;
 // Sprint progress needs some range even when sprint starts near full speed.
 constexpr float kSprintMinRange = 0.05f;
-// Scripts get this long after sprint press to request a lowering before the
-// weapon's own entry clip is tried.
-constexpr float kSprintEntryDecideSeconds = 0.10f;
 constexpr std::uint16_t kNoWeapon = std::uint16_t(-1);
 
 // After movement input ends, inertia still carries the body. The legs keep
@@ -89,7 +86,9 @@ struct SprintStartHost
 	// 0 at run speed, 1 at sprint speed, from the actual velocity and the
 	// current gait speeds. Read at call time: scripts may change the speeds.
 	virtual double ActualSprintProgress() = 0;
-	// Scripts hear about the sprint at the press, as they natively would.
+	// Scripts hear about the sprint at the press, as they natively would. The
+	// call is synchronous: a lowering a script requests inside it is held
+	// before the entry decision that follows.
 	virtual void NotifyScriptsOfSprint() = 0;
 	// Request the weapon's authored run-to-sprint clip, if it has one; true
 	// when one plays.
@@ -104,7 +103,6 @@ struct SprintStart
 	bool entry_decided = false; // The authored entry clip was requested or ruled out.
 	bool entry_clip = false; // This start plays the weapon's authored entry clip.
 	std::uint16_t entry_weapon = kNoWeapon; // The weapon the entry decision belongs to.
-	float entry_timer = 0.f;
 	float from = 0.f; // Speed fraction when sprint was pressed.
 	float progress = 0.f; // 0 at sprint press, 1 at full sprint.
 	float run_stride = 0.f; // Stride time of the run leg cycle, the cadence authored run loops match.
@@ -141,33 +139,26 @@ inline void UpdateSprintStart(SprintStart& state, const SprintStartInput& in, Sp
 		if (!state.starting)
 		{
 			state.from = std::min(in.speed_fraction, kSprintFullShare - kSprintMinRange);
-			state.entry_timer = 0.f;
 			state.entry_decided = false;
-			state.entry_clip = false;
 			state.entry_weapon = in.weapon;
-			// GAMMA's sprint lowering then asks early and is held.
 			host.NotifyScriptsOfSprint();
 		}
 		// A weapon switched in during the start gets its own entry decision.
 		if (in.weapon != state.entry_weapon)
 		{
-			state.entry_timer = 0.f;
 			state.entry_decided = false;
-			state.entry_clip = false;
 			state.entry_weapon = in.weapon;
+		}
+		if (!state.entry_decided)
+		{
+			state.entry_decided = true;
+			// Not lowered by a script: use the weapon's own transition clip.
+			state.entry_clip = state.lower_queued == kNoWeapon && host.PlayEntryClip();
 		}
 		// The slower of the two conditions of full sprint, read after the
 		// script notification.
 		state.progress = std::min(std::clamp((in.speed_fraction - state.from) / (kSprintFullShare - state.from), 0.f, 1.f),
 			std::clamp(float(host.ActualSprintProgress()) / kSprintFullShare, 0.f, 1.f));
-		state.entry_timer += in.dt;
-		if (!state.entry_decided && state.entry_timer >= kSprintEntryDecideSeconds)
-		{
-			state.entry_decided = true;
-			// Not lowered by a script: use the weapon's own transition clip.
-			if (state.lower_queued == kNoWeapon)
-				state.entry_clip = host.PlayEntryClip();
-		}
 		host.DriveEntryClip(state.progress, SprintEntryDrive::Hold);
 	}
 	else
@@ -246,14 +237,17 @@ inline bool CommitSprintLowering(SprintStart& state, const SprintLoweringInput& 
 {
 	if (state.lower_queued == kNoWeapon)
 		return false;
-	// Sprint ended, weapon changed or already lowered: the request is void.
-	if (!in.sprinting || in.weapon != state.lower_queued || in.lowered || !in.owned)
+	// Sprint ended before full sprint (the sprint the lowering belonged to is
+	// over and is_safemode() never reported it), the weapon changed (hiding
+	// clears the lowering natively) or it is already lowered: the request is void.
+	if (!in.sprinting || in.weapon != state.lower_queued || in.lowered)
 	{
 		state.lower_queued = kNoWeapon;
 		return false;
 	}
-	// Wait for full sprint speed and for any action holding the weapon.
-	if (!state.full || in.pending)
+	// Wait for full sprint speed and for any action holding the weapon. Once
+	// the transition no longer owns the sprint, nothing holds the request.
+	if (in.owned && (!state.full || in.pending))
 		return false;
 	state.lower_queued = kNoWeapon;
 	return true;

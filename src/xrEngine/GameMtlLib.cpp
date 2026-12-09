@@ -67,7 +67,7 @@ void SGameMtl::Load(IReader& fs)
 
 //#define DEBUG_PRINT_MATERIAL
 
-void CGameMtlLibrary::Load()
+void CGameMtlLibrary::Load(bool pairs)
 {
 	string_path name;
 	if (!FS.exist(name, _game_data_, GAMEMTL_FILENAME))
@@ -179,6 +179,7 @@ void CGameMtlLibrary::Load()
 			if (materialsLtx->line_exist(M->m_Name, "flotation_factor"))		M->fFlotationFactor = materialsLtx->r_float(M->m_Name, "flotation_factor");
 			if (materialsLtx->line_exist(M->m_Name, "injurious_factor"))		M->fInjuriousSpeed = materialsLtx->r_float(M->m_Name, "injurious_factor");
 			if (materialsLtx->line_exist(M->m_Name, "density_factor"))			M->fDensityFactor = materialsLtx->r_float(M->m_Name, "density_factor");
+			if (materialsLtx->line_exist(M->m_Name, "collision_sound_vel"))     M->fCollisionSoundVel = materialsLtx->r_float(M->m_Name, "collision_sound_vel");
 		}
 		xr_delete(materialsLtx);
 	}
@@ -219,6 +220,12 @@ void CGameMtlLibrary::Load()
 		Msg("density_factor = %.4f", mat->fDensityFactor);
 	}
 #endif // DEBUG_PRINT_MATERIAL
+
+	if (!pairs)
+	{
+		FS.r_close(F);
+		return;
+	}
 
 	OBJ = fs.open_chunk(GAMEMTLS_CHUNK_MTLS_PAIR);
 	if (OBJ)

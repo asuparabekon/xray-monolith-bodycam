@@ -42,6 +42,20 @@ public:
 
 	DEFINE_VECTOR(WMFace, WMFacesVec, WMFacesVecIt);
 	WMFacesVec m_Faces; // 16 
+
+	// World positions of m_Faces (three per face) as last skinned, and the pose they were skinned with: the
+	// render transforms of the bones the faces read, then the world xform. A mark on a body that has not moved
+	// reuses them instead of skinning every vertex again.
+	xr_vector<Fvector> m_SkinnedPos;
+	xr_vector<u16> m_SkinBones;
+	xr_vector<Fmatrix> m_SkinPose;
+	u32 m_SkinFrame = u32(-1);
+	u32 m_SkinDone = 0; // faces [0, m_SkinDone) hold positions skinned with m_SkinPose
+	bool m_SkinReuse = false; // this frame reads m_SkinnedPos
+	// The cached vertices on the GPU while the pose holds; rewritten when the pose or the fade step changes
+	ID3DVertexBuffer* m_VB = nullptr;
+	u32 m_VBCount = 0; // vertices m_VB was created for
+	int m_VBAlpha = -1; // fade value m_VB holds, -1: not valid for the current pose
 public:
 	Fsphere m_Bounds; // 16		world space
 public:
@@ -58,6 +72,7 @@ public:
 							;
 #else
 	{
+		_RELEASE(m_VB);
 	}
 #endif
 
@@ -171,7 +186,19 @@ public:
 	// wallmarks
 	void AddWallmark(const Fmatrix* parent, const Fvector3& start, const Fvector3& dir, ref_shader shader, float size, float ttl = 0.f);
 	void CalculateWallmarks();
-	void RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* & verts);
+	void RenderWallmark(intrusive_ptr<CSkeletonWallmark> wm, FVF::LIT* & verts, u32 first_face, u32 faces);
+	// The mark's own vertex buffer when the body kept its pose since the mark was last skinned, else nullptr
+	// (then RenderWallmark writes it to the stream and refreshes the cache).
+	ID3DVertexBuffer* WallmarkBuffer(CSkeletonWallmark& wm);
+	// Whether the mark's cached positions are stale for this frame's pose (checks once per frame).
+	bool WallmarkNeedsSkin(CSkeletonWallmark& wm);
+	// Skins faces [first, last) into the mark's cache; thread-safe for distinct ranges after WallmarkNeedsSkin.
+	void SkinWallmarkFaces(CSkeletonWallmark& wm, u32 first, u32 last);
+	// Marks a fully skinned cache as valid for this frame's pose.
+	static void WallmarkSkinned(CSkeletonWallmark& wm);
+private:
+	void WallmarkPoseCheck(CSkeletonWallmark& wm);
+public:
 	void ClearWallmarks();
 public:
 
@@ -245,7 +272,11 @@ public:
 	}
 
 	ICF Fmatrix& _BCL LL_GetTransform(u16 bone_id) { return LL_GetBoneVisible(bone_id) ? LL_GetBoneInstance(bone_id).mTransform : LL_GetBoneInstance(bone_id).mTransformHidden; }
-	ICF Fmatrix& _BCL LL_GetTransform_safed(u16 bone_id) { xrCriticalSectionGuard guard(&UCalc_Mutex); return LL_GetBoneVisible(bone_id) ? LL_GetBoneInstance(bone_id).mTransform : LL_GetBoneInstance(bone_id).mTransformHidden; }
+	ICF Fmatrix _BCL LL_GetTransform_safed(u16 bone_id)
+	{
+		xrCriticalSectionGuard guard(&UCalc_Mutex);
+		return LL_GetTransform(bone_id);
+	}
 	ICF const Fmatrix& _BCL LL_GetTransform(u16 bone_id) const { return LL_GetBoneVisible(bone_id) ? LL_GetBoneInstance(bone_id).mTransform : LL_GetBoneInstance(bone_id).mTransformHidden; }
 	ICF void _BCL LL_GetBoneLocalPosition(u16 bone_id, Fvector& result)
 	{
@@ -276,12 +307,15 @@ public:
 
 		Fbox Box;
 		Box.invalidate();
+		bool has_geometry = false;
 		for (u32 b = 0; b < bones->size(); b++)
 		{
 			if (!LL_GetBoneVisible(u16(b)))
 				continue;
 
 			Fobb& obb = (*bones)[b]->obb;
+			if (fis_zero(obb.m_halfsize.square_magnitude())) continue;
+			has_geometry = true;
 			Fmatrix& Mbone = LL_GetBoneInstance((u16)b).mTransform;
 			Fmatrix Mbox;
 			obb.xform_get(Mbox);
@@ -300,7 +334,7 @@ public:
 			A.set(S.x, S.y, -S.z); X.transform_tiny(P, A); Box.modify(P);
 		}
 
-		if (bones->size())
+		if (has_geometry)
 		{
 			vis.box.min = (Box.min);
 			vis.box.max = (Box.max);

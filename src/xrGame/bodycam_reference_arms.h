@@ -42,7 +42,8 @@ public:
 private:
 	struct NeutralFit
 	{
-		Matrix right = kIdentityMatrix, left = kIdentityMatrix;
+		Matrix right = kIdentityMatrix;
+		Matrix left = kIdentityMatrix;
 	};
 	void MergePose(const SkeletonPose& referenceBase, const SkeletonPose& right, const SkeletonPose& left, std::vector<LocalPose>& locals);
 	Matrix BodyMotion(const SkeletonPose& before, const SkeletonPose& after, bool right) const;

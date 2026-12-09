@@ -6,6 +6,7 @@
 #pragma hdrstop
 
 #include "DetailManager.h"
+#include "../../xrCore/perf_slow_event.h"
 #include "cl_intersect.h"
 
 #include "../../xrCore/profiler.h"
@@ -234,6 +235,9 @@ void CDetailManager::Load()
 	}
 	m_slots->close();
 
+	// Release details
+	FS.r_close(dtFS);
+
 	// Initialize 'vis' and 'cache'
 	for (u32 i = 0; i < 3; ++i) m_visibles[i].resize(objects.size());
 	for (u32 i = 0; i < 3; ++i) m_vis_bounds[i].resize(objects.size());
@@ -301,6 +305,22 @@ void CDetailManager::Unload()
 	dtFS = 0;
 	xr_free(dtSlots); // heap-owned wide slot array (was a VFS alias pre-v4)
 }
+
+#ifndef _EDITOR
+// Rebuild details with current values
+void details_reload(CDetailManager*& D)
+{
+	if (!D) return;
+	D->Unload();
+	xr_delete(D);
+	D = xr_new<CDetailManager>();
+	D->Load();
+	if (D->dtSlots)
+		Msg("* details_reload: %u mesh(es), v%u", u32(D->objects.size()), u32(D->dtH.version));
+	else
+		Log("! details_reload: no level.details");
+}
+#endif
 
 extern ECORE_API float r_ssaDISCARD;
 extern float ps_r__ssaDISCARD_exp;
@@ -530,7 +550,8 @@ void CDetailManager::UpdateVisibleM()
 						bool same = rows_pack && R.pack && R.epoch == rows_epoch && !memcmp(old_first, R.first, sizeof(old_first));
 						for (u32 j = 0; j < dm_obj_in_slot * 3; j++)
 						{
-							const u32 first = R.first[j], count = R.first[j + 1] - first;
+							const u32 first = R.first[j];
+							const u32 count = R.first[j + 1] - first;
 							if (!count)
 								continue;
 							const SlotItemVec& items = S.G[j / 3].r_items[j % 3];
@@ -610,16 +631,19 @@ void CDetailManager::UpdateVisibleM()
 
 void CDetailManager::Render()
 {
-	PROF_EVENT("Render details");
+	PROF_EVENT("Render details", PROF_CAT(Rendering));
 
 #ifndef _EDITOR
-	if (0 == dtFS) return;
+	if (0 == dtSlots) return;
 	if (!psDeviceFlags.is(rsDetails)) return;
 #endif
 
 	// Always ensure per-frame detail visibility/cache are prepared before drawing.
 	// In MT mode this acts as a synchronization point with the worker task.
-	MT_CALC();
+	{
+		PERF_SCOPE("grass_sync", "MT_CALC");
+		MT_CALC();
+	}
 
 	RDEVICE.Statistic->RenderDUMP_DT_Render.Begin();
 	g_pGamePersistent->m_pGShaderConstants->m_blender_mode.w = 1.0f; //--#SM+#-- Флaa нaчaлa ?aндa?a o?aвu [begin of grass render]
@@ -645,11 +669,11 @@ void CDetailManager::Render()
 
 void __stdcall CDetailManager::MT_CALC()
 {
-	PROF_EVENT("MT_CALC details");
+	PROF_EVENT("MT_CALC details", PROF_CAT(Visibility));
 
 #ifndef _EDITOR
 	if (0 == RImplementation.Details) return; // possibly deleted
-	if (0 == dtFS) return;
+	if (0 == dtSlots) return;
 	if (!psDeviceFlags.is(rsDetails)) return;
 #endif
 
@@ -663,6 +687,8 @@ void __stdcall CDetailManager::MT_CALC()
 
 	if (frame_calc != current_frame && (frame_rendered + 1) == current_frame)
 	{
+		PROF_EVENT("details_cache_update", PROF_CAT(Visibility));
+
 		extern int ps_r__svp_stats;
 		extern u32 svp_stats_detail_main_thread;
 		if (ps_r__svp_stats && GetCurrentThreadId() == m_mt_calc_registration_tid)
@@ -673,6 +699,7 @@ void __stdcall CDetailManager::MT_CALC()
 		int s_x = iFloor(EYE.x / dm_slot_size + .5f);
 		int s_z = iFloor(EYE.z / dm_slot_size + .5f);
 
+		PERF_SCOPE("grass_calc", "cache_Update + UpdateVisibleM"); // counted in the breakdown only on the main thread
 		RDEVICE.Statistic->RenderDUMP_DT_Cache.Begin();
 		cache_Update(s_x, s_z, EYE, dm_max_decompress);
 		RDEVICE.Statistic->RenderDUMP_DT_Cache.End();
@@ -684,7 +711,7 @@ void __stdcall CDetailManager::MT_CALC()
 
 void CDetailManager::details_clear()
 {
-    PROF_EVENT("details_clear");
+    PROF_EVENT("details_clear", PROF_CAT(Rendering));
 
 	// Disable fade, next render will be scene
 	fade_distance = 99999;

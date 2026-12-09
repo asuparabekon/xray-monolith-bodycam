@@ -14,8 +14,12 @@ constexpr double kSecondaryMotionWeight = .75;
 }
 IdlePose::IdlePose(std::vector<int> parents, std::vector<LocalPose> stance, std::vector<LocalPose> rifle,
 	std::vector<IdleSecondaryTrack> secondary, double duration, unsigned spine)
-	: skeleton_(parents, stance), stance_(std::move(stance)), rifle_(std::move(rifle)), secondary_(std::move(secondary)),
-	  duration_(duration), spine_(spine)
+	: skeleton_(parents, stance),
+	  stance_(std::move(stance)),
+	  rifle_(std::move(rifle)),
+	  secondary_(std::move(secondary)),
+	  duration_(duration),
+	  spine_(spine)
 {
 	if (rifle_.size() != stance_.size() || spine_ >= stance_.size() || !std::isfinite(duration_) || duration_ <= 0)
 		throw std::invalid_argument("Stance and rifle poses differ in size, or the spine index or duration is invalid");
@@ -78,7 +82,8 @@ IdlePose LoadIdlePose(const std::vector<std::uint8_t>& bytes)
 		p = reader.I32();
 	const auto duration = reader.F64();
 	const auto spine = reader.U32();
-	auto stance = reader.LocalPoses(kPhysicalBoneCount), rifle = reader.LocalPoses(kPhysicalBoneCount);
+	auto stance = reader.LocalPoses(kPhysicalBoneCount);
+	auto rifle = reader.LocalPoses(kPhysicalBoneCount);
 	const auto tracks = reader.Count(kMaxSecondaryTracks);
 	std::vector<IdleSecondaryTrack> secondary;
 	secondary.reserve(tracks);

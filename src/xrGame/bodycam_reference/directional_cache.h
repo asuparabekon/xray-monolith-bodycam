@@ -6,7 +6,8 @@ namespace BodycamReference
 // the gait (forward and sprint caches) with the forward cache through the sprint mask.
 constexpr unsigned kFirstDirectionCache = 168, kForwardCache = 175, kSprintCache = 176, kForwardGaitNode = 177;
 // The upper graph's cached Detail and Cycles poses.
-constexpr int kDetailCacheNode = 597, kCyclesCacheNode = 598;
+constexpr int kDetailCacheNode = 597;
+constexpr int kCyclesCacheNode = 598;
 // The four directions each directional state blends.
 constexpr std::array<std::array<unsigned, 4>, 6> kStateDirections{ { { 0, 1, 2, 4 }, { 0, 1, 3, 5 }, { 0, 1, 3, 4 }, { 0, 1, 2, 5 },
 	{ 0, 1, 2, 5 }, { 0, 1, 3, 4 } } };
@@ -15,7 +16,8 @@ struct DirectionCacheContext
 	unsigned state = 0;
 	float weight = 0;
 	bool activeBranch = false;
-	double deltaTime = 0, rootMotionWeight = 1;
+	double deltaTime = 0;
+	double rootMotionWeight = 1;
 	std::optional<ForwardGaitContext> forward;
 };
 enum class DirectionCacheEventKind

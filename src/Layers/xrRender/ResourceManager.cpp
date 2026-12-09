@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "../../xrCore/perf_slow_event.h"
 #include "xrRender_console.h"
 #pragma hdrstop
 
@@ -24,112 +25,22 @@
 void fix_texture_name(LPSTR fn);
 
 #if RENDER == R_R4
-namespace
-{
-constexpr LPCSTR scope_glass_materials_section = "scope_glass_materials";
-
-bool normalize_first_texture(LPCSTR textures, string_path& result)
-{
-	if (!textures)
-		return false;
-
-	while (*textures && isspace(static_cast<unsigned char>(*textures)))
-		++textures;
-
-	u32 length = 0;
-	while (textures[length] && textures[length] != ',' && length + 1 < sizeof(result))
-	{
-		result[length] = textures[length] == '/' ? '\\' : textures[length];
-		++length;
-	}
-
-	while (length && isspace(static_cast<unsigned char>(result[length - 1])))
-		--length;
-
-	result[length] = '\0';
-	if (!length)
-		return false;
-
-	xr_strlwr(result);
-	fix_texture_name(result);
-	return result[0] != '\0';
-}
-
-void normalize_texture_name(string_path& texture)
-{
-	for (LPSTR it = texture; *it; ++it)
-		if (*it == '/')
-			*it = '\\';
-
-	xr_strlwr(texture);
-	fix_texture_name(texture);
-}
-
-bool configured_scope_glass_texture(LPCSTR texture, string_path& replacement)
-{
-	if (!pSettings || !pSettings->section_exist(scope_glass_materials_section))
-		return false;
-
-	const CInifile::Sect& materials = pSettings->r_section(scope_glass_materials_section);
-	for (const CInifile::Item& material : materials.Data)
-	{
-		const u32 item_count = _GetItemCount(*material.second, '|');
-		if (item_count < 1 || item_count > 2)
-			continue;
-
-		string_path configured = {};
-		_GetItem(*material.second, 0, configured, '|');
-		normalize_texture_name(configured);
-		if (xr_strcmp(texture, configured) != 0)
-			continue;
-
-		if (item_count == 2)
-		{
-			_GetItem(*material.second, 1, replacement, '|');
-			normalize_texture_name(replacement);
-		}
-		return true;
-	}
-
-	return false;
-}
-
-constexpr LPCSTR scope_glass_source_shaders_section = "scope_glass_source_shaders";
-
-// models\model is always a glass source. A config may name more shaders a script can swap onto
-// the same glass texture at runtime (3DSS 5.x see-through ADS), so the glass keeps its material.
-// That exception is for true PiP only: with PiP off the swap keeps its stock effect. The swap
-// re-creates the shader on each aim, so a mode change takes effect on the next aim.
+// The shaders a mesh on a 3DSS eyepiece may carry and still be drawn as scope glass (scope_glass_eyepiece.cpp):
+// models\model, and those [scope_glass_source_shaders] names, which scripts swap onto the same glass at runtime
+// (3DSS 5.x see-through ADS) or which ship as lens materials.
 bool scope_glass_source_shader(LPCSTR shader)
 {
+	constexpr LPCSTR section = "scope_glass_source_shaders";
+	if (!shader)
+		return false;
 	if (!stricmp(shader, "models\\model"))
 		return true;
-	if (!scope_svp_enabled || !pSettings || !pSettings->section_exist(scope_glass_source_shaders_section))
+	if (!pSettings || !pSettings->section_exist(section))
 		return false;
-	for (const CInifile::Item& item : pSettings->r_section(scope_glass_source_shaders_section).Data)
+	for (const CInifile::Item& item : pSettings->r_section(section).Data)
 		if (!stricmp(shader, *item.first))
 			return true;
 	return false;
-}
-
-bool route_scope_glass_material(LPCSTR shader, LPCSTR textures, string1024& routed_textures)
-{
-	if (!ps_r__scope_glass || !shader || !scope_glass_source_shader(shader))
-		return false;
-
-	string_path texture = {};
-	string_path replacement = {};
-	if (!normalize_first_texture(textures, texture) || !configured_scope_glass_texture(texture, replacement))
-		return false;
-
-	xr_strcpy(routed_textures, replacement[0] ? replacement : textures);
-
-	if (ps_r__scope_glass_debug)
-		Msg("[scope-glass] %s/%s -> models\\scope_glass/%s", shader, texture,
-			replacement[0] ? replacement : texture);
-
-	return true;
-}
 }
 #endif
 
@@ -270,6 +181,14 @@ ShaderElement* CResourceManager::_CreateElement(ShaderElement& S)
 	ShaderElement* N = xr_new<ShaderElement>(S);
 	//N->_copy(S);
 	N->dwFlags |= xr_resource_flagged::RF_REGISTERED;
+	if (!N->passes.empty() && N->passes[0])
+	{
+		if (R_constant_table* constants = N->passes[0]->constants._get())
+		{
+			N->flags.bScopePhysicalGlass = constants->get("scope_reference_physical_glass") != nullptr;
+			N->flags.bScopeParticleTransfer = constants->get("scope_reference_particle_transfer") != nullptr;
+		}
+	}
 	v_elements.push_back(N);
 	return N;
 }
@@ -285,7 +204,7 @@ void CResourceManager::_DeleteElement(const ShaderElement* S)
 Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_textures, LPCSTR s_constants,
                                       LPCSTR s_matrices)
 {
-	xrCriticalSectionGuard guard(creationGuard);
+	xrCriticalSectionGuard guard(compileGuard);
 
 	CBlender_Compile C;
 	Shader S;
@@ -382,11 +301,7 @@ Shader* CResourceManager::_cpp_Create(IBlender* B, LPCSTR s_shader, LPCSTR s_tex
 			S.E[0]->passes[0]->ps->hud_disabled = TRUE;
 	}
 
-	// Search equal in shaders array
-	for (u32 it = 0; it < v_shaders.size(); it++)
-		if (S.equal(v_shaders[it])) return v_shaders[it];
-
-	// Create _new_ entry
+	// Search equal in shaders array, or create _new_ entry (under creationGuard)
 	Shader* ResultShader = _CreateShader(&S);
 	return ResultShader;
 }
@@ -438,20 +353,12 @@ Shader* CResourceManager::Create(IBlender* B, LPCSTR s_shader, LPCSTR s_textures
 
 Shader* CResourceManager::Create(LPCSTR s_shader, LPCSTR s_textures, LPCSTR s_constants, LPCSTR s_matrices)
 {
+    PERF_SCOPE("material_create", s_shader);
 	//#ifndef DEDICATED_SERVER
 #ifndef _EDITOR
 	if (!g_dedicated_server)
 #endif
 	{
-#if RENDER == R_R4
-		string1024 scope_glass_textures = {};
-		if (route_scope_glass_material(s_shader, s_textures, scope_glass_textures))
-		{
-			s_shader = "models\\scope_glass";
-			s_textures = scope_glass_textures;
-		}
-#endif
-
 		//	TODO: DX10: When all shaders are ready switch to common path
 #if defined(USE_DX10) || defined(USE_DX11)
 		if (_lua_HasShader(s_shader))
@@ -506,56 +413,88 @@ void CResourceManager::Delete(const Shader* S)
 
 // Registry lookup and the last owner release must share the same guard.
 // Destruction also runs on exceptional exits from a loading/unloading batch.
-namespace {
-struct OwnedTextureSnapshot {
-    xrCriticalSection& guard;
-    xr_vector<ref_texture> textures;
-    explicit OwnedTextureSnapshot(xrCriticalSection& value):guard(value){}
-    ~OwnedTextureSnapshot(){xrCriticalSectionGuard lock(guard);textures.clear();}
+namespace
+{
+struct OwnedTextureSnapshot
+{
+	xrCriticalSection& guard;
+	xr_vector<ref_texture> textures;
+	explicit OwnedTextureSnapshot(xrCriticalSection& value) : guard(value) {}
+	~OwnedTextureSnapshot()
+	{
+		xrCriticalSectionGuard lock(guard);
+		textures.clear();
+	}
 };
 }
 
 void CResourceManager::DeferredUpload()
 {
-    if(!RDEVICE.b_is_Ready)return;
-    CTimer timer;timer.Start();
+	PROF_EVENT("CResourceManager::DeferredUpload", PROF_CAT(Streaming));
+	PERF_SCOPE("level_component", "all deferred texture upload");
+	if (!RDEVICE.b_is_Ready)
+		return;
+	CTimer timer;
+	timer.Start();
 #if defined(USE_DX10) || defined(USE_DX11)
-    DrainTextureLoads();
-    OwnedTextureSnapshot ownership(creationGuard);
-    auto& snapshot=ownership.textures;
-    {xrCriticalSectionGuard guard(creationGuard);snapshot.reserve(m_textures.size());
-        for(const auto& entry:m_textures)snapshot.emplace_back(entry.second);}
-    Msg("CResourceManager::DeferredUpload -> START, size = %d",snapshot.size());
-    for(const auto& texture:snapshot)QueueTextureLoad(texture);
-    DrainTextureLoads();
+	DrainTextureLoads();
+	OwnedTextureSnapshot ownership(creationGuard);
+	auto& snapshot = ownership.textures;
+	{
+		xrCriticalSectionGuard guard(creationGuard);
+		snapshot.reserve(m_textures.size());
+		for (const auto& entry : m_textures)
+			snapshot.emplace_back(entry.second);
+	}
+	Msg("CResourceManager::DeferredUpload -> START, size = %d", snapshot.size());
+	for (const auto& texture : snapshot)
+		QueueTextureLoad(texture);
+	DrainTextureLoads();
 #else
-    Msg("CResourceManager::DeferredUpload -> START, size = %d",m_textures.size());
-    static DWORD this_thread_id=0;this_thread_id=GetCurrentThreadId();
-    xr_parallel_foreach(m_textures.begin(),m_textures.end(),[](auto& pair){
-        if(this_thread_id!=GetCurrentThreadId()){PROF_THREAD("X-Ray PPL Thread")}
-        pair.second->Load();
-    });
+	Msg("CResourceManager::DeferredUpload -> START, size = %d", m_textures.size());
+	static DWORD this_thread_id = 0;
+	this_thread_id = GetCurrentThreadId();
+	xr_parallel_foreach(m_textures.begin(), m_textures.end(),
+		[](auto& pair)
+		{
+			if (this_thread_id != GetCurrentThreadId())
+			{
+				PROF_THREAD("X-Ray PPL Thread")
+			}
+			pair.second->Load();
+		});
 #endif
-    Msg("texture loading time: %d",timer.GetElapsed_ms());
+	Msg("texture loading time: %d", timer.GetElapsed_ms());
 }
 
 void CResourceManager::DeferredUnload()
 {
-    if(!RDEVICE.b_is_Ready)return;
+#ifdef USE_DX11
+	texture_stream::drain(); // Render-thread boundary, before resources or VFS aliases change.
+#endif
+	if (!RDEVICE.b_is_Ready)
+		return;
 #if defined(USE_DX10) || defined(USE_DX11)
-    DrainTextureLoads();
-    OwnedTextureSnapshot ownership(creationGuard);
-    auto& snapshot=ownership.textures;
-    {xrCriticalSectionGuard guard(creationGuard);snapshot.reserve(m_textures.size());
-        for(const auto& entry:m_textures)snapshot.emplace_back(entry.second);}
-    xr_parallel_foreach(snapshot.begin(),snapshot.end(),[](auto& texture){texture->Unload();});
+	DrainTextureLoads();
+	OwnedTextureSnapshot ownership(creationGuard);
+	auto& snapshot = ownership.textures;
+	{
+		xrCriticalSectionGuard guard(creationGuard);
+		snapshot.reserve(m_textures.size());
+		for (const auto& entry : m_textures)
+			snapshot.emplace_back(entry.second);
+	}
+	xr_parallel_foreach(snapshot.begin(), snapshot.end(), [](auto& texture) { texture->Unload(); });
 #else
-    xr_parallel_foreach(m_textures.begin(),m_textures.end(),[](auto& pair){pair.second->Unload();});
+	xr_parallel_foreach(m_textures.begin(), m_textures.end(), [](auto& pair) { pair.second->Unload(); });
 #endif
 }
 
 void CResourceManager::UnloadAllTexturesOnLevelUnload()
 {
+#ifdef USE_DX11
+    texture_stream::drain(); // Render-thread boundary, before resources or VFS aliases change.
+#endif
 #if defined(USE_DX10) || defined(USE_DX11)
     DrainTextureLoads();
     ReleasePrefetchedTextures();
@@ -652,12 +591,42 @@ Shader* CResourceManager::_CreateShader(Shader* InShader)
 void CResourceManager::_GetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u32& c_lmaps)
 {
 	m_base = c_base = m_lmaps = c_lmaps = 0;
+#if defined(USE_DX10) || defined(USE_DX11)
+    const bool trace = perf_capture::enabled();
+    u64 staging_bytes = 0;
+    u64 device_bytes = 0;
+    u64 unloaded_bytes = 0;
+    u32 staging_count = 0;
+    u32 device_count = 0;
+    u32 unloaded_count = 0;
+#endif
 
 	map_Texture::iterator I = m_textures.begin();
 	map_Texture::iterator E = m_textures.end();
 	for (; I != E; I++)
 	{
 		u32 m = I->second->flags.MemoryUsage;
+#if defined(USE_DX10) || defined(USE_DX11)
+		if (trace)
+		{
+			const auto& flags = I->second->flags;
+			if (!flags.bLoaded)
+			{
+				++unloaded_count;
+				unloaded_bytes += m;
+			}
+			else if (flags.bLoadedAsStaging)
+			{
+				++staging_count;
+				staging_bytes += m;
+			}
+			else
+			{
+				++device_count;
+				device_bytes += m;
+			}
+		}
+#endif
 		if (strstr(I->first, "lmap"))
 		{
 			c_lmaps ++;
@@ -669,6 +638,16 @@ void CResourceManager::_GetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u
 			m_base += m;
 		}
 	}
+#if defined(USE_DX10) || defined(USE_DX11)
+	static std::atomic<unsigned> records{ 0 };
+	if (trace && records.fetch_add(1, std::memory_order_relaxed) < 128)
+	{
+		Msg("[PERF-TEXTURE-STORAGE] async=%u frame=%u staging_count=%u staging_estimate_bytes=%llu "
+			"device_count=%u device_estimate_bytes=%llu unloaded_count=%u unloaded_estimate_bytes=%llu",
+			timeGetTime(), RDEVICE.dwFrame, staging_count, (unsigned long long)staging_bytes, device_count,
+			(unsigned long long)device_bytes, unloaded_count, (unsigned long long)unloaded_bytes);
+	}
+#endif
 }
 
 void CResourceManager::_DumpMemoryUsage()
@@ -743,7 +722,7 @@ void CResourceManager::EvictStalledTextures() {
   u32 scanned = 0;
   for (; I != m_textures.end() && scanned < batch_size; ++I, ++scanned) {
     CTexture *tex = I->second;
-    if (tex->flags.bUser) {
+    if (tex->flags.bUser || tex->bNoEvict) {
 #ifdef DEBUG
       skip_user++;
 #endif // DEBUG

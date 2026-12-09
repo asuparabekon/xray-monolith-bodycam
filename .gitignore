@@ -43,9 +43,7 @@ compressor/mod.db0
 \#*\#
 *~
 
-# Local development tools, tests and validation artifacts are not published.
-/tools/*
-!/tools/reticle_vector/
+# Local tests and validation artifacts are not published.
 /tests/
 
 # Local dependency downloads and Windows-path validation leftovers.
@@ -60,7 +58,7 @@ compressor/mod.db0
 /tests/reference/*.log
 /tests/reference/__pycache__/
 
-# release packages
+# release packages (tools/package_core.py, tools/release.py)
 /dist/
 __pycache__/
 

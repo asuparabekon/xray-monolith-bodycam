@@ -416,6 +416,13 @@ void CRender::OnFrame()
 {
 	Models->DeleteQueue();
 
+	if (details_reload_pending)
+	{
+		details_reload_pending = false;
+		if (b_loaded)
+			details_reload(Details);
+	}
+
 	{
 		//Lights Delete queue
 		for (light*L:v_all_lights_dque)
@@ -487,7 +494,7 @@ IRenderVisual* CRender::model_CreateParticles(LPCSTR name)
 void CRender::models_Prefetch() { Models->Prefetch(); }
 void CRender::models_PrefetchOne(LPCSTR name, bool assert) { Models->Prefetch_One(name, assert); }
 void CRender::models_Clear(BOOL b_complete) { Models->ClearPool(b_complete); }
-bool CRender::models_Exists(LPCSTR name) { return Models->Exists(name); }
+bool CRender::models_Exists(LPCSTR name, bool no_prefetch) { return Models->Exists(name, no_prefetch); }
 
 ref_shader CRender::getShader(int id)
 {
@@ -862,6 +869,7 @@ HRESULT CRender::shader_compile(
 	LPCSTR pFunctionName,
 	LPCSTR pTarget,
 	DWORD Flags,
+	int skinning,
 	void*& result)
 {
 	D3DXMACRO defines [128];
@@ -878,7 +886,7 @@ HRESULT CRender::shader_compile(
 	u32 len = 0;
 
 	// options
-	const int m_skinning = Engine.External.GetSkinningMode();
+	const int m_skinning = skinning;
 	{
 		xr_sprintf(c_smapsize, "%04d", u32(o.smapsize));
 		defines[def_it].Name = "SMAP_size";

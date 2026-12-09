@@ -15,6 +15,10 @@ const RuntimeConfig kDefaults;
 RuntimeConfig g_config = kDefaults;
 BodycamReference::MotionSelection g_motion_selection;
 int g_motion_mode_console = 0;
+// Movement Physics runs in the character controller (xrPhysics), which reads its settings
+// through this pointer, in Classic mode only, and the actor's movement input.
+const bool g_movement_physics_bound =
+	(BodycamMovementPhysics::Bind(&g_config.movement_physics, &ClassicActive, &MovementInput), true);
 } // namespace
 
 BodycamReference::MotionSelection& GetMotionSelection()
@@ -56,9 +60,11 @@ struct PositionEntry
 {
 	ReferenceWeaponPosition value, baseline;
 	bool has_baseline = false;
-	bool hip_override = false, ads_override = false;
+	bool hip_override = false;
+	bool ads_override = false;
 };
-std::map<std::string, PositionEntry> g_weapon_positions;
+// std::less<> finds a section name without building a std::string each frame.
+std::map<std::string, PositionEntry, std::less<>> g_weapon_positions;
 std::unique_ptr<CInifile> g_position_file;
 const ReferenceWeaponPosition kNoPosition;
 
@@ -83,13 +89,8 @@ bool ValidPosition(const Fvector& value)
 {
 	return BodycamReference::ValidWeaponPosition({ value.x, value.y, value.z });
 }
-void BindPositionEndpoint(Fvector& value, const Fvector& baseline, bool user_override)
-{
-	if (!user_override)
-		value = baseline;
-}
 // The entry of a weapon section, read from the position file on first use.
-// Null for a name that is not a weapon section.
+// Null for a section name unsafe as a settings key.
 PositionEntry* FindOrLoadEntry(LPCSTR section)
 {
 	if (!BodycamReference::WeaponPositionKey(section))
@@ -123,8 +124,10 @@ bool SeedReferenceWeaponPosition(LPCSTR section, const ReferenceWeaponPosition& 
 		return false;
 	entry->baseline = baseline;
 	entry->has_baseline = true;
-	BindPositionEndpoint(entry->value.hip, baseline.hip, entry->hip_override);
-	BindPositionEndpoint(entry->value.ads, baseline.ads, entry->ads_override);
+	if (!entry->hip_override)
+		entry->value.hip = baseline.hip;
+	if (!entry->ads_override)
+		entry->value.ads = baseline.ads;
 	return true;
 }
 const ReferenceWeaponPosition& GetReferenceWeaponPositionBaseline(LPCSTR section)
@@ -192,7 +195,12 @@ namespace
 // The one definition of every setting: Lua name, console name, storage,
 // default and range. The UI scripts refer to settings by name only.
 const FloatBinding g_float_bindings[] = {
-	// Reference regrip and recoil on the Classic rig.
+	BODYCAM_FLOAT(mouse_smoothing_time_ms, mouse_smoothing.time_ms, 0.f, 60.f),
+// Reference regrip and recoil on the Classic rig.
+#define REGRIP_ACTION(symbol, key, label) \
+	BODYCAM_FLOAT(classic_regrip_##key##_chance, regrip.actions[unsigned(BodycamReference::RegripAction::symbol)].chance, 0.f, 1.f),
+#include "bodycam_reference/regrip_actions.inc"
+#undef REGRIP_ACTION
 	BODYCAM_FLOAT(classic_regrip_1_intensity, regrip.intensity[0], 0.f, 1.f),
 	BODYCAM_FLOAT(classic_regrip_2_intensity, regrip.intensity[1], 0.f, 1.f),
 	BODYCAM_FLOAT(classic_regrip_3_intensity, regrip.intensity[2], 0.f, 1.f),
@@ -237,7 +245,6 @@ const FloatBinding g_float_bindings[] = {
 	BODYCAM_FLOAT(camera_follow_aim_smoothing, camera.follow.control_smoothing, 1.f, 60.f),
 
 	// Shared input smoothing: mouse speed and movement intent.
-	BODYCAM_FLOAT(mouse_smoothing_speed, sim.input.mouse_filter, 0.1f, 60.f),
 	BODYCAM_FLOAT(movement_smoothing_speed, sim.input.move_filter, 0.1f, 60.f),
 
 	// Movement inertia. Speed mods own the target speed; bodycam owns time-to-target.
@@ -246,6 +253,9 @@ const FloatBinding g_float_bindings[] = {
 	BODYCAM_FLOAT(movement_turn_response, movement_inertia.turn_response, 0.f, 1.f),
 	BODYCAM_FLOAT(movement_stop_response, movement_inertia.stop_response, 0.f, 2.f),
 	BODYCAM_FLOAT(movement_sprint_speed_scale, movement_inertia.sprint_speed_scale, 0.1f, 3.f),
+
+	// Movement physics: how the character controller reaches, keeps and leaves that speed.
+	BODYCAM_FLOAT(movement_physics_step_height, movement_physics.step_height, 0.f, 0.6f),
 
 	// Sprint transition camera sway.
 	BODYCAM_FLOAT(sprint_camera_sway_strength, sim.sprint.strength, 0.f, 2.f),
@@ -284,25 +294,43 @@ const FloatBinding g_float_bindings[] = {
 	BODYCAM_FLOAT(vm_lowering_combat_suppression_time, sim.lowering.combat_timeout, 0.f, 30.f),
 	BODYCAM_FLOAT(vm_lowering_layer_weight, sim.lowering.weight, 0.f, 1.f),
 
-	// STALKER 2 style arm IK.
-	BODYCAM_FLOAT(stalker2_arm_ik_strength, sim.stalker2_arm.strength, 0.f, 4.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_response, sim.stalker2_arm.response, 0.1f, 40.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_follow_response, sim.stalker2_arm.arm_follow_response, kArmFollowResponseMin, 40.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_follow_scale, sim.stalker2_arm.arm_follow_scale, 0.f, 1.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_ads_scale, sim.stalker2_arm.ads_scale, 0.f, 1.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_strength, sim.stalker2_arm.mouse_strength, 0.f, 4.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_sensitivity, sim.stalker2_arm.mouse_sensitivity, 0.1f, 4.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_max_yaw, sim.stalker2_arm.mouse_max_yaw, 0.f, 30.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_max_pitch, sim.stalker2_arm.mouse_max_pitch, 0.f, 30.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_max_roll, sim.stalker2_arm.mouse_max_roll, 0.f, 45.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_movement_strength, sim.stalker2_arm.movement_strength, 0.f, 4.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_movement_response, sim.stalker2_arm.movement_response, 0.1f, 40.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_slow_walk_scale, sim.stalker2_arm.slow_walk_scale, 0.f, 1.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_pitch, sim.stalker2_arm.mouse_pitch, -20.f, 20.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_yaw, sim.stalker2_arm.mouse_yaw, -20.f, 20.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_mouse_roll, sim.stalker2_arm.mouse_roll, -30.f, 30.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_wrist_scale, sim.stalker2_arm.wrist_scale, 0.f, 1.f),
-	BODYCAM_FLOAT(stalker2_arm_ik_layer_weight, sim.stalker2_arm.weight, 0.f, 1.f),
+	// Arm Inverse Kinematics.
+	BODYCAM_FLOAT(arm_ik_strength, sim.arm_ik.strength, 0.f, 4.f),
+	BODYCAM_FLOAT(arm_ik_wrist_settle_time, sim.arm_ik.wrist_settle_time, 0.16f, 3.f),
+	BODYCAM_FLOAT(arm_ik_follow_settle_time, sim.arm_ik.follow_settle_time, 0.16f, 3.f),
+	BODYCAM_FLOAT(arm_ik_follow_scale, sim.arm_ik.arm_follow_scale, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_ads_scale, sim.arm_ik.ads_scale, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_mouse_strength, sim.arm_ik.mouse_strength, 0.f, 4.f),
+	BODYCAM_FLOAT(arm_ik_mouse_sensitivity, sim.arm_ik.mouse_sensitivity, 0.1f, 4.f),
+	BODYCAM_FLOAT(arm_ik_mouse_max_yaw, sim.arm_ik.mouse_max_yaw, 0.f, 30.f),
+	BODYCAM_FLOAT(arm_ik_mouse_max_pitch, sim.arm_ik.mouse_max_pitch, 0.f, 30.f),
+	BODYCAM_FLOAT(arm_ik_mouse_max_roll, sim.arm_ik.mouse_max_roll, 0.f, 45.f),
+	BODYCAM_FLOAT(arm_ik_movement_strength, sim.arm_ik.movement_strength, 0.f, 4.f),
+	BODYCAM_FLOAT(arm_ik_movement_response, sim.arm_ik.movement_response, 0.1f, 40.f),
+	BODYCAM_FLOAT(arm_ik_slow_walk_scale, sim.arm_ik.slow_walk_scale, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_mouse_pitch, sim.arm_ik.mouse_pitch, -20.f, 20.f),
+	BODYCAM_FLOAT(arm_ik_mouse_yaw, sim.arm_ik.mouse_yaw, -20.f, 20.f),
+	BODYCAM_FLOAT(arm_ik_mouse_roll, sim.arm_ik.mouse_roll, -30.f, 30.f),
+	BODYCAM_FLOAT(arm_ik_wrist_scale, sim.arm_ik.wrist_scale, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_layer_weight, sim.arm_ik.weight, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_body_follow, sim.arm_ik.body_follow, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_shoulder_settle_time, sim.arm_ik.shoulder_settle_time, 0.03f, 1.f),
+	BODYCAM_FLOAT(arm_ik_shoulder_bounce, sim.arm_ik.shoulder_bounce, 0.f, 100.f),
+	BODYCAM_FLOAT(arm_ik_shrug_max, sim.arm_ik.shrug_max, 0.f, 30.f),
+	BODYCAM_FLOAT(arm_ik_reach_softness, sim.arm_ik.reach_softness, 0.f, 15.f),
+	BODYCAM_FLOAT(arm_ik_ads_tension, sim.arm_ik.ads_tension, 0.25f, 3.f),
+	BODYCAM_FLOAT(arm_ik_sprint_tension, sim.arm_ik.sprint_tension, 0.25f, 3.f),
+	BODYCAM_FLOAT(arm_ik_weight_influence, sim.arm_ik.weight_influence, 0.f, 1.f),
+	BODYCAM_FLOAT(arm_ik_fatigue_tension, sim.arm_ik.fatigue_tension, 0.25f, 1.f),
+
+	// NPCs.
+	BODYCAM_FLOAT(npc_strength, npc.strength, 0.f, 200.f),
+	BODYCAM_FLOAT(npc_rank_scale, npc.rank_scale, 0.f, 100.f),
+	BODYCAM_FLOAT(npc_aim_settle_time, npc.aim_settle_time, 0.05f, 2.f),
+	BODYCAM_FLOAT(npc_turn_error, npc.turn_error, 0.f, 100.f),
+	BODYCAM_FLOAT(npc_sprint_exit_time, npc.sprint_exit_time, 0.f, 2.f),
+	BODYCAM_FLOAT(npc_recoil_strength, npc.recoil_strength, 0.f, 200.f),
+	BODYCAM_FLOAT(npc_reaction_time, npc.reaction_time, 0.f, 2.f),
 };
 
 BoolBinding g_bool_bindings[] = {
@@ -312,22 +340,38 @@ BoolBinding g_bool_bindings[] = {
 	BODYCAM_BOOL(reference_weapon_sway_enable, reference.weapon_sway),
 	BODYCAM_BOOL(reference_stress_enable, reference.stress),
 	BODYCAM_BOOL(reference_sight_regrip_enable, reference.sight_regrip),
-	BODYCAM_BOOL(scope_effects_enable, scope_effects_enable),
 	// Classic features: one enable flag each.
+	BODYCAM_BOOL(mouse_smoothing_enable, mouse_smoothing.enable),
 	BODYCAM_BOOL(camera_decoupling_enable, camera.enable),
 	BODYCAM_BOOL(camera_continuous_follow_enable, camera.follow_lag),
 	BODYCAM_BOOL(footstep_camera_enable, footstep.enable),
 	BODYCAM_BOOL(classic_regrip_enable, regrip.enable),
+#define REGRIP_ACTION(symbol, key, label) \
+	BODYCAM_BOOL(classic_regrip_##key##_enable, regrip.actions[unsigned(BodycamReference::RegripAction::symbol)].enabled),
+#include "bodycam_reference/regrip_actions.inc"
+#undef REGRIP_ACTION
+
 	BODYCAM_BOOL(classic_recoil_enable, recoil.enable),
 	BODYCAM_BOOL(directional_weapon_inertia_enable, handling.directional_weapon_inertia),
 	BODYCAM_BOOL(movement_linked_handling_enable, handling.movement_linked_handling),
 	BODYCAM_BOOL(vm_lowering_enable, sim.lowering.enable),
 	BODYCAM_BOOL(vm_lowering_disable_in_combat, sim.lowering.disable_in_combat),
-	BODYCAM_BOOL(stalker2_style_arm_ik_enable, sim.stalker2_arm.enable),
+	BODYCAM_BOOL(arm_ik_enable, sim.arm_ik.enable),
+	BODYCAM_BOOL(arm_ik_chain_enable, sim.arm_ik.chain),
+	BODYCAM_BOOL(arm_ik_fatigue_enable, sim.arm_ik.fatigue),
 	BODYCAM_BOOL(fire_impulse_enable, sim.fire.enable),
 	BODYCAM_BOOL(sprint_transition_enable, sim.sprint.enable),
 	BODYCAM_BOOL(movement_inertia_enable, movement_inertia.enable),
 	BODYCAM_BOOL(movement_inertia_disable_ads, movement_inertia.disable_ads),
+	BODYCAM_BOOL(movement_physics_enable, movement_physics.enable),
+	// NPCs: the feature switch, then one switch per rule.
+	BODYCAM_BOOL(npc_enable, npc.enable),
+	BODYCAM_BOOL(npc_match_player, npc.match_player),
+	BODYCAM_BOOL(npc_aim_settle_enable, npc.aim_settle),
+	BODYCAM_BOOL(npc_raise_enable, npc.raise),
+	BODYCAM_BOOL(npc_recoil_enable, npc.recoil),
+	BODYCAM_BOOL(npc_movement_spread_enable, npc.movement_spread),
+	BODYCAM_BOOL(npc_reaction_enable, npc.reaction),
 };
 
 #undef BODYCAM_BOOL
@@ -339,15 +383,18 @@ constexpr int kPresetOff = 0;
 bool* const g_preset_features[] = {
 	&g_config.camera.enable,
 	&g_config.sim.lowering.enable,
-	&g_config.sim.stalker2_arm.enable,
+	&g_config.sim.arm_ik.enable,
 	&g_config.sim.fire.enable,
 	&g_config.sim.sprint.enable,
 	&g_config.movement_inertia.enable,
+	&g_config.movement_physics.enable,
 	&g_config.footstep.enable,
 	&g_config.regrip.enable,
 	&g_config.recoil.enable,
 	&g_config.handling.directional_weapon_inertia,
 	&g_config.handling.movement_linked_handling,
+	&g_config.mouse_smoothing.enable,
+	&g_config.npc.enable,
 };
 
 struct PresetFloat
@@ -381,13 +428,13 @@ const PresetFloat g_preset_floats[] = {
 	// Both presets share these values.
 	{ &g_config.camera.hip.follow_damping, 1.f, 1.f },
 	{ &g_config.sim.fire.damping, 1.f, 1.f },
-	{ &g_config.sim.stalker2_arm.arm_follow_response, 12.f, 12.f },
-	{ &g_config.sim.stalker2_arm.ads_scale, 0.55f, 0.55f },
-	{ &g_config.sim.stalker2_arm.mouse_sensitivity, 2.f, 2.f },
-	{ &g_config.sim.stalker2_arm.mouse_max_yaw, 5.25f, 5.25f },
-	{ &g_config.sim.stalker2_arm.mouse_max_pitch, 13.5f, 13.5f },
-	{ &g_config.sim.stalker2_arm.mouse_max_roll, 18.3f, 18.3f },
-	{ &g_config.sim.stalker2_arm.mouse_yaw, 20.f, 20.f },
+	{ &g_config.sim.arm_ik.follow_settle_time, .6444f, .6444f }, // 1.44 Hz
+	{ &g_config.sim.arm_ik.ads_scale, 0.55f, 0.55f },
+	{ &g_config.sim.arm_ik.mouse_sensitivity, 2.f, 2.f },
+	{ &g_config.sim.arm_ik.mouse_max_yaw, 5.25f, 5.25f },
+	{ &g_config.sim.arm_ik.mouse_max_pitch, 13.5f, 13.5f },
+	{ &g_config.sim.arm_ik.mouse_max_roll, 18.3f, 18.3f },
+	{ &g_config.sim.arm_ik.mouse_yaw, 20.f, 20.f },
 };
 
 void SyncConsoleMirrors()
@@ -457,7 +504,7 @@ bool AnyEffectEnabled()
 {
 	const RuntimeConfig& config = g_config;
 	return config.camera.enable || config.sim.sprint.enable || config.sim.lowering.enable || config.sim.fire.enable ||
-		config.sim.stalker2_arm.enable || config.footstep.enable || config.regrip.enable || config.recoil.enable ||
+		config.sim.arm_ik.enable || config.footstep.enable || config.regrip.enable || config.recoil.enable ||
 		config.handling.directional_weapon_inertia || config.handling.movement_linked_handling;
 }
 
@@ -505,11 +552,9 @@ void ApplyPreset(int preset)
 		Msg("! bodycam_preset %d rejected: valid presets are %d..%d", preset, kPresetOff, kDefaultPreset);
 		return;
 	}
-	// Classic presets leave the motion mode, Reference choices and the scope effects alone.
+	// Classic presets leave the motion mode and Reference choices alone.
 	const ReferenceFeatureSettings reference = g_config.reference;
-	const bool scope_effects = g_config.scope_effects_enable;
 	g_config = kDefaults;
-	g_config.scope_effects_enable = scope_effects;
 	g_config.reference = reference;
 
 	if (preset != kDefaultPreset)

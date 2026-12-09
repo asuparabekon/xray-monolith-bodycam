@@ -48,11 +48,12 @@ public:
 private:
 	void InternalCloseLog();
 	volatile bool bIsAlive;
-	ThreadID hLogThread;
+	ThreadID hLogThread; // the wake-up event
+	HANDLE hLogWorker; // the log thread, joined by InternalCloseLog
 
 	void InternalOpenLogFile();
 
-	void InternalPrintRecord();
+	bool InternalPrintRecord(); // false when the queue is empty
 	void InternalPrintAllRecords();
 
 	void InternalFlushLog();

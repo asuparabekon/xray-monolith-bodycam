@@ -64,7 +64,8 @@ const MouseShakeRaw& MouseShake::Update(double delta)
 MouseShakeLayer::MouseShakeLayer(std::function<unsigned()> draw15) : draw15_(std::move(draw15)) {}
 void MouseShakeLayer::InputFrame(double x, double y, double dt, double speed)
 {
-	const bool nonzero = ((x * x) + (y * y)) + 0 >= kLookActuationSquared, event = nonzero || previousNonzero_;
+	const bool nonzero = ((x * x) + (y * y)) + 0 >= kLookActuationSquared;
+	const bool event = nonzero || previousNonzero_;
 	previousNonzero_ = nonzero;
 	if (!event)
 	{
@@ -78,7 +79,9 @@ void MouseShakeLayer::InputFrame(double x, double y, double dt, double speed)
 			return;
 	}
 	emitWait_ = std::max(emitWait_ + kEmitSeconds, 0.);
-	const double inverse = dt == 0 ? 0 : 1 / dt, yaw = (x * inverse) / 50, pitch = (y * inverse) / 50;
+	const double inverse = dt == 0 ? 0 : 1 / dt;
+	const double yaw = (x * inverse) / 50;
+	const double pitch = (y * inverse) / 50;
 	const float eventScale =
 		float(std::clamp(((std::abs(pitch) + std::abs(yaw)) - 1) / 3, 0., 1.) * 3 + std::clamp(speed / 600, 0., 1.) * 1.5);
 	instances_.push_back({ ++events_, eventScale * .5f, MouseShake(draw15_) });

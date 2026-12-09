@@ -6,6 +6,7 @@
 #include <mmsystem.h>
 #include <objbase.h>
 #include "xrCore.h"
+#include "perf_slow_event.h"
 
 #pragma comment(lib,"winmm.lib")
 
@@ -18,6 +19,7 @@
 #include <string>
 
 XRCORE_API xrCore Core;
+XRCORE_API void (*perf_capture::scope_sink)(const char* kind, float ms) = nullptr;
 extern XRCORE_API u32 build_id;
 extern XRCORE_API LPCSTR build_date;
 
@@ -44,6 +46,10 @@ void xrCore::_initialize(LPCSTR _ApplicationName, xrLogger::LogCallback cb, BOOL
 	xr_strcpy(ApplicationName, _ApplicationName);
 	if (0 == init_counter)
 	{
+#if XRCORE_PROFILER == PROFILER_OPTICK
+		// Keeps the worker wrappers from registering the main thread as a worker when it runs pool tasks before the first frame
+		::xrProfiler::MainThread();
+#endif
 #ifdef XRCORE_STATIC
 		_clear87();
 		_control87(_PC_53, MCW_PC);
@@ -75,6 +81,7 @@ void xrCore::_initialize(LPCSTR _ApplicationName, xrLogger::LogCallback cb, BOOL
 		// Mathematics & PSI detection
 		CPU::Detect();
 
+		xrParams::LoadParams();
 		Memory._initialize(Core.ParamsData.test(ECoreParams::mem_debug));
 
 		DUMP_PHASE;

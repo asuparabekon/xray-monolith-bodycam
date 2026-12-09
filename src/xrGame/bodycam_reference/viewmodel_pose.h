@@ -1,5 +1,6 @@
 #pragma once
 #include "ads_pose.h"
+#include "compressed_curves.h"
 #include "flat_ground.h"
 #include "recoil_pose.h"
 #include "spine_pose.h"
@@ -19,19 +20,35 @@ struct ViewmodelPoseInput
 	Matrix gun, incomingVirtualHandR;
 	Matrix evaluatorGunL, evaluatorHandL, evaluatorPoleL;
 	Matrix referenceAppliedGun, referenceCameraPoint, currentCameraPoint, aimPointLocal;
-	Vector actionPositionCm{}, pivotCm{ 0, 1, 0 }, elbowCm{};
+	Vector actionPositionCm{};
+	Vector pivotCm{ 0, 1, 0 };
+	Vector elbowCm{};
 	RecoilPose recoil;
 	std::array<SwayNode, 10> springs{};
-	AnimationCurves consumedMovementAdditives;
+	NamedCurves consumedMovementAdditives;
 	std::vector<RegripSample> regripSamples;
-	double actionWeight = 0, attachWeight = 1, adsAlpha = 0, regripAlpha = 0;
-	double cachedAimPitch = 0, cachedAimYaw = 0, leanAlpha = 0, lowerSwayCm = 0;
-	double disableIkOffset = 0, enableSpineRotation = 1, pelvisOffsetCm = 0, pelvisAlpha = 0;
+	double actionWeight = 0;
+	double attachWeight = 1;
+	double adsAlpha = 0;
+	double regripAlpha = 0;
+	double cachedAimPitch = 0;
+	double cachedAimYaw = 0;
+	double leanAlpha = 0;
+	double lowerSwayCm = 0;
+	double disableIkOffset = 0;
+	double enableSpineRotation = 1;
+	double pelvisOffsetCm = 0;
+	double pelvisAlpha = 0;
 	double engineActionPlacementWeight = 0;
-	bool coherent = true, fullVirtual = true, magnified = false, applyMovementAdditives = false, applyFlatGround = false;
+	bool coherent = true;
+	bool fullVirtual = true;
+	bool magnified = false;
+	bool applyMovementAdditives = false;
+	bool applyFlatGround = false;
 };
-Matrix M4PoseOffset();
-Matrix ApplyMovementAdditives(const Matrix&, const AnimationCurves&);
+Matrix ReferencePoseOffset();
+// Reads the IK_* curves; the last entry of a name wins.
+Matrix ApplyMovementAdditives(const Matrix&, const NamedCurves&);
 // Evaluate starts from the authored pose every time. The engine binding adapter maps the asset bones once.
 class ViewmodelPoseGraph
 {

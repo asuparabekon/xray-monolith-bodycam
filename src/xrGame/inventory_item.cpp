@@ -235,7 +235,7 @@ extern	Flags32	dbg_net_Draw_Flags;
 
 void CInventoryItem::UpdateCL()
 {
-    PROF_EVENT("CInventoryItem::UpdateCL")
+    PROF_EVENT("CInventoryItem::UpdateCL", PROF_CAT(GameLogic))
 #ifdef DEBUG
 	if(bDebug){
 		if (dbg_net_Draw_Flags.test(dbg_draw_invitem) )
@@ -1303,7 +1303,7 @@ void CInventoryItem::UpdateXForm()
 	if (parent && parent->use_simplified_visual())
 		return;
 
-	if (parent->attached(this))
+	if (parent && parent->attached(this))
 		return;
 
 	R_ASSERT(E);

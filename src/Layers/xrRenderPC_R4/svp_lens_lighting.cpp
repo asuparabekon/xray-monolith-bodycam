@@ -2,12 +2,13 @@
 #include "r4.h"
 #include "svp_lens_lighting.h"
 #include "../../xrEngine/xr_object.h"
+#include "../../xrEngine/igame_persistent.h"
 
 #include "../xrRender/ResourceManager.h"
 #include "../xrRender/svp_console.h"
 #include "../xrRender/svp_lens_authoring.h"
+#include "../xrRender/svp_constants.h"
 
-extern Fvector4 ps_s3ds_param_2;
 extern int ps_ssfx_is_underground;
 
 namespace
@@ -157,7 +158,8 @@ void CaptureLights(const light_Package& normal, const light_Package& pending)
 	{
 		Msg("[SVP-LENS] inspected=%u selected={%.6f, %.6f} debug=%d", inspectedLights, selectedLights[0].score, selectedLights[1].score,
 			ps_r__svp_lens_debug);
-		Msg("[GLASS-LIGHT] frame=%u eye=(%.4f,%.4f,%.4f) light0=(%.4f,%.4f,%.4f,%.4f) rgb0=(%.4f,%.4f,%.4f) vis0=%.1f light1=(%.4f,%.4f,%.4f,%.4f) rgb1=(%.4f,%.4f,%.4f) vis1=%.1f",
+		Msg("[GLASS-LIGHT] frame=%u eye=(%.4f,%.4f,%.4f) light0=(%.4f,%.4f,%.4f,%.4f) rgb0=(%.4f,%.4f,%.4f) "
+			"vis0=%.1f light1=(%.4f,%.4f,%.4f,%.4f) rgb1=(%.4f,%.4f,%.4f) vis1=%.1f",
 			Device.dwFrame, lensPosition.x, lensPosition.y, lensPosition.z, selectedLights[0].position.x, selectedLights[0].position.y,
 			selectedLights[0].position.z, selectedLights[0].range, selectedLights[0].color.x, selectedLights[0].color.y,
 			selectedLights[0].color.z, selectedLights[0].glassVisibility, selectedLights[1].position.x, selectedLights[1].position.y,
@@ -166,21 +168,8 @@ void CaptureLights(const light_Package& normal, const light_Package& pending)
 	}
 }
 
-template <u32 LightIndex, bool Position>
-class LensLightBinder final : public R_constant_setup
-{
-	void setup(R_constant* constant) override
-	{
-		const bool current = selectionFrame == Device.dwFrame;
-		const LensLight source = current ? selectedLights[LightIndex] : LensLight{};
-		if (Position)
-			RCache.set_c(constant, source.position.x, source.position.y, source.position.z, source.range);
-		else
-			RCache.set_c(constant, source.color.x, source.color.y, source.color.z, source.score > 0.f ? 1.f : 0.f);
-	}
-};
-
-// Separate constants leave the established native lens/ghost response intact.
+// Field 0 position and range, 1 colour and glass visibility, 2 direction and cone cosine, 3 colour and whether
+// the light is selected (svp_lens_light*_color: the native lens/ghost response).
 template <u32 LightIndex, u32 Field>
 class GlassLightBinder final : public R_constant_setup
 {
@@ -188,11 +177,17 @@ class GlassLightBinder final : public R_constant_setup
 	{
 		const LensLight source = selectionFrame == Device.dwFrame ? selectedLights[LightIndex] : LensLight{};
 		if (Field == 0)
-			RCache.set_c(constant, source.position.x, source.position.y, source.position.z, source.range);
+		{
+			// F8: a HUD-frame draw pairs its forward glass with HUD-frame w_P
+			const Fvector position = Device.hud_frame_active ? Device.world_to_hud_frame(source.position) : source.position;
+			RCache.set_c(constant, position.x, position.y, position.z, source.range);
+		}
 		else if (Field == 1)
 			RCache.set_c(constant, source.color.x, source.color.y, source.color.z, source.glassVisibility);
-		else
+		else if (Field == 2)
 			RCache.set_c(constant, source.direction.x, source.direction.y, source.direction.z, source.coneCosine);
+		else
+			RCache.set_c(constant, source.color.x, source.color.y, source.color.z, source.score > 0.f ? 1.f : 0.f);
 	}
 };
 GlassLightBinder<0, 0> glass0Position;
@@ -201,12 +196,45 @@ GlassLightBinder<0, 2> glass0Direction;
 GlassLightBinder<1, 0> glass1Position;
 GlassLightBinder<1, 1> glass1Color;
 GlassLightBinder<1, 2> glass1Direction;
+GlassLightBinder<0, 3> light0Color;
+GlassLightBinder<1, 3> light1Color;
+
+// The ADS reflection amount scales environment returns as the weapon is raised. Direct lighting and the
+// glass material remain active; lowering the weapon restores the reflection.
+float LensEnvironmentVisibility()
+{
+	return 1.f - SvpLensLighting::LensAim() * (1.f - ps_r__svp_lens_environment_ads);
+}
+
+class GlassTintBinder final : public R_constant_setup
+{
+	void setup(R_constant* constant) override
+	{
+		const auto& config = Device.m_SecondViewport.RenderOpticConfig();
+		if (config.valid && config.typed_route)
+			RCache.set_c(constant, config.glass_tint_r, config.glass_tint_g, config.glass_tint_b, config.glass_tint_strength);
+		else
+			RCache.set_c(constant, 1.f, 1.f, 1.f, 0.f);
+	}
+} glassTintBinder;
+
+// The optic's lens reflection profile: its coating row (scope_glass_coating.h).
+class GlassProfileBinder final : public R_constant_setup
+{
+	void setup(R_constant* constant) override
+	{
+		const auto& config = Device.m_SecondViewport.RenderOpticConfig();
+		const bool typed = config.valid && config.typed_route;
+		RCache.set_c(constant, typed ? float(config.lens_coating) : 0.f, 0.f, 0.f, 0.f);
+	}
+} glassProfileBinder;
 
 class LensTuningBinder final : public R_constant_setup
 {
 	void setup(R_constant* constant) override
 	{
-		RCache.set_c(constant, ps_r__svp_lens_environment, ps_r__svp_lens_direct, ps_r__svp_lens_ghosts, 0.f); // w reserved
+		const float visibility = LensEnvironmentVisibility();
+		RCache.set_c(constant, ps_r__svp_lens_environment * visibility, ps_r__svp_lens_direct, ps_r__svp_lens_ghosts * visibility, 0.f);
 	}
 };
 
@@ -216,7 +244,8 @@ class LensAuthoringBinder final : public R_constant_setup
 {
 	void setup(R_constant* constant) override
 	{
-		const SvpLensAuthoring authoring = svp_lens_authoring(ps_s3ds_param_2.x, ps_s3ds_param_2.y);
+		const Svp3dssValues s3ds = svp_3dss();
+		const SvpLensAuthoring authoring = svp_lens_authoring(s3ds.reflection_hue, s3ds.lens_brightness);
 		RCache.set_c(constant, authoring.hue_shift, authoring.reflection_scale - 1.f, 0.f, 0.f);
 	}
 };
@@ -235,8 +264,9 @@ class LensAdjustBinder final : public R_constant_setup
 		RCache.set_c(constant, ps_r__svp_lens_hue, ps_r__svp_lens_saturation - 1.f, ps_r__svp_lens_blur, ps_r__svp_lens_dirt - 1.f);
 	}
 };
-// Environment reflection and glint strength for the PiP glass material passes; the classic lens
-// takes the same settings through svp_lens_tuning.
+// The PiP glass material passes: environment reflection and glint strength as offsets from neutral, the
+// share of all reflected light shown as an offset (the ADS reflection amount as the weapon is raised), and
+// how much the glass hides the optical image. The classic lens takes its settings through svp_lens_tuning.
 class LensAdjustLightBinder final : public R_constant_setup
 {
 	void setup(R_constant* constant) override
@@ -246,7 +276,8 @@ class LensAdjustLightBinder final : public R_constant_setup
 			RCache.set_c(constant, 0.f, 0.f, 0.f, 0.f);
 			return;
 		}
-		RCache.set_c(constant, ps_r__svp_lens_environment - 1.f, ps_r__svp_lens_direct - 1.f, 0.f, 0.f);
+		RCache.set_c(constant, ps_r__svp_lens_environment - 1.f, ps_r__svp_lens_direct - 1.f, LensEnvironmentVisibility() - 1.f,
+			SvpLensLighting::LensAim() * ps_r__svp_lens_environment_ads);
 	}
 };
 
@@ -283,10 +314,6 @@ class LensEnvironmentBinder final : public R_constant_setup
 	}
 };
 
-LensLightBinder<0, true> light0PositionBinder;
-LensLightBinder<0, false> light0ColorBinder;
-LensLightBinder<1, true> light1PositionBinder;
-LensLightBinder<1, false> light1ColorBinder;
 LensTuningBinder tuningBinder;
 LensAuthoringBinder authoringBinder;
 LensControlBinder controlBinder;
@@ -304,6 +331,29 @@ LensEnvConventionBinder envConventionBinder;
 LensAdjustBinder adjustBinder;
 LensAdjustLightBinder adjustLightBinder;
 
+class ScopeSceneWarpBinder final : public R_constant_setup
+{
+	void setup(R_constant* constant) override
+	{
+		RCache.set_c(constant, ps_r__scope_fisheye, ps_r__scope_edge_warp, ps_r__scope_edge_radius, ps_r__scope_edge_falloff);
+	}
+};
+ScopeSceneWarpBinder sceneWarpBinder;
+
+class ScopeSceneControlBinder final : public R_constant_setup
+{
+	void setup(R_constant* constant) override { RCache.set_c(constant, ps_r__scope_distortion, 0.f, 0.f, 0.f); }
+};
+ScopeSceneControlBinder sceneControlBinder;
+
+}
+
+// How far the weapon is raised to the eye, zero at the hip.
+float SvpLensLighting::LensAim()
+{
+	if (!g_pGamePersistent || !g_pGamePersistent->m_pGShaderConstants)
+		return 0.f;
+	return clampr(g_pGamePersistent->m_pGShaderConstants->hud_params.x, 0.f, 1.f);
 }
 
 void SvpLensLighting::RegisterConstants(CResourceManager& resources)
@@ -314,11 +364,15 @@ void SvpLensLighting::RegisterConstants(CResourceManager& resources)
 	resources.RegisterConstantSetup("scope_glass_light1_position", &glass1Position);
 	resources.RegisterConstantSetup("scope_glass_light1_color", &glass1Color);
 	resources.RegisterConstantSetup("scope_glass_light1_direction", &glass1Direction);
-	resources.RegisterConstantSetup("svp_lens_light0_position", &light0PositionBinder);
-	resources.RegisterConstantSetup("svp_lens_light0_color", &light0ColorBinder);
-	resources.RegisterConstantSetup("svp_lens_light1_position", &light1PositionBinder);
-	resources.RegisterConstantSetup("svp_lens_light1_color", &light1ColorBinder);
+	resources.RegisterConstantSetup("svp_lens_light0_position", &glass0Position);
+	resources.RegisterConstantSetup("svp_lens_light0_color", &light0Color);
+	resources.RegisterConstantSetup("svp_lens_light1_position", &glass1Position);
+	resources.RegisterConstantSetup("svp_lens_light1_color", &light1Color);
 	resources.RegisterConstantSetup("svp_lens_tuning", &tuningBinder);
+	resources.RegisterConstantSetup("scope_glass_tint", &glassTintBinder);
+	resources.RegisterConstantSetup("scope_glass_profile", &glassProfileBinder);
+	resources.RegisterConstantSetup("scope_scene_warp", &sceneWarpBinder);
+	resources.RegisterConstantSetup("scope_scene_control", &sceneControlBinder);
 	resources.RegisterConstantSetup("svp_lens_authoring", &authoringBinder);
 	resources.RegisterConstantSetup("svp_lens_control", &controlBinder);
 	resources.RegisterConstantSetup("svp_lens_environment", &environmentBinder);
@@ -341,8 +395,8 @@ void SvpLensLighting::BindObjectLighting(IRenderable* owner)
 	else
 		RImplementation.svp_clear_lens_object_light();
 
-	const float hemi = hasLighting ? RImplementation.o_hemi : 0.f;
-	const float sun = hasLighting ? RImplementation.o_sun : 0.f;
+	const float hemi = hasLighting ? g_render_ctx->light.o_hemi : 0.f;
+	const float sun = hasLighting ? g_render_ctx->light.o_sun : 0.f;
 
 	static u32 lastDiagnostic = 0;
 	if (ps_r__svp_lens_diagnostics && Device.dwTimeGlobal - lastDiagnostic >= 1000)

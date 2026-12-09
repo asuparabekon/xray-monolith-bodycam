@@ -7,7 +7,9 @@ namespace BodycamReference
 {
 float CubicBezier(float a, float b, float c, float d, float t)
 {
-	const float d0 = float(double(b) - a), d1 = float(double(c) - b), d2 = float(double(d) - c);
+	const float d0 = float(double(b) - a);
+	const float d1 = float(double(c) - b);
+	const float d2 = float(double(d) - c);
 	const float l0 = float(double(float(double(d0) * t)) + a);
 	const float l1 = float(double(float(double(d1) * t)) + b);
 	const float l2 = float(double(float(double(d2) * t)) + c);
@@ -32,19 +34,19 @@ RecoilCurve::RecoilCurve(std::vector<RecoilCurveKey> keys)
 
 float RecoilCurve::Sample(float t) const
 {
-	const auto& keys_ = *this->keys_;
+	const auto& keys = *keys_;
 	float value;
-	if (keys_.size() == 1 || t < keys_.front().time)
-		value = keys_.front().value;
-	else if (t > keys_.back().time)
-		value = keys_.back().value;
+	if (keys.size() == 1 || t < keys.front().time)
+		value = keys.front().value;
+	else if (t > keys.back().time)
+		value = keys.back().value;
 	else
 	{
 		unsigned i = 0;
-		while (i + 2 < keys_.size() && t >= keys_[i + 1].time)
+		while (i + 2 < keys.size() && t >= keys[i + 1].time)
 			++i;
-		const auto& a = keys_[i];
-		const auto& b = keys_[i + 1];
+		const auto& a = keys[i];
+		const auto& b = keys[i + 1];
 		const float span = float(double(b.time) - a.time);
 		const float u = float(double(float(double(t) - a.time)) / span);
 		const float third = float(1. / 3.);

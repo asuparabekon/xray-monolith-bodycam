@@ -116,14 +116,15 @@ void CWallmarksEngine::static_wm_destroy(CWallmarksEngine::static_wallmark* W)
 }
 
 // render
-void CWallmarksEngine::static_wm_render(CWallmarksEngine::static_wallmark* W, FVF::LIT* & V)
+// writes vertices [first, first + count) of the mark
+void CWallmarksEngine::static_wm_render(CWallmarksEngine::static_wallmark* W, FVF::LIT* & V, u32 first, u32 count)
 {
 	float a = W->TimeEnd() == -1.f ? 0.f : (RDEVICE.fTimeGlobal - W->TimeStart()) / W->TimeEnd();
 	int aC = iFloor(a * 255.f);
 	clamp(aC, 0, 255);
 	u32 C = color_rgba(128, 128, 128, aC);
-	FVF::LIT* S = &*W->verts.begin();
-	FVF::LIT* E = &*W->verts.end();
+	FVF::LIT* S = W->verts.data() + first;
+	FVF::LIT* E = S + count;
 	for (; S != E; S++, V++)
 	{
 		V->p.set(S->p);
@@ -368,7 +369,7 @@ void CWallmarksEngine::AddSkeletonWallmark(intrusive_ptr<CSkeletonWallmark> wm)
 extern float r_ssaDISCARD;
 ICF void BeginStream(ref_geom hGeom, u32& w_offset, FVF::LIT*& w_verts, FVF::LIT*& w_start)
 {
-	PROF_EVENT("BeginStream");
+	PROF_EVENT("BeginStream", PROF_CAT(VFX));
 	w_offset = 0;
 	w_verts = (FVF::LIT*)RCache.Vertex.Lock(MAX_TRIS * 3, hGeom->vb_stride, w_offset);
 	w_start = w_verts;
@@ -377,7 +378,7 @@ ICF void BeginStream(ref_geom hGeom, u32& w_offset, FVF::LIT*& w_verts, FVF::LIT
 ICF void FlushStream(ref_geom hGeom, ref_shader shader, u32& w_offset, FVF::LIT*& w_verts, FVF::LIT*& w_start,
                      BOOL bSuppressCull)
 {
-	PROF_EVENT("FlushStream");
+	PROF_EVENT("FlushStream", PROF_CAT(VFX));
 	u32 w_count = u32(w_verts - w_start);
 	RCache.Vertex.Unlock(w_count, hGeom->vb_stride);
 	if (w_count)
@@ -486,6 +487,39 @@ void CWallmarksEngine::Render()
         const float ssaCLIP = r_ssaDISCARD * r_wallmarks_ssa_k;
         xrCriticalSectionGuard g(lock); // Physics may add wallmarks in parallel with rendering
 
+        // Marks on bodies whose pose changed are skinned across cores before drawing (in chunks: one mark can
+        // hold 20k faces); the draw loop then reads every mark from its cache.
+        if (r_wallmarks_dynamic)
+        {
+            PROF_EVENT("SKIN_WALLMARKS");
+            struct SkinJob
+            {
+                CSkeletonWallmark* wm;
+                u32 first, last;
+            };
+            static xr_vector<SkinJob> jobs; // render thread only
+            static xr_vector<CSkeletonWallmark*> skinned;
+            jobs.clear();
+            skinned.clear();
+            for (wm_slot* slot : marks)
+                for (intrusive_ptr<CSkeletonWallmark>& W : slot->skeleton_items)
+                {
+                    if (!W || !RImplementation.ViewBase.testSphere_dirty(W->m_Bounds.P, W->m_Bounds.R))
+                        continue;
+                    const float dst = Device.vCameraPosition.distance_to_sqr(W->m_Bounds.P);
+                    if (W->m_Bounds.R * W->m_Bounds.R / dst < ssaCLIP || !W->Parent()->WallmarkNeedsSkin(*W))
+                        continue;
+                    skinned.push_back(&*W);
+                    const u32 faces = u32(W->m_Faces.size());
+                    for (u32 f = 0; f < faces; f += 1024)
+                        jobs.push_back({ &*W, f, _min(f + 1024, faces) });
+                }
+            xr_parallel_for(0u, u32(jobs.size()),
+                [&](u32 i) { jobs[i].wm->Parent()->SkinWallmarkFaces(*jobs[i].wm, jobs[i].first, jobs[i].last); });
+            for (CSkeletonWallmark* W : skinned)
+                CKinematics::WallmarkSkinned(*W);
+        }
+
         for (int i = 0; i < marks.size(); i++)
         {
             wm_slot* slot = marks[i];
@@ -498,10 +532,32 @@ void CWallmarksEngine::Render()
             FVF::LIT* w_verts, * w_start;
             BeginStream(hGeom, w_offset, w_verts, w_start);
 
+            // A mark can hold more vertices than one lock (uncapped marks reach 22k triangles on dense level
+            // geometry): write it in whole triangles, flushing and relocking whenever the lock is full.
+            // write(first, count) emits vertices [first, first + count) of the mark and returns false to stop.
+            auto write_bounded = [&](u32 total, BOOL suppress_cull, auto&& write)
+            {
+                const u32 lock_cap = (max_verts - 1) / 3 * 3; // the stream is flushed at max_verts
+                for (u32 first = 0; first < total;)
+                {
+                    const u32 room = (max_verts - 1 - u32(w_verts - w_start)) / 3 * 3;
+                    const u32 count = _min(total - first, lock_cap);
+                    if (room < count)
+                    {
+                        FlushStream(hGeom, slot->shader, w_offset, w_verts, w_start, suppress_cull);
+                        BeginStream(hGeom, w_offset, w_verts, w_start);
+                        continue;
+                    }
+                    if (!write(first, count))
+                        return;
+                    first += count;
+                }
+            };
+
             // static wallmarks
             if (!static_empty)
             {
-                PROF_EVENT("STATIC_WALLMARKS");
+                PROF_EVENT("STATIC_WALLMARKS", PROF_CAT(VFX));
                 for (auto& [sector, static_vec] : slot->static_items)
                 {
                     if (!RImplementation.GMBase.is_sector_visible(static_cast<CSector*>(sector)))
@@ -518,13 +574,14 @@ void CWallmarksEngine::Render()
                         float ssa = W->bounds.R * W->bounds.R / dst;
                         if (ssa >= ssaCLIP)
                         {
-                            u32 w_count = u32(w_verts - w_start);
-                            if ((w_count + W->verts.size()) >= max_verts)
+#ifdef USE_DX11
+                            texture_stream::hint(slot->shader._get(), ssa);
+#endif
+                            write_bounded(u32(W->verts.size()), FALSE, [&](u32 first, u32 count)
                             {
-                                FlushStream(hGeom, slot->shader, w_offset, w_verts, w_start, FALSE);
-                                BeginStream(hGeom, w_offset, w_verts, w_start);
-                            }
-                            static_wm_render(W, w_verts);
+                                static_wm_render(W, w_verts, first, count);
+                                return true;
+                            });
                         }
                     }
                 }
@@ -540,7 +597,7 @@ void CWallmarksEngine::Render()
             // dynamic wallmarks
             if (!skeleton_empty)
             {
-                PROF_EVENT("DYNAMIC_WALLMARKS");
+                PROF_EVENT("DYNAMIC_WALLMARKS", PROF_CAT(VFX));
                 for (int j = 0; j < slot->skeleton_items.size(); j++)
                 {
                     intrusive_ptr<CSkeletonWallmark> W = slot->skeleton_items[j];
@@ -563,24 +620,43 @@ void CWallmarksEngine::Render()
                     float ssa = W->m_Bounds.R * W->m_Bounds.R / dst;
                     if (ssa < ssaCLIP)
                         continue;
+#ifdef USE_DX11
+                    texture_stream::hint(slot->shader._get(), ssa);
 
-                    u32 w_count = u32(w_verts - w_start);
-                    if ((w_count + W->VCount()) >= max_verts)
+                    // a body that kept its pose: draw the mark from its own buffer, in order with the stream
+                    if (ID3DVertexBuffer* vb = W->Parent()->WallmarkBuffer(*W))
                     {
                         FlushStream(hGeom, slot->shader, w_offset, w_verts, w_start, TRUE);
+                        RCache.set_Shader(slot->shader);
+                        RCache.set_Geometry(hGeom);
+                        RCache.set_Vertices(vb, hGeom->vb_stride);
+                        RCache.set_CullMode(CULL_NONE);
+                        RCache.Render(D3DPT_TRIANGLELIST, 0, W->VCount() / 3);
+                        RCache.set_CullMode(CULL_CCW);
+                        Device.Statistic->RenderDUMP_WMT_Count += W->VCount() / 3;
                         BeginStream(hGeom, w_offset, w_verts, w_start);
+#ifdef DEBUG
+                        W->used_in_render = u32(-1);
+#endif
+                        continue;
                     }
+#endif
 
-                    FVF::LIT* w_save = w_verts;
-                    try
+                    write_bounded(W->VCount(), TRUE, [&](u32 first, u32 count)
                     {
-                        W->Parent()->RenderWallmark(W, w_verts);
-                    }
-                    catch (...)
-                    {
-                        Msg("! Failed to render dynamic wallmark");
-                        w_verts = w_save;
-                    }
+                        FVF::LIT* w_save = w_verts;
+                        try
+                        {
+                            W->Parent()->RenderWallmark(W, w_verts, first / 3, count / 3);
+                        }
+                        catch (...)
+                        {
+                            Msg("! Failed to render dynamic wallmark");
+                            w_verts = w_save;
+                            return false;
+                        }
+                        return true;
+                    });
 
 #ifdef	DEBUG
                     W->used_in_render = u32(-1);

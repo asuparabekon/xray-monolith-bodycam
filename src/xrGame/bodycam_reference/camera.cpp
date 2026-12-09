@@ -11,26 +11,37 @@ namespace
 {
 // Rates are look input per second divided by kLookRateScale. Rolls are degrees. Speeds are interpolation rates per second.
 // A yaw rate of kTurnRollRate rolls the view by kTurnRoll, full strafe input by kStrafeRoll.
-constexpr double kTurnRollRate = 3, kTurnRoll = 8, kStrafeRoll = 5;
+constexpr double kTurnRollRate = 3;
+constexpr double kTurnRoll = 8;
+constexpr double kStrafeRoll = 5;
 // Above this speed the lean roll is added to the turn roll.
 constexpr double kLeanRollSpeedCm = 250;
 // While aiming or leaning the roll target is the lean roll scaled by speed.
-constexpr double kLeanScaleSlowCm = 120, kLeanScaleFastCm = 200, kLeanScaleSlow = 2, kLeanScaleFast = 1.5;
+constexpr double kLeanScaleSlowCm = 120;
+constexpr double kLeanScaleFastCm = 200;
+constexpr double kLeanScaleSlow = 2;
+constexpr double kLeanScaleFast = 1.5;
 constexpr double kRollSpeed = 8;
 // The lean target follows the yaw rate when aiming and the summed rates otherwise.
-constexpr double kHipLeanRate = 2, kHipLean = .4;
-constexpr double kLeanTargetSlowRate = .5, kLeanTargetFastRate = 2, kLeanTargetSlowSpeed = 3, kLeanTargetFastSpeed = 10;
+constexpr double kHipLeanRate = 2;
+constexpr double kHipLean = .4;
+constexpr double kLeanTargetSlowRate = .5;
+constexpr double kLeanTargetFastRate = 2;
+constexpr double kLeanTargetSlowSpeed = 3;
+constexpr double kLeanTargetFastSpeed = 10;
 constexpr double kLeanAlphaSpeed = 12;
 constexpr double kMaxLeanRoll = 15;
 // The arms lag speed returns to kArmsLagSpeed at a rate that grows with the pitch rate in rotation mode 2.
-constexpr double kArmsLagSpeed = 20, kArmsLagSlowRate = .5, kArmsLagFastRate = 15, kArmsLagPitchRate = .3;
+constexpr double kArmsLagSpeed = 20;
+constexpr double kArmsLagSlowRate = .5;
+constexpr double kArmsLagFastRate = 15;
+constexpr double kArmsLagPitchRate = .3;
 // The summed absolute rates over which the camera lag speed rises (CameraMotionTuning).
-constexpr double kCameraLagSlowRate = 1, kCameraLagFastRate = 2;
+constexpr double kCameraLagSlowRate = 1;
+constexpr double kCameraLagFastRate = 2;
 constexpr float kMaxLagStepSeconds = float(.033333);
 // Components and angles within this tolerance count as equal.
 constexpr float kRotationTolerance = float(.0001);
-// |x z - w y| above this is a pitch of +-90 degrees.
-constexpr double kPoleTest = .4999995;
 // Quaternions closer than this (by dot product) blend linearly instead of spherically.
 constexpr double kSlerpLinearDot = .9999;
 double Clamp(double x)
@@ -40,7 +51,8 @@ double Clamp(double x)
 }
 Rotation InterpolateControlRotation(Rotation current, Rotation target, double delta, double speed)
 {
-	const float dt = float(delta), rate = float(speed);
+	const float dt = float(delta);
+	const float rate = float(speed);
 	if (dt == 0 || (current.pitch == target.pitch && current.yaw == target.yaw && current.roll == target.roll))
 		return current;
 	if (rate <= 0)
@@ -57,13 +69,25 @@ namespace
 {
 Quaternion ToQuaternion(Rotation r)
 {
-	const double h = kPi / 360, p = r.pitch * h, y = r.yaw * h, l = r.roll * h;
-	const double cp = std::cos(p), sp = std::sin(p), cy = std::cos(y), sy = std::sin(y), cr = std::cos(l), sr = std::sin(l);
+	const double h = kPi / 360;
+	const double p = r.pitch * h;
+	const double y = r.yaw * h;
+	const double l = r.roll * h;
+	const double cp = std::cos(p);
+	const double sp = std::sin(p);
+	const double cy = std::cos(y);
+	const double sy = std::sin(y);
+	const double cr = std::cos(l);
+	const double sr = std::sin(l);
 	return { cr * sp * sy - sr * cp * cy, -cr * sp * cy - sr * cp * sy, cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy };
 }
 Rotation ToRotation(const Quaternion& q)
 {
-	const double x = q[0], y = q[1], z = q[2], w = q[3], test = x * z - w * y;
+	const double x = q[0];
+	const double y = q[1];
+	const double z = q[2];
+	const double w = q[3];
+	const double test = x * z - w * y;
 	const double yaw = std::atan2(2 * (x * y + w * z), 1 - 2 * (y * y + z * z)) * kDegreesPerRadian;
 	if (test < -kPoleTest)
 		return { -90, yaw, WrapDegrees(-yaw - 2 * std::atan2(x, w) * kDegreesPerRadian) };
@@ -73,7 +97,8 @@ Rotation ToRotation(const Quaternion& q)
 }
 Quaternion InterpQuaternion(const Quaternion& current, const Quaternion& target, double dt, double speed)
 {
-	bool same = true, opposite = true;
+	bool same = true;
+	bool opposite = true;
 	for (int i = 0; i < 4; ++i)
 	{
 		same &= std::abs(current[i] - target[i]) <= kRotationTolerance;
@@ -84,10 +109,12 @@ Quaternion InterpQuaternion(const Quaternion& current, const Quaternion& target,
 	const double alpha = Clamp(float(double(float(dt)) * float(speed)));
 	const double dot = (current[3] * target[3] + current[2] * target[2]) + (current[1] * target[1] + current[0] * target[0]);
 	const double absolute = std::abs(dot);
-	double a = 1 - alpha, b = dot < 0 ? -alpha : alpha;
+	double a = 1 - alpha;
+	double b = dot < 0 ? -alpha : alpha;
 	if (absolute < kSlerpLinearDot)
 	{
-		const double theta = std::acos(absolute), inverse = 1 / std::sin(theta);
+		const double theta = std::acos(absolute);
+		const double inverse = 1 / std::sin(theta);
 		a = std::sin(theta * a) * inverse;
 		b = std::sin(theta * b) * inverse;
 	}
@@ -110,7 +137,8 @@ Rotation Lag(Rotation current, Rotation target, double dt, double speed)
 const CameraState& CameraMotion::Update(const CameraInput& input)
 {
 	auto& s = state_;
-	const double dt = input.worldDelta, inverse = dt == 0 ? 0 : 1 / dt;
+	const double dt = input.worldDelta;
+	const double inverse = dt == 0 ? 0 : 1 / dt;
 	const double yawRate = (input.lookX * inverse) / kLookRateScale, pitchRate = (input.lookY * inverse) / kLookRateScale,
 				 priorLeanRoll = s.currentLeanRoll;
 	const Rotation target{ float(double(float(input.control.pitch))), float(double(float(input.control.yaw))),

@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "fs_internal.h"
+#include "perf_slow_event.h"
 
 #include <functional>
 #include <regex>
@@ -149,7 +150,7 @@ CInifile::CInifile(IReader* F, LPCSTR path
 #endif
 )
 {
-	PROF_EVENT("CInifile::CInifile IReader");
+	PROF_EVENT("CInifile::CInifile IReader", PROF_CAT(IO));
 	m_file_name[0] = 0;
 	m_flags.zero();
 	m_flags.set(eSaveAtEnd, FALSE);
@@ -173,7 +174,7 @@ CInifile::CInifile(LPCSTR szFileName,
 )
 
 {
-	PROF_EVENT("CInifile::CInifile FileName");
+	PROF_EVENT("CInifile::CInifile FileName", PROF_CAT(IO));
 	if (szFileName && strstr(szFileName, "system"))
 		Msg("-----loading %s", szFileName);
 
@@ -187,6 +188,7 @@ CInifile::CInifile(LPCSTR szFileName,
 
 	if (bLoad)
 	{
+		PERF_SCOPE("ini_open", m_file_name);
 		// Find in cache and use it, skip initiating IReader
 		if (dltx_use_cache && IsValidFileNameForCache())
 		{
@@ -207,6 +209,7 @@ CInifile::CInifile(LPCSTR szFileName,
 		string_path path, folder;
 		_splitpath(m_file_name, path, folder, 0, 0);
 		xr_strcat(path, sizeof(path), folder);
+		PERF_SCOPE("ini_parse", m_file_name);
 		IReader* R = FS.r_open(szFileName);
 		if (R)
 		{
@@ -558,6 +561,7 @@ void CInifile::LTXLoad (
 			xr_string FileName = split_name;
 
 			// Collect all files that could potentially be confused as a root file by our mod files
+			PERF_SCOPE("ini_dltx_discover", m_file_name);
 			FS_FileSet AmbiguousFiles;
 			FS.file_list(AmbiguousFiles, FilePath.c_str(), FS_ListFiles, (FileName + "_*.ltx").c_str());
 
@@ -573,11 +577,31 @@ void CInifile::LTXLoad (
 				xr_string ModFileName = It->name.c_str();
 
 				// Determine if we should load this mod file, or if it's meant for a different root file
-				static auto bIsModfileMeantForMeFunc = [](FS_FileSet AmbiguousFiles, xr_string ModFileName)
+				// Plain names ([A-Za-z0-9_-]) take string tests equal to the two regexes below; anything else uses them.
+				static auto is_plain_name = [](const xr_string& text)
+				{
+					for (char c : text)
+						if (!(isalnum((u8)c) || c == '_' || c == '-'))
+							return false;
+					return true;
+				};
+				static auto bIsModfileMeantForMeFunc = [](const FS_FileSet& AmbiguousFiles, const xr_string& ModFileName)
 				{
 					for (auto It2 = AmbiguousFiles.begin(); It2 != AmbiguousFiles.end(); ++It2)
 					{
 						xr_string name = It2->name.c_str();
+						// "^.+(?=.ltx$)": everything before the last four characters, when those end in "ltx"
+						const bool stem_matches = name.size() >= 5 && name.compare(name.size() - 3, 3, "ltx") == 0;
+						const xr_string stem = stem_matches ? name.substr(0, name.size() - 4) : xr_string();
+						if (is_plain_name(stem))
+						{
+							// full match of "mod_<stem>_.+.ltx"
+							const xr_string prefix = xr_string("mod_") + stem + "_";
+							if (ModFileName.size() >= prefix.size() + 5 && ModFileName.compare(0, prefix.size(), prefix) == 0 &&
+								ModFileName.compare(ModFileName.size() - 3, 3, "ltx") == 0)
+								return false;
+							continue;
+						}
 						xr_string AmbiguousFileName = xr_string(GetRegexMatch(name, "^.+(?=.ltx$)").c_str());
 						xr_string AmbiguousFileMatchPattern = xr_string("mod_") + AmbiguousFileName + xr_string("_.+.ltx");
 
@@ -1304,31 +1328,39 @@ void CInifile::Load(IReader* F, LPCSTR path
 	static shared_str DLTX_DELETE = "DLTX_DELETE";
 	string_path currentFileName;
 
-	// Assemble paths and filename
-	MezzStringBuffer split_drive;
-	MezzStringBuffer split_dir;
-	MezzStringBuffer split_name;
-	MezzStringBuffer split_ext;
+	currentFileName[0] = 0;
+	if (m_file_name[0])
+	{
+		// Assemble paths and filename
+		MezzStringBuffer split_drive;
+		MezzStringBuffer split_dir;
+		MezzStringBuffer split_name;
+		MezzStringBuffer split_ext;
 
-	_splitpath_s(m_file_name, split_drive, split_drive.GetSize(), split_dir, split_dir.GetSize(), split_name, split_name.GetSize(), split_ext, split_ext.GetSize());
+		_splitpath_s(m_file_name, split_drive, split_drive.GetSize(), split_dir, split_dir.GetSize(), split_name, split_name.GetSize(), split_ext, split_ext.GetSize());
 
-	xr_string FileName = xr_string(split_name) + xr_string(split_ext);
-	strcpy(currentFileName, FileName.c_str());
+		xr_string FileName = xr_string(split_name) + xr_string(split_ext);
+		strcpy(currentFileName, FileName.c_str());
+	}
 
 	// CRITICAL OPTIMIZATION: Single-pass load instead of double read
 	// Parse both base and override data in one pass
 	// Start with depth 0
-	LTXLoad(
-		F,
-		path,
-		true,
-		currentFileName,
-		0
+	{
+		PERF_SCOPE("ini_dltx_read", m_file_name);
+		LTXLoad(
+			F,
+			path,
+			true,
+			currentFileName,
+			0
 #ifndef _EDITOR
-		, allow_include_func
+			, allow_include_func
 #endif
-	);
+		);
+	}
 
+	PERF_SCOPE("ini_dltx_merge", m_file_name);
 	// Sort items by depth and name
 	for (auto& [k, v] : BaseData)
 		SortAndFilterSection(v);
@@ -1568,11 +1600,11 @@ BOOL CInifile::section_exist(LPCSTR S) const
 
 BOOL CInifile::line_exist(LPCSTR S, LPCSTR L) const
 {
-	if (!section_exist(S)) return FALSE;
-
-	Sect& I = r_section(S);
-	auto A = std::lower_bound(I.Data.begin(), I.Data.end(), L, item_comparator());
-	return A != I.Data.end() && xr_strcmp(*A->first, L) == 0;
+	// One section search: the exact match section_exist requires is the section r_section would return.
+	RootCIt I = std::lower_bound(DATA.begin(), DATA.end(), S, sect_pred);
+	if (I == DATA.end() || xr_strcmp(*(*I).Name, S) != 0) return FALSE;
+	auto A = std::lower_bound(I->Data.begin(), I->Data.end(), L, item_comparator());
+	return A != I->Data.end() && xr_strcmp(*A->first, L) == 0;
 }
 
 u32 CInifile::line_count(LPCSTR Sname) const
@@ -1595,19 +1627,6 @@ CInifile::Sect& CInifile::r_section(const shared_str& S) const { return r_sectio
 BOOL CInifile::line_exist(const shared_str& S, const shared_str& L) const { return line_exist(*S, *L); }
 u32 CInifile::line_count(const shared_str& S) const { return line_count(*S); }
 BOOL CInifile::section_exist(const shared_str& S) const { return section_exist(*S); }
-
-// pip read-only view of a section's direct inheritance parents (override declarations take priority over
-// base), or nullptr if the section has none / does not exist
-const RStringVec* CInifile::get_section_parents(const shared_str& S) const
-{
-	auto ito = OverrideParentDataMap.find(S);
-	if (ito != OverrideParentDataMap.end())
-		return &ito->second;
-	auto itb = BaseParentDataMap.find(S);
-	if (itb != BaseParentDataMap.end())
-		return &itb->second;
-	return nullptr;
-}
 
 //--------------------------------------------------------------------------------------
 // Read functions

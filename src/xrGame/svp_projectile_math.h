@@ -7,8 +7,7 @@ namespace SvpProjectile
 constexpr float minimum_convergence_distance = 2.f;
 constexpr float minimum_resolve_distance = 1.f;
 
-inline float ResolveConvergenceDistance(float configured_distance,
-	bool hit, float hit_distance)
+inline float ResolveConvergenceDistance(float configured_distance, bool hit, float hit_distance)
 {
 	if (configured_distance <= 0.f || !hit)
 		return configured_distance;
@@ -16,12 +15,9 @@ inline float ResolveConvergenceDistance(float configured_distance,
 	return _max(hit_distance, minimum_convergence_distance);
 }
 
-inline bool ResolveRay(const Fvector& pick_position,
-	const Fvector& pick_direction, bool barrel_blocked,
-	const Fvector& sight_position, const Fvector& sight_direction,
-	bool sight_valid, float convergence_distance, const Fvector& muzzle,
-	Fvector& position, Fvector& direction,
-	Fvector* convergence_target = nullptr)
+inline bool ResolveRay(const Fvector& pick_position, const Fvector& pick_direction, bool barrel_blocked, const Fvector& sight_position,
+	const Fvector& sight_direction, bool sight_valid, float convergence_distance, const Fvector& muzzle, Fvector& position,
+	Fvector& direction, Fvector* convergence_target = nullptr)
 {
 	position.set(pick_position);
 	direction.set(pick_direction);

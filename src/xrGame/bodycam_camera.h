@@ -13,14 +13,15 @@ struct lua_State;
 
 namespace Bodycam
 {
-// STALKER 2 style arm controller for the HUD rig, radians.
+// Arm IK controller for the HUD rig, radians.
 struct ArmPose
 {
 	bool active = false;
 	Fvector wrist_rot = { 0.f, 0.f, 0.f };
 	Fvector arm_follow_rot = { 0.f, 0.f, 0.f };
 	float movement_weight = 0.f;
-	float movement_response = kDefaultStalker2MovementResponse;
+	float movement_response = kDefaultArmIkMovementResponse;
+	float tension = 1.f; // Multiplies the arm spring speeds.
 };
 
 // The actor's state for one frame, read once from the engine: the camera rig's
@@ -33,6 +34,8 @@ struct ActorFrame
 	bool weapon_lowered = false;
 	bool combat = false;
 	bool firearm_equipped = true;
+	float weapon_mass = 0.f; // kg; 0 without a weapon.
+	float stamina = 1.f; // 0..1
 	// The Sprint Transition's gun step bob; gathered only while it is held or fading.
 	BodycamReference::SprintBobInput sprint_bob;
 };

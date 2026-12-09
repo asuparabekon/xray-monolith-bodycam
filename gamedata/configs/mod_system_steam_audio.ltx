@@ -1,0 +1,130 @@
+; Steam Audio renderer (snd_steam_audio 1). See docs/STEAM_AUDIO.md.
+
+[steam_audio]
+; snd_steam_audio_scope 0: only these sound path prefixes go through Steam Audio (lower case, comma separated).
+; Scope 1 adds every 3D sound in the world, scope 2 (the default) every sound.
+sources = characters_voice\scenario\bar\megafon\
+; 2D sounds played as authored with no room reverb (music always is). Other 2D effects are the player's own and feed
+; the room reverb.
+dry = interface\, music\, ui\, menu\, ambient\
+; Gunshot layers that are a recorded room bounce, echo or tail (GAMMA's Dark Signal, Oleh's and the silenced shot packs):
+; muted with snd_steam_audio_keep_tails 0, when the reflections make them from the dry shot. * is one folder.
+tails = weapons\_shared\*\reflectors\, weapons\_shared\*\echo, weapons\_shared\*\tail_sd, weapons\_shared\mono\*\tail, weapons\_sd\*\*\tail
+; Layers recorded far away: direction, occlusion and paths, but no air absorption or reflections on top.
+distant = weapons\_gunfire\*\*\close_distance, weapons\_gunfire\*\*\medium_distance
+; World sounds played through a horn loudspeaker (snd_steam_audio_loudspeaker): its band-limited, driven tone.
+loudspeaker = characters_voice\scenario\bar\megafon\
+; Game materials left out of the acoustic geometry (parts of the material name). Passable materials are always left out.
+skip_materials = materials\bush, materials\grass, materials\water, materials\setka, materials\fake, materials\death
+
+; Gunshot tails (src/xrGame/gunfire_tails.cpp, snd_indoor_tails): a tail layer <outdoor><class>\reflector_<n>
+; also plays its class's indoor take <indoor><class>\reflector_int_<n>, crossfaded by how enclosed the listener is.
+; A class the packs ship without an indoor take borrows another class's (class:borrowed).
+[gunfire_tails]
+outdoor = weapons\_shared\stereo\reflectors\, weapons\_shared\mono\reflectors\
+indoor = weapons\_shared\stereo\reflectors\
+borrow = 545:ar, 556:ar, 762:rifle, 127:sniper_big, boom:sniper_big, amr:sniper_big, pistol:9, pistol_big:45, smg_big:smg
+; Layers of the weapon's player sounds that an NPC's shot plays too (snd_npc_tails, Steam Audio on): its recorded
+; tails and echoes, which the NPC sound sets lack. Steam Audio places them at the shooter.
+npc = weapons\_shared\*\reflectors\, weapons\_shared\*\echo, weapons\_shared\*\tail_sd, weapons\_sd\*\*\tail
+; Their min, max distance: the tail files are made for the player (1..5 m); an NPC's tail carries as far as its shot is
+; heard at all, its far distance layer (GAMMA's packs: 20..450 m; the close shot 20..100 m).
+npc_range = 20, 450
+; Outdoor echo layers: faded out as the listener is enclosed (the packs' indoor variants leave them out). The player's
+; shot itself gets louder indoors by snd_indoor_shot_boost (dB).
+echo = weapons\_shared\*\echo
+
+; The baker's probe settings and bake quality (-steam_audio_bake <level>, docs/STEAM_AUDIO.md). Part of a baked file's
+; identity: a change here makes every level's file stale until it is baked again.
+; Probe spacing by kind of place (metres): a narrow passage, stairs or a ramp, under a roof, in the open. The planner
+; keeps its local spacing between the narrow and the open one.
+[steam_audio_bake]
+spacing_narrow = 1.25
+spacing_stairs = 1.5
+spacing_covered = 2.5
+spacing_open = 5
+; Probes per region: Steam Audio keeps a table of probes squared per batch (6000: 137 MB). A bigger level is split
+; into regions overlapping by overlap metres; a path joins a source and the listener in the listener's region.
+max_probes = 6000
+overlap = 40
+; The longest path (metres along it), the longest hop between two probes, the visibility samples' radius round a probe.
+path_range = 150
+vis_range = 50
+; Require clear probe-centre segments: finite-radius votes can shortcut thin walls/corners.
+vis_radius = 0
+vis_threshold = 1
+; The room reverb, baked at the same probes (the listener's room where the listener stands), and how it is traced.
+reverb_rays = 16384
+reverb_bounces = 128
+reverb_simulated = 2
+
+; The coarse path layer (<level>.coarse.bin, baked with the level): one sparse batch over the whole level,
+; always loaded, paths only. A blocked sound outside the listener's region (a loudspeaker across the base) takes its
+; path from it. Its probes are some of the regions': every region probe sees one within radius metres, and they see
+; each other in hops up to vis_range. The longest path is path_range metres along it. These three are part of the
+; coarse file's identity, with [steam_audio_bake]. max_probes only stops a bake that would need more: Steam Audio keeps
+; a probes-squared path table for the layer (5000: about 95 MB; Zaton needs 4318).
+[steam_audio_bake_coarse]
+radius = 45
+vis_range = 120
+path_range = 2500
+max_probes = 5000
+
+; How sounds radiate (Steam Audio's weighted dipole: |(1 - weight) + weight cos(angle)| ^ power, angle from where the
+; object faces). Applied to the direct sound and its routes; reflections stay omni. Speech by these prefixes (Monson
+; et al. 2012: -2.5 dB at the side, -6 dB behind), gunfire by its sound type (a rifle's muzzle blast, Bechtel et al.
+; 2025: -7 dB side, -19 dB behind); the rest omni.
+[steam_audio_directivity]
+voice = characters_voice\, monsters\
+voice_weight = 0.25
+voice_power = 1
+gunfire_weight = 0.33
+gunfire_power = 2
+
+[steam_audio_materials]
+; Acoustic material per game material: the longest key found in the game material name wins, "default" otherwise.
+; absorption low, mid, high (energy, random incidence), scattering, transmission low, mid, high (amplitude per surface
+; crossed: Steam Audio multiplies it at every face, and a closed wall is two faces, so these are per face of a wall of the
+; thickness in [steam_audio_material_physics]). Literature values: Everest / Vorlander absorption tables, mass law and
+; Sharp above coincidence for transmission (capped at 70 dB for flanking), Miki-Paris for ground; scattering raised for
+; coarse, damaged surfaces.
+default       = 0.10, 0.20, 0.30, 0.10, 0.100, 0.050, 0.030
+concrete      = 0.02, 0.05, 0.08, 0.15, 0.085, 0.024, 0.018
+asphalt       = 0.02, 0.05, 0.10, 0.10, 0.032, 0.032, 0.032
+bricks        = 0.03, 0.04, 0.07, 0.20, 0.080, 0.022, 0.018
+stucco        = 0.02, 0.03, 0.05, 0.10, 0.130, 0.033, 0.018
+flooring_tile = 0.01, 0.01, 0.02, 0.05, 0.100, 0.026, 0.018
+shifer        = 0.08, 0.04, 0.04, 0.15, 0.220, 0.140, 0.080
+glass         = 0.25, 0.08, 0.03, 0.05, 0.240, 0.190, 0.080
+metal         = 0.15, 0.05, 0.05, 0.10, 0.190, 0.080, 0.080
+tin           = 0.20, 0.07, 0.06, 0.15, 0.320, 0.130, 0.140
+wood          = 0.15, 0.08, 0.07, 0.10, 0.210, 0.180, 0.050
+tree_trunk    = 0.05, 0.08, 0.12, 0.50, 0.055, 0.022, 0.017
+cloth         = 0.30, 0.65, 0.60, 0.30, 0.920, 0.500, 0.250
+flesh         = 0.30, 0.50, 0.60, 0.40, 0.560, 0.320, 0.180
+earth         = 0.10, 0.25, 0.50, 0.30, 0.032, 0.032, 0.032
+dirt          = 0.25, 0.55, 0.80, 0.40, 0.032, 0.032, 0.032
+sand          = 0.20, 0.45, 0.75, 0.30, 0.032, 0.032, 0.032
+gravel        = 0.25, 0.50, 0.70, 0.40, 0.032, 0.032, 0.032
+
+; For the renderer's own models (src/xrSound/steam_audio_physics.h): the thickness the transmission above is for
+; (metres: a thicker wall of it lets less through, a thinner more), and, for ground, its flow resistivity (Pa s/m^2,
+; Embleton/FHWA values: soft ground dips the sound over it). Materials not listed: 0.2 m, 2e7.
+[steam_audio_material_physics]
+concrete      = 0.20, 2e7
+asphalt       = 0.10, 2e7
+bricks        = 0.25, 2e7
+stucco        = 0.15, 2e7
+flooring_tile = 0.16, 2e7
+shifer        = 0.006, 2e7
+glass         = 0.004, 2e7
+metal         = 0.002, 2e7
+tin           = 0.0006, 2e7
+wood          = 0.025, 2e7
+tree_trunk    = 0.30, 2e7
+cloth         = 0.001, 2e7
+flesh         = 0.30, 2e7
+earth         = 0.20, 5e6
+dirt          = 0.20, 5e5
+sand          = 0.20, 1.5e6
+gravel        = 0.20, 2e6

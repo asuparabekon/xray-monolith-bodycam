@@ -2,6 +2,7 @@
 // host and the weapon's aim input need to know it.
 #include "stdafx.h"
 #include "player_hud.h"
+#include "bodycam_reference_hud_state.h"
 #include "HudItem.h"
 #include "weapon.h"
 #include "../Include/xrRender/KinematicsAnimated.h"
@@ -39,12 +40,12 @@ void VisitHandBlends(IKinematicsAnimated* right, IKinematicsAnimated* left, Visi
 bool player_hud::ReferenceActionBlending() const
 {
 	bool blending = false;
-	if (m_reference_host)
+	if (m_reference->host)
 		VisitHandBlends(m_model, m_model_2,
 			[&](unsigned model, u16, const CBlend& blend)
 			{
 				blending =
-					blend.blendAmount > 0.f && m_reference_host->IsAction(BodycamReference::HandMotionKey(model, blend.motionID.val));
+					blend.blendAmount > 0.f && m_reference->host->IsAction(BodycamReference::HandMotionKey(model, blend.motionID.val));
 				return blending;
 			});
 	return blending;
@@ -89,7 +90,7 @@ player_hud_motion* player_hud::ReferenceSelectActionMotion(attachable_hud_item& 
 		BodycamReference::ClassifyActionAlias(requested->m_alias_name.c_str(), BodycamReference::ReferenceTuning().extraReloadAliases);
 	if (weapon && kind != BodycamReference::ActionKind::None && weapon->IsZoomed())
 	{
-		const auto aimed = m_reference_host->AimedAlias(requested->m_alias_name.c_str());
+		const auto aimed = m_reference->host->AimedAlias(requested->m_alias_name.c_str());
 		if (!aimed)
 			weapon->CancelReferenceActionAim();
 		else if (auto* paired = item.m_hand_motions->find_motion(aimed->c_str()); paired && !paired->m_animations.empty())
@@ -98,13 +99,13 @@ player_hud_motion* player_hud::ReferenceSelectActionMotion(attachable_hud_item& 
 	// An action that keeps the aim, whichever of its variants plays, ends the burst being fired.
 	const auto motion = BodycamReference::HandMotionKey(0, requested->m_animations.front().mid.val);
 	for (const auto& variant : requested->m_animations)
-		if (!m_reference_host->SameActionKind(motion, BodycamReference::HandMotionKey(0, variant.mid.val)))
+		if (!m_reference->host->SameActionKind(motion, BodycamReference::HandMotionKey(0, variant.mid.val)))
 			return requested;
-	if (m_reference_host->ActionPreservesAim(motion))
+	if (m_reference->host->ActionPreservesAim(motion))
 	{
 		if (weapon)
 			weapon->CancelReferenceActionFire();
-		m_reference_host->StopFire(true);
+		m_reference->host->StopFire(true);
 	}
 	return requested;
 }
@@ -118,8 +119,8 @@ HudActionState player_hud::ReferenceActionStatus() const
 	for (const auto& playback : playbacks)
 	{
 		const auto motion = BodycamReference::HandMotionKey(playback.model, playback.motion.val);
-		state.reload = state.reload || m_reference_host->ActionIsReload(motion);
-		state.preservesAim = state.preservesAim && m_reference_host->ActionPreservesAim(motion);
+		state.reload = state.reload || m_reference->host->ActionIsReload(motion);
+		state.preservesAim = state.preservesAim && m_reference->host->ActionPreservesAim(motion);
 	}
 	return state;
 }
@@ -134,15 +135,16 @@ bool player_hud::ReferenceSemanticActionPlaying() const
 std::vector<HudHandPlayback> player_hud::ReferenceActionPlaybacks() const
 {
 	std::vector<HudHandPlayback> output;
-	if (!m_reference_host)
+	if (!m_reference->host)
 		return output;
 	// The base channel blends of the partition being visited; weight holds the blend amount.
 	std::vector<HudHandPlayback> blends;
 	unsigned currentModel = 0;
 	u16 currentPart = 0;
+	std::vector<float> amounts;
 	const auto finishPart = [&]
 	{
-		std::vector<float> amounts;
+		amounts.clear();
 		for (const auto& blend : blends)
 			amounts.push_back(blend.weight);
 		const auto contributions = BodycamReference::BlendContributions(amounts, EPS_S);
@@ -150,7 +152,8 @@ std::vector<HudHandPlayback> player_hud::ReferenceActionPlaybacks() const
 		{
 			auto playback = blends[index];
 			playback.weight = contributions[index];
-			if (playback.weight <= 0.f || !m_reference_host->IsAction(BodycamReference::HandMotionKey(playback.model, playback.motion.val)))
+			if (playback.weight <= 0.f ||
+				!m_reference->host->IsAction(BodycamReference::HandMotionKey(playback.model, playback.motion.val)))
 				continue;
 			// Model-local IDs need not match for a mirrored clip, or may name
 			// unrelated clips. Binding resolves their shared authored identity.
@@ -158,7 +161,7 @@ std::vector<HudHandPlayback> player_hud::ReferenceActionPlaybacks() const
 			auto found = std::find_if(output.begin(), output.end(),
 				[&](const HudHandPlayback& p)
 				{
-					return m_reference_host->SameActionClip(BodycamReference::HandMotionKey(p.model, p.motion.val),
+					return m_reference->host->SameActionClip(BodycamReference::HandMotionKey(p.model, p.motion.val),
 						BodycamReference::HandMotionKey(playback.model, playback.motion.val));
 				});
 			if (found == output.end())

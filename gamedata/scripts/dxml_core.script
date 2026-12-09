@@ -332,8 +332,8 @@ function xml_object(xml_file_name, xml_string, xml_table)
 		local res = {}
 
 		xml_walk(where, function(v)
-			local el = self:getElement(v)
-			if not el then
+			-- checkElement parses matching nodes; avoid parsing every node twice.
+			if not self:isElement(v) then
 				return
 			end
 
@@ -358,21 +358,35 @@ function xml_object(xml_file_name, xml_string, xml_table)
 
 	-- Check if element is fulfilling the args table query
 	-- Args structure is similar to findElement function
+	-- Parsed name and attributes per node, reused until the node's text changes (edits stay visible).
+	-- Matching reads the cached copy only; a match still returns a freshly parsed table.
+	local parsed_nodes = setmetatable({}, {__mode = "k"})
+	local function parse_node(self, v)
+		local c = parsed_nodes[v]
+		if c and c.src == v.el then
+			return c
+		end
+		c = {src = v.el, name = str_explode_lim(v.el:sub(2), " ", 1)[1], el = self:getElement(v)}
+		parsed_nodes[v] = c
+		return c
+	end
+
 	t.checkElement = function(self, el, args)
-		-- Filter element to match query
-		local check_table = {}
 		local arg = args
 		local v = el
-		local el = self:getElement(v)
-		if not el then return end
+		if not self:isElement(v) then return end
+		local c = parse_node(self, v)
+		if arg.name and c.name ~= arg.name then return end
+		local parsed_el = c.el
+		if not parsed_el then return end
 
-		for key, value in pairs(el) do
+		local check_table = {}
+		for key, value in pairs(parsed_el) do
 			if arg[key] then
 				check_table[key] = value
 			end
 		end
 
-		-- If arg table and filtered element is equal - found element
 		local found = true
 		if arg.name and arg.name ~= check_table.name then
 			found = false
@@ -384,7 +398,7 @@ function xml_object(xml_file_name, xml_string, xml_table)
 			end
 		end
 		if found then
-			return el
+			return self:getElement(v)
 		end
 	end
 

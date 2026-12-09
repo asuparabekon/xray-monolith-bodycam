@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrCore/perf_slow_event.h"
 #include "game_sv_single.h"
 #include "xrserver_objects_alife_monsters.h"
 #include "alife_simulator.h"
@@ -25,6 +26,7 @@ game_sv_Single::~game_sv_Single()
 
 void game_sv_Single::Create(shared_str& options)
 {
+	PERF_SCOPE("load_component", "single-player game create");
 	inherited::Create(options);
 
 #ifndef NO_SINGLE
@@ -347,7 +349,7 @@ void game_sv_Single::on_death(CSE_Abstract* e_dest, CSE_Abstract* e_src)
 
 void game_sv_Single::restart_simulator(LPCSTR saved_game_name)
 {
-	PROF_EVENT("restart_simulator");
+	PROF_EVENT("restart_simulator", PROF_CAT(Scene));
 	shared_str& options = *alife().server_command_line();
 
 	delete_data(m_alife_simulator);

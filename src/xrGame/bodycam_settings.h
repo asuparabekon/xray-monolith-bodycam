@@ -3,6 +3,8 @@
 #include "bodycam_camera_rig.h"
 #include "bodycam_simulation.h"
 #include "bodycam_reference/motion_mode.h"
+#include "bodycam_reference/regrip_actions.h"
+#include "../xrPhysics/bodycam_movement_physics.h"
 
 namespace Bodycam
 {
@@ -13,14 +15,17 @@ namespace Bodycam
 struct RegripSettings
 {
 	bool enable = true;
-	float intensity[4] = { .54f, .6f, .54f, .57f };
+	float intensity[4] = { .52f, .3f, .55f, .54f };
+	// Chance per action, in regrip_actions.inc order.
+	BodycamReference::RegripActionSettings actions{ { { true, 1.f }, { true, .3f }, { true, 1.f }, { true, .4f }, { true, .6f },
+		{ true, .65f }, { true, .5f } } };
 };
 
 struct RecoilSettings
 {
 	bool enable = true;
-	float hip = .39f;
-	float ads = 1.f;
+	float hip = .2f;
+	float ads = .45f;
 	// Fire Impulse strength kept while Reference recoil owns the gun kick.
 	float fire_impulse_share = .5f;
 };
@@ -50,26 +55,57 @@ struct MovementInertiaSettings
 	float sprint_speed_scale = 1.f; // Divides the acceleration time while sprinting.
 };
 
+struct MouseSmoothingSettings
+{
+	bool enable = true;
+	float time_ms = 30.5f; // Low-pass response time; zero bypasses smoothing.
+};
+
+// NPCs follow the Classic rules (bodycam_npc_handling.*). Under match_player a rule takes the player
+// feature's settings while that feature is on, else its own value here. Percent values are 0..100 (200).
+struct NpcSettings
+{
+	bool enable = true;
+	bool match_player = true;
+	float strength = 100.f; // %, scales every time and error; 0 leaves the engine's own NPC aim.
+	float rank_scale = 50.f; // %, a novice gets 1 + scale times the times and errors, a legend 1 - scale / 2.
+	bool aim_settle = true;
+	float aim_settle_time = .45f; // Seconds to within 5 % of the target.
+	float turn_error = 15.f; // %, share of a new target's turn the aim starts short of it.
+	bool raise = true; // Raise and ADS time; the weapon's own aim blend time.
+	float sprint_exit_time = .48f; // Seconds.
+	bool recoil = true;
+	float recoil_strength = 30.f; // %
+	bool movement_spread = true;
+	bool reaction = true;
+	float reaction_time = .25f; // Seconds before the first aimed shot at a new target.
+};
+
 struct ReferenceFeatureSettings
 {
-	bool movement = true, camera_shake = true, weapon_sway = true;
-	bool stress = true, sight_regrip = true;
+	bool movement = true;
+	bool camera_shake = true;
+	bool weapon_sway = true;
+	bool stress = true;
+	bool sight_regrip = true;
 };
 
 struct RuntimeConfig
 {
 	ReferenceFeatureSettings reference;
-	bool scope_effects_enable = true;
 	// Classic features.
-	SimulationSettings sim; // Sprint sway, lowering, fire impulse, STALKER 2 arm IK.
+	SimulationSettings sim; // Sprint sway, lowering, fire impulse, arm IK.
 	CameraDecouplingSettings camera;
 	HeadMotionSettings head;
 	FootstepCameraSettings footstep;
 	RegripSettings regrip;
 	RecoilSettings recoil;
 	HandlingSettings handling;
+	MouseSmoothingSettings mouse_smoothing;
 	MovementInertiaSettings movement_inertia;
+	BodycamMovementPhysics::Settings movement_physics; // read by the character controller in xrPhysics
 	SprintStartSettings sprint_start;
+	NpcSettings npc;
 };
 
 struct FloatBinding
@@ -96,7 +132,8 @@ struct BoolBinding
 // +X right, +Y up, +Z forward. Scope variants keep their own section keys.
 struct ReferenceWeaponPosition
 {
-	Fvector hip{}, ads{};
+	Fvector hip{};
+	Fvector ads{};
 };
 const ReferenceWeaponPosition& GetReferenceWeaponPosition(LPCSTR section);
 // Sets the baseline a weapon's Reference binding supplies. Saved positions and
@@ -117,6 +154,8 @@ bool RequestMotionMode(int mode);
 int* MotionModeConsoleValue();
 // The motion mode in effect this frame.
 bool ClassicActive();
+// The local actor's movement input this frame, for Movement Physics.
+BodycamMovementPhysics::Input MovementInput();
 bool ReferenceActive();
 // Reference is active and moves the actor at its own gait speeds.
 bool ReferenceMovementActive();
@@ -136,6 +175,6 @@ bool GetFloat(LPCSTR name, float& value);
 bool SetFloat(LPCSTR name, float value);
 bool GetBool(LPCSTR name, bool& value);
 bool SetBool(LPCSTR name, bool value);
-// The Reticle Editor's inspect zoom (r__reticle_inspect): the HUD drawn this many times closer, 1 = off.
+// The Reticle Editor's inspection magnification of scene and HUD projection; 1 = off.
 float ReticleInspectZoom();
 } // namespace Bodycam

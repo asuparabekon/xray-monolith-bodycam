@@ -15,11 +15,11 @@
 namespace Bodycam
 {
 constexpr float kPi = 3.14159265358979323846f;
-constexpr float kDefaultStalker2MovementResponse = 5.f;
-// The arm springs run at response * kArmSpringHzPerResponse Hz, limited to 1..6 Hz.
-constexpr float kArmSpringHzPerResponse = 0.12f;
-// The arm follow response of the slowest spring, 1 Hz.
-constexpr float kArmFollowResponseMin = 1.f / kArmSpringHzPerResponse;
+constexpr float kDefaultArmIkMovementResponse = 5.f;
+// The wrist and arm follow springs settle in these times (seconds) at their former defaults,
+// 2.4 Hz and 1 Hz.
+constexpr float kWristDefaultSettle = .387f;
+constexpr float kFollowDefaultSettle = .928f;
 
 struct SVec3
 {
@@ -72,9 +72,11 @@ struct SimulationInput
 	// The camera rig's gun-first follow owns the camera lag: the mouse is read
 	// unfiltered.
 	bool gun_first_follow = false;
-	// The aim as accumulated from mouse deltas; equals the camera's aim within rounding.
+	// The look input as accumulated from mouse deltas (bodycam_mouse_input.h); recoil and other camera motion are not in it.
 	float mouse_aim_yaw = 0.f;
 	float mouse_aim_pitch = 0.f;
+	float weapon_mass = 0.f; // kg; 0 when unknown.
+	float stamina = 1.f; // 0..1
 };
 
 // Signals every feature may read: smoothed mouse speed and movement intent.
@@ -184,14 +186,14 @@ struct FireImpulseState
 	SVec3 rot;
 };
 
-// STALKER 2 style arm IK.
-struct Stalker2ArmSettings
+// Arm Inverse Kinematics.
+struct ArmIkSettings
 {
 	bool enable = true;
 	float weight = 1.f;
 	float strength = 1.5f;
-	float response = 20.f;
-	float arm_follow_response = kArmFollowResponseMin;
+	float wrist_settle_time = .94f; // Seconds the wrist takes to come to rest.
+	float follow_settle_time = kFollowDefaultSettle; // The same for the arms' pitch follow.
 	float arm_follow_scale = 0.f;
 	float ads_scale = 0.2f;
 	float mouse_strength = 1.f;
@@ -200,15 +202,31 @@ struct Stalker2ArmSettings
 	float mouse_max_pitch = 18.f;
 	float mouse_max_roll = 15.5f;
 	float movement_strength = 1.f;
-	float movement_response = kDefaultStalker2MovementResponse;
+	float movement_response = kDefaultArmIkMovementResponse;
 	float slow_walk_scale = 0.5f;
 	float mouse_pitch = 18.f;
 	float mouse_yaw = 0.f;
 	float mouse_roll = 28.f;
 	float wrist_scale = 1.f;
+
+	// The arm chain (bodycam_hud_arms.cpp): the shoulders follow Camera Decoupling's displayed
+	// camera as a spring and the clavicle turns toward a hand the arm can barely reach.
+	bool chain = true;
+	float body_follow = .31f; // Share of the camera lag the shoulders follow.
+	float shoulder_settle_time = .1546f; // Seconds.
+	float shoulder_bounce = 33.3333f; // 0..100.
+	float shrug_max = 12.f; // Degrees.
+	float reach_softness = 12.1f; // Centimetres before full reach where the shrug starts.
+	// Tension scales how fast the wrist and shoulder springs answer: tense while aiming, loose
+	// while sprinting and when tired; a heavier gun answers slower.
+	float ads_tension = 1.5f;
+	float sprint_tension = .7f;
+	float weight_influence = .5f;
+	bool fatigue = true;
+	float fatigue_tension = .6f; // Tension at no stamina.
 };
 
-struct Stalker2ArmState
+struct ArmIkState
 {
 	SVec3 wrist_rot;
 	SVec3 wrist_rot_vel;
@@ -225,7 +243,7 @@ struct SimulationSettings
 	SprintSwaySettings sprint;
 	LoweringSettings lowering;
 	FireImpulseSettings fire;
-	Stalker2ArmSettings stalker2_arm;
+	ArmIkSettings arm_ik;
 };
 
 struct SimulationState
@@ -234,7 +252,7 @@ struct SimulationState
 	SprintSwayState sprint;
 	LoweringState lowering;
 	FireImpulseState fire;
-	Stalker2ArmState stalker2_arm;
+	ArmIkState arm_ik;
 };
 
 struct SimulationOutput
@@ -247,12 +265,13 @@ struct SimulationOutput
 	SVec3 lowering_pos;
 	SVec3 lowering_rot;
 	float lower_amount = 0.f;
-	// STALKER 2 style arm controller, radians.
-	bool stalker2_arm_active = false;
-	SVec3 stalker2_wrist_rot;
-	SVec3 stalker2_arm_follow_rot;
-	float stalker2_movement_weight = 0.f;
-	float stalker2_movement_response = kDefaultStalker2MovementResponse;
+	// Arm IK controller, radians.
+	bool arm_ik_active = false;
+	SVec3 arm_ik_wrist_rot;
+	SVec3 arm_ik_follow_rot;
+	float arm_ik_movement_weight = 0.f;
+	float arm_ik_movement_response = kDefaultArmIkMovementResponse;
+	float arm_ik_tension = 1.f; // Multiplies the arm spring speeds.
 };
 
 void ResetSimulation(SimulationState& state, float yaw, float pitch, float ads_blend);
@@ -263,7 +282,7 @@ void UpdateSimulation(const SimulationSettings& settings, SimulationState& state
 // A shot: lowering starts its recovery timers and the fire impulse kicks.
 void NotifyShot(const SimulationSettings& settings, SimulationState& state, float power, bool ads);
 
-// Authored walk motion that the STALKER 2 controller adds where a weapon's own
+// Authored walk motion that the arm IK controller adds where a weapon's own
 // animation has little.
 struct AuthoredMotionMetrics
 {
@@ -291,7 +310,7 @@ AuthoredMotionGains CalculateAuthoredMotionGains(const AuthoredMotionMetrics& me
 AuthoredWalkMotion CalculateAuthoredWalkMotion(float phase, float weight, const AuthoredMotionGains& gains);
 // Share of the authored walk rotation that the arms follow.
 float CalculateAuthoredArmFollow(float arm_gain);
-// Wraps to -pi..pi.
+// Wraps to -pi..pi; non-finite input gives 0.
 float NormalizeAngle(float value);
 // Shortest signed turn from current to target.
 float AngleDifference(float target, float current);

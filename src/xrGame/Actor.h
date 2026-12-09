@@ -23,6 +23,8 @@
 #include "bodycam_camera.h"
 #include "bodycam_movement_response.h"
 #include "bodycam_sprint_start.h"
+#include "bodycam_mouse_smoothing.h"
+#include "bodycam_script_look_queue.h"
 #include "bodycam_reference/speed_curve.h"
 
 #ifdef STATIONARYMGUN_NEW
@@ -223,6 +225,7 @@ public:
 	virtual void g_PerformDrop();
 
 	virtual bool use_default_throw_force();
+	virtual float default_missile_throw_force(CMissile* missile);
 	virtual float missile_throw_force();
 
 	virtual bool unlimited_ammo();
@@ -371,6 +374,8 @@ public:
 	bool cam_BodycamFootstepComposed() const;
 	// The pose for the HUD arm controller; inactive outside Classic.
 	Bodycam::ArmPose BodycamArmPose() const;
+	// The Classic camera as displayed this frame, lag included.
+	bool cam_BodycamComposedView(Fmatrix& view) const;
 	bool BodycamSprintAnimReady() const;
 	BodycamReference::SpeedCoefficients BodycamSpeedCoefficients() const;
 	// Live walk/run/sprint anchors for Reference-equivalent speed (modded speeds included).
@@ -378,22 +383,15 @@ public:
 	bool BodycamOwnsSprintTransition() const;
 	bool BodycamBraking() const { return m_bodycam_brake.active; }
 	// Sprint start: a script lowering request (GAMMA's sprint lowering) made
-	// before full sprint speed is held and committed once full speed is reached.
-	bool BodycamDeferSprintLowering();
-	void BodycamCancelSprintLowering() { m_bodycam_sprint.lower_queued = Bodycam::kNoWeapon; }
+	// before full sprint speed is held and committed once full speed is reached;
+	// a raise cancels a waiting lowering. True when actor_set_safemode must wait.
+	bool BodycamDeferSafemode(bool lower);
 	// True while this weapon's sprint lowering is held during the sprint
 	// start; progress is then 0..1 toward the lowered pose.
 	bool BodycamSprintLowerProgress(const CWeapon* weapon, float& progress) const;
 	bool BodycamSprintHudChangedThisFrame() const { return m_bodycam_sprint.hud_changed; }
-	enum EScriptCameraDeltaStatus : u8
-	{
-		eScriptCameraDeltaPending,
-		eScriptCameraDeltaApplied,
-		eScriptCameraDeltaCancelled,
-	};
 	u32 cam_QueueScriptCameraDelta(float yaw_delta, float pitch_delta, bool mouse_look = false);
-	bool cam_PollScriptCameraDelta(u32 request_id, EScriptCameraDeltaStatus& status, Fvector2& applied);
-	bool cam_CancelScriptCameraDelta(u32 request_id);
+	Bodycam::ScriptLookQueue& ScriptLook() { return m_script_look; }
 	IC CCameraBase* cam_FirstEye() { return cameras[eacFirstEye]; }
 	//Swartz: actor shadow
 	IC EActorCameras active_cam() { return cam_active; } //KD: need to know which cam active outside actor methods
@@ -414,7 +412,6 @@ protected:
 		CCameraBase* camera = nullptr;
 		float delta = 0.f;
 		float viewport_near = 0.f;
-		bool freeze_world_pose = false;
 	};
 	bool cam_Prepare(float dt, float fFOV, PreparedCamera& frame, bool reference = false);
 	void cam_Finalize(const PreparedCamera& frame);
@@ -429,19 +426,20 @@ protected:
     void cam_UpdateAngularBookkeeping();
 	void cam_Lookout(const Fmatrix& xform, float camera_height);
 	void cam_BodycamVisualReset(const CCameraBase* camera);
-	bool cam_BodycamVisualUpdate(const CCameraBase* camera, float dt, float viewport_near, bool apply_camera);
+	bool cam_BodycamVisualUpdate(const CCameraBase* camera, float viewport_near, bool apply_camera);
 	void cam_BodycamApplyRegrip();
+	void cam_BodycamPublishHudEye(const Fvector& hud_camera) const;
 	// World head offset of the Classic footstep camera; the HUD rides with it.
 	bool cam_BodycamFootstepOffset(Fvector& offset, Fmatrix& roll) const;
 	u32 m_bodycam_regrip_frame = u32(-1);
 	float m_bodycam_regrip_near = 0.f;
 	// classic_recoil: Classic recoil took the shot and shares the kick.
 	void cam_BodycamNotifyShot(bool classic_recoil);
+	bool MouseSmoothingEligible();
+	void ApplyMouseLook(float yaw, float pitch);
+	void UpdateMouseSmoothing();
+	Bodycam::MouseSmoothing m_mouse_smoothing;
 	void cam_ApplyScriptCameraDeltas(CCameraBase* camera);
-	void cam_CancelScriptCameraDeltas();
-	bool cam_CanQueueScriptCameraDelta() const;
-	bool cam_StoreScriptCameraDeltaResult(
-		u32 request_id, EScriptCameraDeltaStatus status, const Fvector2& applied);
 	void camUpdateLadder(float dt);
 	void cam_SetLadder();
 	void cam_UnsetLadder();
@@ -449,7 +447,8 @@ protected:
 	void cam_SetFreelook();
 	void cam_UnsetFreelook();
 	bool CanUseFreelook();
-	float currentFOV(bool wantSVPFov = false); // pip wantSVPFov true returns the zoomed fov, false keeps the main view wide while the SVP zooms
+	// pip wantSVPFov true returns the zoomed fov, false keeps the main view wide while the SVP zooms
+	float currentFOV(bool wantSVPFov = false);
 
 	// Cameras
 	CCameraBase* cameras[eacMaxCam];
@@ -458,24 +457,7 @@ protected:
 	float current_ik_cam_shift;
 	Fvector vPrevCamDir;
 	float fCurAVelocity;
-	struct SScriptCameraDeltaRequest
-	{
-		u32 id = 0;
-		Fvector2 delta = { 0.f, 0.f };
-		bool mouse_look = false;
-	};
-	struct SScriptCameraDeltaResult
-	{
-		u32 id = 0;
-		EScriptCameraDeltaStatus status = eScriptCameraDeltaCancelled;
-		Fvector2 applied = { 0.f, 0.f };
-	};
-	static constexpr u32 kScriptCameraDeltaPendingCapacity = 16;
-	static constexpr u32 kScriptCameraDeltaResultCapacity = 32;
-	SScriptCameraDeltaRequest m_script_camera_delta_pending[kScriptCameraDeltaPendingCapacity] = {};
-	SScriptCameraDeltaResult m_script_camera_delta_results[kScriptCameraDeltaResultCapacity] = {};
-	u32 m_script_camera_delta_pending_count = 0;
-	u32 m_script_camera_delta_result_count = 0;
+	Bodycam::ScriptLookQueue m_script_look;
 	Bodycam::CBodycam m_bodycam;
 	CEffectorBobbing* pCamBobbing;
 

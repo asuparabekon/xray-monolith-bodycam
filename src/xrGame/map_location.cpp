@@ -302,7 +302,7 @@ const Fvector2& CMapLocation::CalcDirection()
 {
 	if (Level().CurrentViewEntity() && Level().CurrentViewEntity()->ID() == m_objectID)
 	{
-		m_cached.m_Direction.set(Device.vCameraDirection.x, Device.vCameraDirection.z);
+		m_cached.m_Direction.set(Device.frame_camera.direction.x, Device.frame_camera.direction.z);
 	}
 	else
 	{
@@ -322,7 +322,7 @@ const Fvector2& CMapLocation::CalcDirection()
 		if (pObject)
 		{
 			Fvector2 dcp, obj_pos;
-			dcp.set(Device.vCameraPosition.x, Device.vCameraPosition.z);
+			dcp.set(Device.frame_camera.position.x, Device.frame_camera.position.z);
 			obj_pos.set(pObject->Position().x, pObject->Position().z);
 			m_cached.m_Direction.sub(obj_pos, dcp);
 			m_cached.m_Direction.normalize_safe();

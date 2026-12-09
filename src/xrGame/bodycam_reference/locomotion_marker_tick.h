@@ -15,8 +15,10 @@ struct BlendMarkerNode
 struct BlendMarkerSample
 {
 	std::string sequenceIdentity;
-	double rateScale = 1, weight = 0;
-	float time = 0, previousTime = 0;
+	double rateScale = 1;
+	double weight = 0;
+	float time = 0;
+	float previousTime = 0;
 	OptionalMarkerPair previous, next;
 };
 struct MarkerSequence
@@ -25,9 +27,16 @@ struct MarkerSequence
 	std::array<std::string, 2> names;
 	std::array<float, 2> times;
 };
+enum class BlendMarkerEventKind
+{
+	Leader,
+	Follower,
+	TinyInitialize
+};
+const char* BlendMarkerEventName(BlendMarkerEventKind);
 struct BlendMarkerEvent
 {
-	std::string kind;
+	BlendMarkerEventKind kind;
 	unsigned index;
 };
 struct BlendMarkerResult

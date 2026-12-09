@@ -32,7 +32,8 @@ std::array<double, 3> RecoilRandom::Location(const RecoilLocationProfile& p)
 {
 	double x = float(Range(p.x[0] * p.scale[0], p.x[1] * p.scale[1]));
 	double z = float(Range(p.z[0] * p.scale[4], p.z[1] * p.scale[5]));
-	const float maxX = float(p.maxX), maxZ = float(p.maxZ);
+	const float maxX = float(p.maxX);
+	const float maxZ = float(p.maxZ);
 	const auto clamp = [](double v, float m)
 	{
 		const double a = v < m ? v : m;

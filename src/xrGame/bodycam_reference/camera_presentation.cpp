@@ -7,7 +7,8 @@ namespace BodycamReference
 {
 Vector HeadSocketWorldPosition(const CameraActorPosition& actor, double yaw, const Vector& socket)
 {
-	const double c = std::cos(yaw), s = std::sin(yaw);
+	const double c = std::cos(yaw);
+	const double s = std::sin(yaw);
 	return { actor.x + c * socket[0] - s * socket[2], actor.floorY + actor.floorClearance + .9 + (-.92) + socket[1],
 		actor.z + s * socket[0] + c * socket[2] };
 }
@@ -33,7 +34,9 @@ LocalPose WorldCameraPose(const CameraPov& pov)
 Matrix CameraRelativePhysicalRoot(const Vector& eye, double yaw, const LocalPose& camera)
 {
 	const auto cross = [](const Vector& a, const Vector& b) -> Vector
-	{ return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] }; };
+	{
+		return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+	};
 	const auto normalize = [](Vector v)
 	{
 		const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
@@ -43,13 +46,15 @@ Matrix CameraRelativePhysicalRoot(const Vector& eye, double yaw, const LocalPose
 		return v;
 	};
 	const Vector direction{ -std::sin(yaw), 0, std::cos(yaw) };
-	const auto right = normalize(cross(direction, { 0, 1, 0 })), up = normalize(cross(right, direction));
+	const auto right = normalize(cross(direction, { 0, 1, 0 }));
+	const auto up = normalize(cross(right, direction));
 	// eye - (eye + direction) is not -direction in floating point: the sum rounds at large world coordinates.
 	Vector z;
 	for (unsigned i = 0; i < 3; ++i)
 		z[i] = eye[i] - (eye[i] + direction[i]);
 	z = normalize(z);
-	const auto x = normalize(cross(up, z)), y = cross(z, x);
+	const auto x = normalize(cross(up, z));
+	const auto y = cross(z, x);
 	const auto proxy = RotationMatrixQuaternion({ x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, 0, 0, 0, 1 });
 	const auto inverse = Conjugate(camera.rotation);
 	LocalPose root;
@@ -62,7 +67,8 @@ Matrix CameraRelativePhysicalRoot(const Vector& eye, double yaw, const LocalPose
 }
 Matrix HeadRelativeModelRoot(const Vector& socket)
 {
-	const double c = std::cos(kPi), s = std::sin(kPi);
+	const double c = std::cos(kPi);
+	const double s = std::sin(kPi);
 	LocalPose root;
 	root.position = { socket[0], -socket[1], socket[2] };
 	root.rotation = RotationMatrixQuaternion({ c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1 });

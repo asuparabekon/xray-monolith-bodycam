@@ -6,7 +6,6 @@ namespace SvpReferenceCapture
 // Reference effects keep the registered objective.
 inline bool UseInferredClipOn(bool reference, bool enabled, float inferredFront, float objectiveFront)
 {
-    return !reference && enabled && std::isfinite(inferredFront)
-        && inferredFront > objectiveFront;
+	return !reference && enabled && std::isfinite(inferredFront) && inferredFront > objectiveFront;
 }
 }

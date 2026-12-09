@@ -1,5 +1,4 @@
 #include "rifle_reference_pose.h"
-#include "asset_reader.h"
 #include "viewmodel_pose.h"
 #include <cmath>
 #include <stdexcept>
@@ -20,29 +19,28 @@ Matrix CameraPoint(const Matrix& head)
 }
 }
 RifleReferencePose::RifleReferencePose(std::vector<RifleTrack> tracks, std::vector<LocalPose> cclamp, std::vector<LocalPose> aim)
-	: tracks_(std::move(tracks)), cclamp_(std::move(cclamp)), aim_(std::move(aim))
+	: tracks_(std::move(tracks)),
+	  cclamp_(std::move(cclamp)),
+	  aim_(std::move(aim))
 {
 	if (tracks_.size() != kPhysicalBoneCount || cclamp_.size() != kPhysicalBoneCount || aim_.size() != kPhysicalBoneCount)
 		throw std::invalid_argument("Reference pose needs 68 tracks, C-clamp bones and aim bones");
-	std::map<std::string, unsigned> names;
+	parents_ = RifleParents(tracks_);
 	for (unsigned i = 0; i < tracks_.size(); ++i)
 	{
-		parents_.push_back(tracks_[i].parent);
-		if (!names.emplace(LowerAscii(tracks_[i].name), i).second)
-			throw std::invalid_argument("Duplicate reference-pose bone");
 		cclamp_[i].rotation = NormalizeQuaternion(cclamp_[i].rotation);
 		aim_[i].rotation = NormalizeQuaternion(aim_[i].rotation);
 	}
-	gun_ = names.at("ik_hand_gun");
-	pole_ = names.at("lowerarm_l");
-	head_ = names.at("head");
-	left_[0] = names.at("hand_l");
+	gun_ = RifleTrackIndex(tracks_, "ik_hand_gun");
+	pole_ = RifleTrackIndex(tracks_, "lowerarm_l");
+	head_ = RifleTrackIndex(tracks_, "head");
+	left_[0] = RifleTrackIndex(tracks_, "hand_l");
 	unsigned next = 1;
 	for (const auto* prefix : { "thumb", "ring", "pinky", "middle", "index" })
 		for (unsigned i = 1; i <= 3; ++i)
-			left_[next++] = names.at(std::string(prefix) + "_0" + std::to_string(i) + "_l");
+			left_[next++] = RifleTrackIndex(tracks_, std::string(prefix) + "_0" + std::to_string(i) + "_l");
 	const auto reference = ComponentMatrices(cclamp_, parents_);
-	referenceAppliedGun_ = ApplyComponentAdditive(reference[gun_], M4PoseOffset());
+	referenceAppliedGun_ = ApplyComponentAdditive(reference[gun_], ReferencePoseOffset());
 	referenceCamera_ = CameraPoint(reference[head_]);
 }
 LeftHandTargets RifleReferencePose::EvaluateLeft(double alpha) const

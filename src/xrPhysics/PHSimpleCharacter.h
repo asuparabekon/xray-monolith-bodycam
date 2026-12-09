@@ -4,6 +4,8 @@
 #include "MathUtils.h"
 #include "ElevatorState.h"
 #include "IColisiondamageInfo.h"
+#include "bodycam_movement_probe.h"
+#include "bodycam_movement_physics.h"
 #include "../xrEngine/gamemtllib.h"
 
 namespace ALife
@@ -131,6 +133,9 @@ protected:
 	bool b_foot_mtl_check;
 	dReal m_friction_factor;
 	bool b_non_interactive;
+	friend struct BodycamMovementProbe::Reader;
+	BodycamMovementPhysics::State m_bodycam_physics; // Movement Physics (Classic); scope set by the character class
+	friend struct BodycamMovementPhysics::Host;
 public:
 	CPHSimpleCharacter();
 	virtual ~CPHSimpleCharacter() { Destroy(); }

@@ -1,6 +1,7 @@
 // Operation order and float width reproduce the source bit for bit; the replay tests cover them.
 #include "recoil_pose.h"
 #include "constants.h"
+#include "scalar_math.h"
 #include "transform.h"
 #include <algorithm>
 #include <cmath>
@@ -9,28 +10,38 @@ namespace BodycamReference
 {
 namespace
 {
-// |test| above this is treated as looking straight up or down.
-constexpr double kPoleTest = .4999995;
 double HalfAngle(double a)
 {
 	return (a - std::trunc(a / 360) * 360) * (kRadiansPerDegree / 2);
 }
-double Atan2(double y, double x)
-{
-	return y == 0 && x == 0 ? 0 : std::atan2(y, x);
 }
-}
+// Not camera.cpp's ToQuaternion/ToRotation: the operation order, and so the bits, differ.
 Quaternion RecoilQuaternion(const Rotation& r)
 {
-	const double p = HalfAngle(r.pitch), y = HalfAngle(r.yaw), l = HalfAngle(r.roll);
-	const double sp = std::sin(p), cp = std::cos(p), sy = std::sin(y), cy = std::cos(y), sr = std::sin(l), cr = std::cos(l);
+	const double p = HalfAngle(r.pitch);
+	const double y = HalfAngle(r.yaw);
+	const double l = HalfAngle(r.roll);
+	const double sp = std::sin(p);
+	const double cp = std::cos(p);
+	const double sy = std::sin(y);
+	const double cy = std::cos(y);
+	const double sr = std::sin(l);
+	const double cr = std::cos(l);
 	return { ((sy * sp) * cr) + -((cy * cp) * sr), -((cy * sp) * cr) + -((sy * cp) * sr), -((cy * sp) * sr) + ((sy * cp) * cr),
 		((sy * sp) * sr) + ((cy * cp) * cr) };
 }
 Rotation RecoilRotation(const Quaternion& q)
 {
-	const double x = q[0], y = q[1], z = q[2], w = q[3], rad = kDegreesPerRadian;
-	const double test = x * z - y * w, xy = x * y, wz = w * z, yy = y * y, zz = z * z;
+	const double x = q[0];
+	const double y = q[1];
+	const double z = q[2];
+	const double w = q[3];
+	const double rad = kDegreesPerRadian;
+	const double test = x * z - y * w;
+	const double xy = x * y;
+	const double wz = w * z;
+	const double yy = y * y;
+	const double zz = z * z;
 	Rotation r{};
 	r.yaw = Atan2((xy + xy) + (wz + wz), 1 - ((yy + yy) + (zz + zz))) * rad;
 	if (test < -kPoleTest || test > kPoleTest)
@@ -46,7 +57,9 @@ Rotation RecoilRotation(const Quaternion& q)
 	else
 	{
 		r.pitch = std::asin(std::clamp(test + test, -1., 1.)) * rad;
-		const double yz = y * z, xw = x * w, xx = x * x;
+		const double yz = y * z;
+		const double xw = x * w;
+		const double xx = x * x;
 		r.roll = Atan2((yz * -2) - (xw + xw), 1 - ((xx + xx) + (yy + yy))) * rad;
 	}
 	return r;
@@ -57,7 +70,8 @@ Quaternion ProceduralYXZQuaternion(const Rotation& r)
 }
 RecoilPose ComposeRecoilSway(const Rotation& base, const Rotation& sway, const Vector& pivot)
 {
-	const auto a = RecoilQuaternion(base), b = RecoilQuaternion(sway);
+	const auto a = RecoilQuaternion(base);
+	const auto b = RecoilQuaternion(sway);
 	const Quaternion q{ a[0] * b[3] + a[3] * b[0] + a[1] * b[2] - a[2] * b[1], a[1] * b[3] + a[3] * b[1] + a[2] * b[0] - a[0] * b[2],
 		a[2] * b[3] + a[3] * b[2] + a[0] * b[1] - a[1] * b[0], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2] };
 	// Rotates pivot by b: pivot + w t + cross(b, t) with t = 2 cross(b, pivot).

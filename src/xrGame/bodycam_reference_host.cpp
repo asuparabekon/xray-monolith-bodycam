@@ -21,8 +21,12 @@ std::vector<int> PhysicalParents(const RifleAssetBank& assets)
 }
 
 EngineCharacterHost::EngineCharacterHost(std::unique_ptr<CharacterSession> session, const EngineBasis& basis)
-	: session_(std::move(session)), basis_(basis), parents_(PhysicalParents(session_->RifleAssets())),
-	  idlePose_(parents_, std::vector<LocalPose>(kPhysicalBoneCount)), solvedPose_(idlePose_), cameraEquipment_(session_->Equipment()),
+	: session_(std::move(session)),
+	  basis_(basis),
+	  parents_(PhysicalParents(session_->RifleAssets())),
+	  idlePose_(parents_, std::vector<LocalPose>(kPhysicalBoneCount)),
+	  solvedPose_(idlePose_),
+	  cameraEquipment_(session_->Equipment()),
 	  neutralHipWeapon_(session_->NeutralHipWeaponCamera())
 {
 	session_->Graph().primary.EnableEngineMotion();
@@ -71,19 +75,19 @@ void EngineCharacterHost::ConfigureActions(const std::vector<ActionAlias>& alias
 	if (!clips.empty())
 		semantics_ = std::make_unique<ActionSemantics>(semanticsPacket, std::move(clips), session_->RandomUnit());
 }
-bool EngineCharacterHost::AdmitAction(std::uint64_t motion, std::uint64_t generation, bool crouched, bool empty, bool aimed)
+bool EngineCharacterHost::AdmitAction(std::uint64_t motion, std::uint64_t generation, bool crouched, bool aimed)
 {
 	const bool suppressLookDown = aimed && actions_.PreservesAim(motion);
 	if (!actions_.Admit(motion, generation))
 		return false;
 	if (semantics_)
-		semantics_->Admit(motion, generation, crouched, empty, aimed, suppressLookDown, actions_.SemanticsCurve(motion));
+		semantics_->Admit(motion, actions_.SemanticsCurve(motion), crouched, aimed, suppressLookDown);
 	return true;
 }
-void EngineCharacterHost::SetActionSamples(std::vector<ActionSample> samples)
+void EngineCharacterHost::SetActionSamples(const std::vector<ActionSample>& samples)
 {
 	if (semantics_)
-		semantics_->Samples(std::move(samples));
+		semantics_->Samples(samples);
 }
 void EngineCharacterHost::SetReloadPhase(ReloadPhase phase)
 {
@@ -125,23 +129,10 @@ void EngineCharacterHost::SetAimControl(const Rotation& control)
 {
 	session_->Graph().motion.SetExternalControl(control);
 }
-void EngineCharacterHost::ObserveVelocity(std::uint64_t physicsStep, double x, double z)
-{
-	if (observedVelocityStep_ && physicsStep <= *observedVelocityStep_)
-		return;
-	observedVelocity_ = Velocity{ x, z };
-	observedVelocityStep_ = physicsStep;
-}
-
 void EngineCharacterHost::BeginFrame(
 	std::uint32_t frame, double applicationSeconds, bool aiming, bool magnified, const CharacterMovementInput& input)
 {
 	auto& graph = session_->Graph();
-	if (observedVelocity_)
-	{
-		graph.movement.SyncWorldVelocity(observedVelocity_->x, observedVelocity_->z);
-		observedVelocity_.reset();
-	}
 	graph.regrip.Events().AimChanged(aiming);
 	if (input.reloading && firing_)
 		StopFire(true);
@@ -246,7 +237,8 @@ void EngineCharacterHost::ApplyWeaponPlacement(EngineCharacterPose& pose, const 
 	Vector positionedGun = animatedGun;
 	if (view.weaponPosition)
 	{
-		const auto hip = NeutralHipWeaponCamera(), ads = NeutralAdsWeaponCamera();
+		const auto hip = NeutralHipWeaponCamera();
+		const auto ads = NeutralAdsWeaponCamera();
 		for (unsigned axis = 0; axis < 3; ++axis)
 		{
 			const double sourceNeutral = hip[12 + axis] + (ads[12 + axis] - hip[12 + axis]) * view.aimBlend;

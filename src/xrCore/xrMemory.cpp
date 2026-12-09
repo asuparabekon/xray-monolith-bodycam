@@ -3,6 +3,7 @@
 
 #include "xrsharedmem.h"
 #include "xrMemory_pure.h"
+#include "perf_alloc.h"
 
 #include <malloc.h>
 
@@ -58,6 +59,7 @@ BOOL g_bMEMO = FALSE;
 
 void xrMemory::_initialize(BOOL bDebug)
 {
+    perf_alloc_start();
 #ifdef DEBUG_MEMORY_MANAGER
     debug_mode = bDebug;
     debug_info_update = 0;
@@ -148,7 +150,7 @@ void xrMemory::_destroy()
 
 void xrMemory::mem_compact()
 {
-	PROF_EVENT("mem_compact");
+	PROF_EVENT("mem_compact", PROF_CAT(Debug));
 #ifdef DEBUG_MEMORY_MANAGER
 	RegFlushKey(HKEY_CLASSES_ROOT);
 	RegFlushKey(HKEY_CURRENT_USER);

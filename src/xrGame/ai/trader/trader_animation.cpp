@@ -69,7 +69,19 @@ void CTraderAnimation::set_sound(LPCSTR sound, LPCSTR anim)
 
 	m_sound = xr_new<ref_sound>();
 	m_sound->create(sound, st_Effect, SOUND_TYPE_WORLD);
-	m_sound->play(m_trader);
+	m_sound->play_at_pos(m_trader, mouth_position());
+}
+
+// Speech comes from the head, not the trader's feet behind the counter.
+Fvector CTraderAnimation::mouth_position() const
+{
+	IKinematics* kinematics = smart_cast<IKinematics*>(m_trader->Visual());
+	const u16 head = kinematics ? kinematics->LL_BoneID("bip01_head") : BI_NONE;
+	if (head == BI_NONE)
+		return m_trader->Position();
+	Fmatrix bone;
+	bone.mul_43(m_trader->XFORM(), kinematics->LL_GetBoneInstance(head).mTransform);
+	return bone.c;
 }
 
 void CTraderAnimation::remove_sound()
@@ -91,7 +103,7 @@ void CTraderAnimation::update_frame()
 	if (m_sound)
 	{
 		if (m_sound->_feedback())
-			m_sound->set_position(m_trader->Position());
+			m_sound->set_position(mouth_position());
 		else
 		{
 			m_trader->callback(GameObject::eTraderSoundEnd)();
@@ -124,7 +136,7 @@ void CTraderAnimation::external_sound_start(LPCSTR phrase)
 
 	m_sound = xr_new<ref_sound>();
 	m_sound->create(phrase, st_Effect, SOUND_TYPE_WORLD);
-	m_sound->play(m_trader);
+	m_sound->play_at_pos(m_trader, mouth_position());
 
 	m_motion_head.invalidate();
 }

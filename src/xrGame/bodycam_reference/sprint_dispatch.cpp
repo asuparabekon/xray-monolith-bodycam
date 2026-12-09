@@ -7,7 +7,9 @@ namespace BodycamReference
 namespace
 {
 // Forward acceleration at which the sprint blend is fully on; it rises and falls at different rates.
-constexpr float kFullSprintAcceleration = .25f, kRiseSpeed = 20.f, kFallSpeed = .5f;
+constexpr float kFullSprintAcceleration = .25f;
+constexpr float kRiseSpeed = 20.f;
+constexpr float kFallSpeed = .5f;
 }
 std::array<SprintPlayerEvent, 2> SprintTwoWayDispatch::Initialize()
 {
@@ -17,12 +19,15 @@ std::array<SprintPlayerEvent, 2> SprintTwoWayDispatch::Initialize()
 }
 SprintDispatchTrace SprintTwoWayDispatch::Update(double acceleration, double seconds, double parentWeight, bool active)
 {
-	const float input = float(acceleration), dt = float(seconds), parent = float(parentWeight);
+	const float input = float(acceleration);
+	const float dt = float(seconds);
+	const float parent = float(parentWeight);
 	const float target = std::clamp(input / kFullSprintAcceleration, 0.f, 1.f);
 	float result = target;
 	if (initialized_)
 	{
-		const float speed = target >= cached_ ? kRiseSpeed : kFallSpeed, distance = target - cached_;
+		const float speed = target >= cached_ ? kRiseSpeed : kFallSpeed;
+		const float distance = target - cached_;
 		if (!(distance * distance < 1e-8f))
 			result = std::clamp(speed * dt, 0.f, 1.f) * distance + cached_;
 	}

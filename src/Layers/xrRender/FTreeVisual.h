@@ -24,6 +24,10 @@ public:
 	virtual void Load(LPCSTR N, IReader* data, u32 dwFlags);
 	virtual void Copy(dxRender_Visual* pFrom);
 	virtual void Release();
+#ifdef USE_DX11
+	// the per-instance constants Render sets, as the 9 rows an instanced tree VS reads
+	void InstanceRows(Fvector4* rows);
+#endif
 
 	FTreeVisual(void);
 	virtual ~FTreeVisual(void);
@@ -40,6 +44,9 @@ public:
 	virtual void Load(LPCSTR N, IReader* data, u32 dwFlags);
 	virtual void Copy(dxRender_Visual* pFrom);
 	virtual void Release();
+#ifdef USE_DX11
+	void RenderInstances(u32 count);
+#endif
 private:
 	FTreeVisual_ST(const FTreeVisual_ST& other);
 	void operator=(const FTreeVisual_ST& other);

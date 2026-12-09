@@ -28,6 +28,7 @@ public:
 	}
 
 private:
-	double lift_ = 0, retract_ = 0;
+	double lift_ = 0;
+	double retract_ = 0;
 };
 }

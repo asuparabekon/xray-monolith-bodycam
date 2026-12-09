@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrCore/perf_slow_event.h"
 
 //#include "resourcemanager.h"
 #include "../Include/xrRender/DrawUtils.h"
@@ -28,6 +29,12 @@ void SetupGPU(IRenderDeviceRender* pRender)
 	else bForceGPU_REF = FALSE;
 
 	pRender->SetupGPU(bForceGPU_SW, bForceGPU_NonPure, bForceGPU_REF);
+}
+
+void CRenderDevice::UpdateFrameCameraDimensions()
+{
+	frame_camera.width = dwWidth;
+	frame_camera.height = dwHeight;
 }
 
 void CRenderDevice::_SetupStates()
@@ -113,14 +120,26 @@ dwFrame = 0;
 
 void CRenderDevice::_Create(LPCSTR shName)
 {
-	Memory.mem_compact();
+	{
+		PERF_SCOPE("boot_render_compact", "Memory.mem_compact");
+		Memory.mem_compact();
+	}
 
 	// after creation
 	b_is_Ready = TRUE;
-	_SetupStates();
+	{
+		PERF_SCOPE("boot_render_states", "SetupStates");
+		_SetupStates();
+	}
 
-	m_pRender->OnDeviceCreate(shName);
-	m_imgui.OnDeviceCreate();
+	{
+		PERF_SCOPE("boot_render_resources", "OnDeviceCreate");
+		m_pRender->OnDeviceCreate(shName);
+	}
+	{
+		PERF_SCOPE("boot_render_imgui", "ImGui OnDeviceCreate");
+		m_imgui.OnDeviceCreate();
+	}
 	dwFrame = 0;
 }
 
@@ -217,17 +236,24 @@ PROTECT_API void CRenderDevice::Create()
 
 	fFOV = 90.f;
 	fASPECT = 1.f;
-	m_pRender->Create(
-		m_hWnd,
-		dwWidth,
-		dwHeight,
-		fWidth_2,
-		fHeight_2,
+	{
+		PERF_SCOPE("boot_render_hardware", "Render Create");
+		m_pRender->Create(
+			m_hWnd,
+			dwWidth,
+			dwHeight,
+			fWidth_2,
+			fHeight_2,
 #ifdef INGAME_EDITOR
-        editor() ? false :
+            editor() ? false :
 #endif // #ifdef INGAME_EDITOR
-		true
-	);
+			true
+		);
+	}
+
+	UpdateFrameCameraDimensions();
+	frame_camera.fov = fFOV;
+	frame_camera.aspect = fASPECT;
 
 	DisableProcessWindowsGhosting();
 

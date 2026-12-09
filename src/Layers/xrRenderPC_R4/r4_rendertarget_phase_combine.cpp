@@ -1,65 +1,20 @@
 #include "stdafx.h"
+#include "svp_eye_adaptation.h"
+#include "../../xrEngine/customhud.h"
+#include "../../xrCore/perf_slow_event.h"
 #include "scope_vslr_renderer.h"
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 
 #include "../xrRender/dxEnvironmentRender.h"
 #include "svp_lens_lighting.h"
-#include "svp_stats.h" // pip combine sub timers for the breakdown panel
+#include "upscaler/upscaler.h"
+#include "svp_combine_timers.h" // pip combine sub timers for the breakdown panel
+#include "lut_identity.h"
 #include "../xrRender/SkeletonX.h"
+void bus_readback_capture(u32 source, ID3D11Resource* res);
 
 #define STENCIL_CULL 0
-
-namespace
-{
-	// stock r3\lut.ps with comments and whitespace stripped, its body is a passthrough
-	const char* const LUT_IDENTITY_SRC =
-		"#include\"common.h\"uniformfloatlut_control;"
-		"uniformTexture2Ds_lut_1;uniformTexture2Ds_lut_2;uniformTexture2Ds_lut_3;"
-		"uniformTexture2Ds_lut_4;uniformTexture2Ds_lut_5;"
-		"structv2p{float2tc0:TEXCOORD0;};"
-		"float4main(v2pI):SV_Target{float4final=s_image.Sample(smp_rtlinear,I.tc0);returnfinal;}";
-
-	// drops a leading bom, line and block comments, and every whitespace byte
-	void lean_strip_hlsl(const char* src, int len, xr_string& out)
-	{
-		int i = 0;
-		if (len >= 3 && u8(src[0]) == 0xEF && u8(src[1]) == 0xBB && u8(src[2]) == 0xBF)
-			i = 3;
-		bool line_cmt = false, blk_cmt = false;
-		for (; i < len; ++i)
-		{
-			const char c = src[i];
-			if (line_cmt) { if (c == '\n') line_cmt = false; continue; }
-			if (blk_cmt) { if (c == '*' && i + 1 < len && src[i + 1] == '/') { blk_cmt = false; ++i; } continue; }
-			if (c == '/' && i + 1 < len && src[i + 1] == '/') { line_cmt = true; ++i; continue; }
-			if (c == '/' && i + 1 < len && src[i + 1] == '*') { blk_cmt = true; ++i; continue; }
-			if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') continue;
-			out += c;
-		}
-	}
-
-	// verdict on the resolved lut shader, a read failure or any difference means run the pass
-	bool lean_lut_identity()
-	{
-		static int verdict = -1;
-		if (verdict >= 0)
-			return verdict != 0;
-		verdict = 0;
-		string_path pname;
-		strconcat(sizeof(pname), pname, ::Render->getShaderPath(), "lut.ps");
-		IReader* R = FS.r_open("$game_shaders$", pname);
-		if (R)
-		{
-			xr_string norm;
-			lean_strip_hlsl((const char*)R->pointer(), R->length(), norm);
-			FS.r_close(R);
-			verdict = (0 == xr_strcmp(norm.c_str(), LUT_IDENTITY_SRC)) ? 1 : 0;
-		}
-		Msg("[SVP-LEAN] lut %s", verdict ? "identity" : "real");
-		return verdict != 0;
-	}
-}
 
 void CRenderTarget::DoAsyncScreenshot()
 {
@@ -67,6 +22,7 @@ void CRenderTarget::DoAsyncScreenshot()
 	//	TODO: fox that later
 	if (RImplementation.m_bMakeAsyncSS)
 	{
+		PIX_EVENT(async_screenshot);
 		HRESULT hr;
 
 		//	HACK: unbind RT. CopyResourcess needs src and targetr to be unbound.
@@ -94,22 +50,25 @@ float hclip(float v, float dim) { return 2.f * v / dim - 1.f; }
 
 void CRenderTarget::phase_combine()
 {
-    // With deferred glass the combine shader adds the optical image at the lens
-    // pixels, so the image is drawn first.
+    PERF_SCOPE(Device.m_SecondViewport.m_render_pass_is_svp ? "pip_combine" : "main_combine", "phase_combine");
+    // With deferred glass the glass shading samples the optical image, so the image is drawn first
+    // (UPSCALER: unjittered, at display size, as the late reticle reads it).
     if (this == RImplementation.TargetMain && scope_glass_deferred_current())
+    {
+        svp_stats::section_begin(svp_stats::SEC_D_OCULAR);
         phase_scope_reference_ocular();
+        svp_stats::section_end(svp_stats::SEC_D_OCULAR);
+    }
 	PIX_EVENT_C(phase_combine, dx10_marker_combine);
     PROF_EVENT("phase_combine");
 
-	// combine sub timers run on the main pass only so the scope pass never splits the bucket
-	const bool sub_tm = !Device.m_SecondViewport.m_render_pass_is_svp;
-	auto tm_beg = [sub_tm](svp_stats::section_e s) { if (sub_tm) svp_stats::section_begin(s); };
-	auto tm_end = [sub_tm](svp_stats::section_e s) { if (sub_tm) svp_stats::section_end(s); };
-
+	svp_stats::combine_timers timers;
 	bool ssfx_PrevPos_Requiered = false;
 
 	//	TODO: DX10: Remove half poxel offset
 	bool _menu_pp = g_pGamePersistent ? g_pGamePersistent->OnRenderPPUI_query() : false;
+	bus_readback_capture(ShaderBus::readback_light, rt_Accumulator->pSurface);
+	phase_bus(ShaderBus::stage_lighting);
 
 	u32 Offset = 0;
 	Fvector2 p0, p1;
@@ -124,7 +83,8 @@ void CRenderTarget::phase_combine()
 	{
 		if (ps_r_ssao > 0)
 		{
-			PROF_EVENT("PHASE_AMBIENT_OCCLUSION");
+			PROF_EVENT("PHASE_AMBIENT_OCCLUSION", PROF_CAT(Rendering));
+			PIX_EVENT(phase_hdao);
 			phase_hdao();
 		}
 	}
@@ -132,11 +92,15 @@ void CRenderTarget::phase_combine()
 	{
 		if (RImplementation.o.ssao_opt_data)
 		{
+			PIX_EVENT(phase_downsamp);
 			phase_downsamp();
 			//phase_ssao();
 		}
 		else if (RImplementation.o.ssao_blur_on)
+		{
+			PIX_EVENT(phase_ssao);
 			phase_ssao();
+		}
 	}
 
 	// Save previus and current matrices
@@ -150,9 +114,11 @@ void CRenderTarget::phase_combine()
 			Position_previous.set(saved_position);
 			saved_position.set(Device.vCameraPosition);
 
+			Fmatrix unjittered_full;
+			unjittered_full.mul(Device.matrices[0].mProject, Device.matrices[0].mView);
 			Matrix_previous.mul(m_saved_viewproj, Device.mInvView);
-			Matrix_current.set(Device.mProject);
-			m_saved_viewproj.set(Device.mFullTransform);
+			Matrix_current.set(Device.matrices[0].mProject);
+			m_saved_viewproj.set(unjittered_full);
 		}
 		float scale = ps_r2_mblur / 2.f;
 		m_blur_scale.set(scale, -scale).div(12.f);
@@ -164,24 +130,28 @@ void CRenderTarget::phase_combine()
 		if (Device.true_pip_on || !Device.m_SecondViewport.IsSVPFrame())
 		{
 			// Clear RT
-			FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-			HW.pContext->ClearRenderTargetView(rt_ssfx_temp->pRT, ColorRGBA);
-			HW.pContext->ClearRenderTargetView(rt_ssfx_temp2->pRT, ColorRGBA);
+			{
+				PIX_EVENT(combine_clear_ssfx);
+				FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+				HW.pContext->ClearRenderTargetView(rt_ssfx_temp->pRT, ColorRGBA);
+				HW.pContext->ClearRenderTargetView(rt_ssfx_temp2->pRT, ColorRGBA);
+			}
 
 			if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0)
 			{
 				ssfx_PrevPos_Requiered = true;
-				tm_beg(svp_stats::SEC_C_AO);
+				timers.begin(svp_stats::SEC_C_AO);
 				phase_ssfx_ao(); // [SSFX] - New AO Phase
-				tm_end(svp_stats::SEC_C_AO);
+				timers.end(svp_stats::SEC_C_AO);
 			}
 
 			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
 			{
+				PIX_EVENT(phase_ssfx_il);
 				ssfx_PrevPos_Requiered = true;
-				tm_beg(svp_stats::SEC_C_IL);
+				timers.begin(svp_stats::SEC_C_IL);
 				phase_ssfx_il(); // [SSFX] - New IL Phase
-				tm_end(svp_stats::SEC_C_IL);
+				timers.end(svp_stats::SEC_C_IL);
 			}
 		}
 	}
@@ -190,12 +160,14 @@ void CRenderTarget::phase_combine()
 	// low/hi RTs
 	if (!RImplementation.o.dx10_msaa)
 	{
+		PIX_EVENT(combine_clear_generic);
 		HW.pContext->ClearRenderTargetView(rt_Generic_0->pRT, ColorRGBA);
 		HW.pContext->ClearRenderTargetView(rt_Generic_1->pRT, ColorRGBA);
 		u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, HW.pBaseZB);	//--DSR-- HeatVision
 	}
 	else
 	{
+		PIX_EVENT(combine_clear_generic_msaa);
 		HW.pContext->ClearRenderTargetView(rt_Generic_0_r->pRT, ColorRGBA);
 		HW.pContext->ClearRenderTargetView(rt_Generic_1_r->pRT, ColorRGBA);
 		u_setrt(rt_Generic_0_r, rt_Generic_1_r, rt_Heat, RImplementation.Target->rt_MSAADepth->pZRT);	//--DSR-- HeatVision
@@ -209,6 +181,7 @@ void CRenderTarget::phase_combine()
 	// draw skybox
 	if (1)
 	{
+		PIX_EVENT(combine_sky);
 		//	Moved to shader!
 		//RCache.set_ColorWriteEnable					();
 		//	Moved to shader!
@@ -220,17 +193,17 @@ void CRenderTarget::phase_combine()
 		const bool svp_nvg_sky = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp
 			&& ps_dev_param_8.x >= 1.f && RImplementation.TargetMain && this != RImplementation.TargetMain;
 		if (svp_nvg_sky && ps_r__svp_stats)
-			++svp_stats_nvg_sky;
+			++svp_counters.nvg_sky;
 		if (svp_nvg_sky)
 			t_LUM_dest->surface_set(RImplementation.TargetMain->rt_LUM_pool[0]->pSurface);
 
-		tm_beg(svp_stats::SEC_C_SKY);
+		timers.begin(svp_stats::SEC_C_SKY);
 		g_pGamePersistent->Environment().RenderSky();
 
 		//	Igor: Render clouds before compine without Z-test
 		//	to avoid siluets. HOwever, it's a bit slower process.
 		g_pGamePersistent->Environment().RenderClouds();
-		tm_end(svp_stats::SEC_C_SKY);
+		timers.end(svp_stats::SEC_C_SKY);
 
 		if (svp_nvg_sky)
 			t_LUM_dest->surface_set(rt_LUM_pool[1]->pSurface);
@@ -264,53 +237,11 @@ void CRenderTarget::phase_combine()
 	}*/
 
 	// Draw full-screen quad textured with our scene image
-	tm_beg(svp_stats::SEC_C_COMBINE1);
+	timers.begin(svp_stats::SEC_C_COMBINE1);
 	if (!_menu_pp)
 	{
 		PIX_EVENT_C(combine_1, dx10_marker_combine);
-		// Compute params
 		CEnvDescriptorMixer& envdesc = *g_pGamePersistent->Environment().CurrentEnv;
-		const float minamb = 0.001f;
-		Fvector4 ambclr = {
-			_max(envdesc.ambient.x * 2, minamb), _max(envdesc.ambient.y * 2, minamb),
-			_max(envdesc.ambient.z * 2, minamb), 0
-		};
-		ambclr.mul(ps_r2_sun_lumscale_amb + g_pGamePersistent->nv_shader_data.lum_factor);
-
-		//.		Fvector4	envclr			= { envdesc.sky_color.x*2+EPS,	envdesc.sky_color.y*2+EPS,	envdesc.sky_color.z*2+EPS,	envdesc.weight					};
-		Fvector4 envclr = {
-			envdesc.hemi_color.x * 2 + EPS, envdesc.hemi_color.y * 2 + EPS, envdesc.hemi_color.z * 2 + EPS,
-			envdesc.weight
-		};
-
-		Fvector4 fogclr = { envdesc.fog_color.x, envdesc.fog_color.y, envdesc.fog_color.z, 0 };
-		envclr.x *= 2 * ps_r2_sun_lumscale_hemi;
-		envclr.y *= 2 * ps_r2_sun_lumscale_hemi;
-		envclr.z *= 2 * ps_r2_sun_lumscale_hemi;
-		Fvector4 sunclr, sundir;
-
-		float fSSAONoise = 2.0f;
-		fSSAONoise *= tan(deg2rad(67.5f / 2.0f));
-		fSSAONoise /= tan(deg2rad(Device.fFOV / 2.0f));
-
-		float fSSAOKernelSize = 150.0f;
-		fSSAOKernelSize *= tan(deg2rad(67.5f / 2.0f));
-		fSSAOKernelSize /= tan(deg2rad(Device.fFOV / 2.0f));
-
-
-		// sun-params
-		{
-			light* fuckingsun = (light*)RImplementation.Lights.sun_adapted._get();
-			Fvector L_dir, L_clr;
-			float L_spec;
-			L_clr.set(fuckingsun->color.r, fuckingsun->color.g, fuckingsun->color.b);
-			L_spec = u_diffuse2s(L_clr);
-			Device.mView.transform_dir(L_dir, fuckingsun->direction);
-			L_dir.normalize();
-
-			sunclr.set(L_clr.x, L_clr.y, L_clr.z, L_spec);
-			sundir.set(L_dir.x, L_dir.y, L_dir.z, 0);
-		}
 
 		/*
 		// Fill VB
@@ -334,21 +265,7 @@ void CRenderTarget::phase_combine()
 		RCache.Vertex.Unlock		(4,g_combine_VP->vb_stride);
 		*/
 
-		// Fill VB
-		float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-		float scale_Y = float(Device.dwHeight) / float(TEX_jitter);
-
-		// Fill vertex buffer
-		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
-		pv->set(-1, 1, 0, 1, 0, 0, scale_Y);
-		pv++;
-		pv->set(-1, -1, 0, 0, 0, 0, 0);
-		pv++;
-		pv->set(1, 1, 1, 1, 0, scale_X, scale_Y);
-		pv++;
-		pv->set(1, -1, 1, 0, 0, scale_X, 0);
-		pv++;
-		RCache.Vertex.Unlock(4, g_combine->vb_stride);
+		Offset = combine_quad();
 
 		dxEnvDescriptorMixerRender& envdescren = *(dxEnvDescriptorMixerRender*)(&*envdesc.m_pDescriptorMixer);
 
@@ -361,22 +278,7 @@ void CRenderTarget::phase_combine()
 		_RELEASE(e1);
 
 		// Draw
-		auto bind_combine = [&](const ref_shader& shader) {
-			RCache.set_Element(shader->E[0]);
-            RCache.set_Geometry(g_combine);
-
-			RCache.set_c("m_v2w", Device.mInvView);
-			RCache.set_c("L_ambient", ambclr);
-
-			RCache.set_c("Ldynamic_color", sunclr);
-			RCache.set_c("Ldynamic_dir", sundir);
-
-			RCache.set_c("env_color", envclr);
-			RCache.set_c("fog_color", fogclr);
-
-			RCache.set_c("ssao_noise_tile_factor", fSSAONoise);
-			RCache.set_c("ssao_kernel_size", fSSAOKernelSize);
-		};
+		auto bind_combine = [this](const ref_shader& shader) { combine_bind(shader); };
 
 		// The Reference capture runs the combine once more, into its FP16 target,
 		// to take the colour before tone mapping.
@@ -393,7 +295,7 @@ void CRenderTarget::phase_combine()
 			u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, baseZB);
 		}
 		// Lens glass under night vision: its own light, before the combine encodes the lens.
-		phase_scope_glass_night_vision(bind_combine, Offset);
+		phase_scope_glass_shade(true);
 		bind_combine(s_combine);
 
 		if (!RImplementation.o.dx10_msaa)
@@ -422,22 +324,32 @@ void CRenderTarget::phase_combine()
 			RCache.set_Stencil(FALSE, D3DCMP_EQUAL, 0x01, 0xff, 0);
 		}
 		// Lens glass: its own radiance at glass pixels, through the combine's display transfer.
-		phase_scope_glass_combine(bind_combine, Offset);
+		timers.begin(svp_stats::SEC_D_GLASSC);
+		phase_scope_glass_shade(false);
+		timers.end(svp_stats::SEC_D_GLASSC);
 	}
-	tm_end(svp_stats::SEC_C_COMBINE1);
+	timers.end(svp_stats::SEC_C_COMBINE1);
 
 	// Without deferred glass the optical image is drawn here, before the forward
 	// glass and the scene post-process.
-	if (this == RImplementation.TargetMain && !scope_glass_deferred_current())
+	// UPSCALER: the upscaled view draws it after the upscale, at the size of the passes that read it
+	if (this == RImplementation.TargetMain && !scope_glass_deferred_current() && !Upscaler::Enabled())
+	{
+		svp_stats::section_begin(svp_stats::SEC_D_OCULAR);
 		phase_scope_reference_ocular();
+		svp_stats::section_end(svp_stats::SEC_D_OCULAR);
+	}
 
 	//Copy previous rt
-	svp_copy_begin(SVP_CP_SCENE, rt_copy_bytes(rt_Generic_temp));
-	if (!RImplementation.o.dx10_msaa)
-		HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0->pTexture->surface_get());
-	else
-		HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0_r->pTexture->surface_get());
-	svp_copy_end(SVP_CP_SCENE);
+	{
+		PIX_EVENT(copy_generic_temp);
+		svp_copy_begin(SVP_CP_SCENE, rt_copy_bytes(rt_Generic_temp));
+		if (!RImplementation.o.dx10_msaa)
+			HW.pContext->CopyResource(rt_Generic_temp->pSurface, rt_Generic_0->pSurface);
+		else
+			HW.pContext->CopyResource(rt_Generic_temp->pSurface, rt_Generic_0_r->pSurface);
+		svp_copy_end(SVP_CP_SCENE);
+	}
 
 	// rt_Generic_temp now mirrors rt_Generic_0, every writer below flags it so the refresh copy can drop
 	bool gen0_dirty = false;
@@ -451,9 +363,9 @@ void CRenderTarget::phase_combine()
 	{
 		PIX_EVENT(phase_ssfx_ssr);
 		ssfx_PrevPos_Requiered = true;
-		tm_beg(svp_stats::SEC_C_SSR);
+		timers.begin(svp_stats::SEC_C_SSR);
 		phase_ssfx_ssr(); // [SSFX] - New SSR Phase
-		tm_end(svp_stats::SEC_C_SSR);
+		timers.end(svp_stats::SEC_C_SSR);
 		gen0_dirty = true; // the ssr combine pass composites straight into rt_Generic_0
 	}
 
@@ -471,11 +383,12 @@ void CRenderTarget::phase_combine()
 			HW.pContext->ClearRenderTargetView(rt_ssfx_water->pRT, ClearWater);
 			m_lean_water_cleared = true;
 		}
-		svp_stats_lean_flags |= svp_stats::LEAN_WATER;
+		svp_counters.lean_flags |= svp_stats::LEAN_WATER;
 	}
-	tm_beg(svp_stats::SEC_C_WATER);
+	timers.begin(svp_stats::SEC_C_WATER);
 	if (water_chain && !lean_water)
 	{
+		PIX_EVENT(phase_ssfx_water);
 		m_lean_water_cleared = false;
 		FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 		HW.pContext->ClearRenderTargetView(rt_ssfx_temp->pRT, ColorRGBA);
@@ -501,14 +414,20 @@ void CRenderTarget::phase_combine()
 
 		// Save Frame
 		svp_copy_begin(SVP_CP_SCENE, rt_copy_bytes(rt_ssfx_water));
-		HW.pContext->CopyResource(rt_ssfx_water->pTexture->surface_get(), rt_ssfx_temp->pTexture->surface_get());
+		HW.pContext->CopyResource(rt_ssfx_water->pSurface, rt_ssfx_temp->pSurface);
 		svp_copy_end(SVP_CP_SCENE);
 
 		// Water SSR Blur
-		phase_ssfx_water_blur();
+		{
+			PIX_EVENT(phase_ssfx_water_blur);
+			phase_ssfx_water_blur();
+		}
 
 		// Water waves
-		phase_ssfx_water_waves();
+		{
+			PIX_EVENT(phase_ssfx_water_waves);
+			phase_ssfx_water_waves();
+		}
 	}
 
 	if (!RImplementation.o.dx10_msaa)
@@ -519,20 +438,26 @@ void CRenderTarget::phase_combine()
 	// Final water rendering ( All the code above can be omitted if the Water module isn't installed )
 	// pip the SSS water shader flattens the scope water (ssfx_issvp), force_water_reflect turns the
 	// reflection back on for the SVP draw at level 0, do not clear the shared mapWater (main pass needs it)
-	Device.m_SecondViewport.force_water_reflect = svp_pass && (ps_r__svp_skip_ssr == 0);
-	RCache.set_xform_world(Fidentity);
-	const u32 water_calls0 = RCache.stat.calls;
-	RImplementation.GMBase.r_dsgraph_render_water(!svp_pass);
-	if (RCache.stat.calls != water_calls0)
-		gen0_dirty = true;
-	Device.m_SecondViewport.force_water_reflect = false;
-	tm_end(svp_stats::SEC_C_WATER);
+	{
+		PIX_EVENT(render_water);
+		Device.m_SecondViewport.force_water_reflect = svp_pass && (ps_r__svp_skip_ssr == 0);
+		RCache.set_xform_world(Fidentity);
+		const u32 water_calls0 = RCache.stat.calls;
+		RImplementation.GMBase.r_dsgraph_render_water(!svp_pass);
+		if (RCache.stat.calls != water_calls0)
+			gen0_dirty = true;
+		Device.m_SecondViewport.force_water_reflect = false;
+	}
+	timers.end(svp_stats::SEC_C_WATER);
 
-	tm_beg(svp_stats::SEC_C_RAIN);
+	timers.begin(svp_stats::SEC_C_RAIN);
 	{
 		if (RImplementation.o.ssfx_rain)
 		{
-			phase_ssfx_rain(); // Render a small color buffer to do the refraction and more
+			{
+				PIX_EVENT(phase_ssfx_rain);
+				phase_ssfx_rain(); // Render a small color buffer to do the refraction and more
+			}
 
 			if (!RImplementation.o.dx10_msaa)
 				u_setrt(rt_Generic_0, 0, rt_ssfx_motion_vectors, HW.pBaseZB);
@@ -541,34 +466,36 @@ void CRenderTarget::phase_combine()
 		}
 
 		// covers rain particles and dry-weather thunderbolts alike, both draw into rt_Generic_0
+		PIX_EVENT(render_last);
 		const u32 last_calls0 = RCache.stat.calls;
 		g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts
 		if (RCache.stat.calls != last_calls0)
 			gen0_dirty = true;
 	}
-	tm_end(svp_stats::SEC_C_RAIN);
+	timers.end(svp_stats::SEC_C_RAIN);
 
 	/*if (ssfx_PrevPos_Requiered)
-		HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_get(), rt_Position->pTexture->surface_get());*/
+		HW.pContext->CopyResource(rt_ssfx_prevPos->pSurface, rt_Position->pSurface);*/
 
 	// Update rt_Generic_temp ( rain and water )
 
 	// lean drops the refresh only when no writer touched rt_Generic_0 since the copy above
 	const bool lean_glass = (ps_r__pp_lean != 0) && !gen0_dirty;
 	if (RImplementation.o.ssfx_glass && lean_glass)
-		svp_stats_lean_flags |= svp_stats::LEAN_GLASS;
+		svp_counters.lean_flags |= svp_stats::LEAN_GLASS;
 	if (RImplementation.o.ssfx_glass && !lean_glass)
 	{
+		PIX_EVENT(copy_glass);
 		svp_copy_begin(SVP_CP_SCENE, rt_copy_bytes(rt_Generic_temp));
 		if (!RImplementation.o.dx10_msaa)
-			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_temp->pSurface, rt_Generic_0->pSurface);
 		else
-			HW.pContext->CopyResource(rt_Generic_temp->pTexture->surface_get(), rt_Generic_0_r->pTexture->surface_get());
+			HW.pContext->CopyResource(rt_Generic_temp->pSurface, rt_Generic_0_r->pSurface);
 		svp_copy_end(SVP_CP_SCENE);
 	}
 
 	// Forward rendering
-	tm_beg(svp_stats::SEC_C_FWD);
+	timers.begin(svp_stats::SEC_C_FWD);
 	{
 		PIX_EVENT(Forward_rendering);
 
@@ -595,16 +522,19 @@ void CRenderTarget::phase_combine()
 			&& (Device.m_SecondViewport.IsSVPActive()
 				|| !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty()))
 		{
-			phase_3DSSReticle(true);
+			svp_stats::section_begin(svp_stats::SEC_D_RET3D);
+			phase_scope_object_lens();
+			svp_stats::section_end(svp_stats::SEC_D_RET3D);
 		}
 
 		if (g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
 	}
-	tm_end(svp_stats::SEC_C_FWD);
+	timers.end(svp_stats::SEC_C_FWD);
 
 	//	Igor: for volumetric lights
 	//	combine light volume here
 	// pip r__svp_skip_volumetric drops god rays on the scope pass (subtle at magnification)
+	timers.begin(svp_stats::SEC_D_VOLCOMB);
 	if (!(svp_pass && ps_r__svp_skip_volumetric))
 	{
 		if (RImplementation.o.ssfx_volumetric)
@@ -618,27 +548,63 @@ void CRenderTarget::phase_combine()
 				phase_combine_volumetric();
 		}
 	}
+	timers.end(svp_stats::SEC_D_VOLCOMB);
 
 	// Perform blooming filter and distortion if needed
 	RCache.set_Stencil(FALSE);
 
 	if (RImplementation.o.dx10_msaa)
 	{
+		PIX_EVENT(resolve_msaa);
 		// we need to resolve rt_Generic_1 into rt_Generic_1_r
-		HW.pContext->ResolveSubresource(rt_Generic_1->pTexture->surface_get(), 0,
-		                                rt_Generic_1_r->pTexture->surface_get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-		HW.pContext->ResolveSubresource(rt_Generic_0->pTexture->surface_get(), 0,
-		                                rt_Generic_0_r->pTexture->surface_get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+		HW.pContext->ResolveSubresource(rt_Generic_1->pSurface, 0,
+		                                rt_Generic_1_r->pSurface, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+		HW.pContext->ResolveSubresource(rt_Generic_0->pSurface, 0,
+		                                rt_Generic_0_r->pSurface, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
 	}
 
+	phase_bus(ShaderBus::stage_scene);
+
+	bus_readback_capture(ShaderBus::readback_scene, rt_Generic_0->pSurface);
 	// for msaa we need a resolved color buffer - Holger
-	tm_beg(svp_stats::SEC_C_BLOOM);
+	SSManager.UseSceneMipBias(false);
+	timers.begin(svp_stats::SEC_C_BLOOM);
 	phase_bloom(); // HDR RT invalidated here
-	tm_end(svp_stats::SEC_C_BLOOM);
+	timers.end(svp_stats::SEC_C_BLOOM);
+	// UPSCALER: everything below runs at display size; bloom above builds from combine's render-size highlights
+	Upscaler::Evaluate(*this, ssfx_PrevPos_Requiered);
+	if (upscaler_post)
+	{
+		// Render sorted transparent HUD (3D PDA screen pda_overlay, holo reticles) and 3D HUD/detector UI
+		// at native display resolution with unjittered projection after DLSS upscale.
+		if (this == RImplementation.TargetMain)
+		{
+			u_setrt(rt_Generic_0, nullptr, nullptr, HW.pBaseZB);
+			RCache.set_CullMode(CULL_CCW);
+			RCache.set_Stencil(FALSE);
+			RCache.set_ColorWriteEnable();
+			RImplementation.GMBase.r_dsgraph_render_sorted_hud();
+			if (g_hud)
+			{
+				if (g_hud->RenderActiveItemUIQuery())
+					RImplementation.GMBase.r_dsgraph_render_hud_ui();
+				if (g_hud->RenderCamAttachedUIQuery())
+					RImplementation.GMBase.r_dsgraph_render_cam_ui();
+			}
+		}
+		if (!scope_glass_deferred_current())
+		{
+			svp_stats::section_begin(svp_stats::SEC_D_OCULAR);
+			phase_scope_reference_ocular();
+			svp_stats::section_end(svp_stats::SEC_D_OCULAR);
+		}
+		phase_scope_glass_image();
+	}
 
 	//RImplementation.rmNormal();
 	//u_setrt(rt_Generic_1,0,0,HW.pBaseZB);
 
+	timers.begin(svp_stats::SEC_D_DISTORT);
 	// Distortion filter
 	BOOL bDistort = RImplementation.o.distortion_enabled; // This can be modified
 	{
@@ -671,11 +637,11 @@ void CRenderTarget::phase_combine()
 			RImplementation.GMBase.r_dsgraph_render_distort();
 			if (g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_PP(); // PP-UI
 			// pip the composited lens must not warp, stamp the mask neutral over its footprint
-			if (ps_r__svp_distort_guard && Device.true_pip_on && this == RImplementation.TargetMain
+			if (Device.true_pip_on && this == RImplementation.TargetMain
 				&& Device.m_SecondViewport.IsSVPActive()
 				&& !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty())
 			{
-				if (ps_r__svp_stats) ++svp_stats_distort_guard; // overlay proof the distort guard stamped
+				if (ps_r__svp_stats) ++svp_counters.distort_guard; // overlay proof the distort guard stamped
 				svp_ledger_distort_guard = 1;
 				EnsureScopeShaders();
 				draw_scope(s_svp_distort_stamp, []() { RCache.set_c("scope_phase", 0); });
@@ -688,7 +654,7 @@ void CRenderTarget::phase_combine()
 	   {
 	      // we need to resolve rt_Generic_1 into rt_Generic_1_r
 	      if( bDistort )
-	         HW.pDevice->ResolveSubresource( rt_Generic_1_r->pTexture->surface_get(), 0, rt_Generic_1->pTexture->surface_get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM );
+	         HW.pDevice->ResolveSubresource( rt_Generic_1_r->pSurface, 0, rt_Generic_1->pSurface, 0, DXGI_FORMAT_R8G8B8A8_UNORM );
 	   }
 	   */
 	RCache.set_Stencil(FALSE);
@@ -696,48 +662,49 @@ void CRenderTarget::phase_combine()
 
 
 
+	timers.end(svp_stats::SEC_D_DISTORT);
 	if (!_menu_pp)
 	{
 		if (ps_sunshafts_mode == R2SS_SCREEN_SPACE || ps_sunshafts_mode == R2SS_COMBINE_SUNSHAFTS)
 		{
 			PIX_EVENT(phase_sunshafts);
-			tm_beg(svp_stats::SEC_C_SUNSHAFT);
+			timers.begin(svp_stats::SEC_C_SUNSHAFT);
 			phase_sunshafts();
-			tm_end(svp_stats::SEC_C_SUNSHAFT);
+			timers.end(svp_stats::SEC_C_SUNSHAFT);
 		}
 	}
 
 	if (RImplementation.o.ssfx_fog && ps_ssfx_fog_scattering > 0)
 	{
 		PIX_EVENT(phase_ssfx_fog_scattering);
-		tm_beg(svp_stats::SEC_C_FOG);
+		timers.begin(svp_stats::SEC_C_FOG);
 		phase_ssfx_fog_scattering();
-		tm_end(svp_stats::SEC_C_FOG);
+		timers.end(svp_stats::SEC_C_FOG);
 	}
 
+    svp_stats::section_begin(svp_stats::SEC_D_REFCAP);
     if (bDistort) scope_reference_capture_distortion();
     if (scope_reference_capture_begin())
         scope_reference_capture_end();
-
-	// pip with DLSS on, skip the SVP engine AA/post so rt_Generic_0$svp stays aliased + jittered for the
-	// eval (DLSS does its own reconstruction), main + off + gate-0 keep the stock AA path unchanged
-	const bool svp_dlss_skip_aa = (ps_r__svp_dlss != 0 && Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp);
+    svp_stats::section_end(svp_stats::SEC_D_REFCAP);
 
 	// pip the SVP runs TAA before motion blur + the lens paint so it reprojects with the SVP's own
 	// motion vectors, the main view keeps its TAA at the end (below)
+	timers.begin(svp_stats::SEC_D_AAMB);
 	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 &&
-		Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp && !svp_dlss_skip_aa)
+		Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp)
 	{
 		phase_ssfx_taa();
 	}
 
 	// pip r__svp_skip_motionblur drops motion blur on the scope pass, magnified blur is an artifact
-	if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0 && !svp_dlss_skip_aa
+	if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0
 		&& !(svp_pass && ps_r__svp_skip_motionblur))
 	{
 		PIX_EVENT(phase_ssfx_motion_blur);
 		phase_ssfx_motion_blur();
 	}
+	timers.end(svp_stats::SEC_D_AAMB);
 
 	// pip composite the lens once on the MAIN view only, whenever a 3DSS scope is aimed under true_pip
 	// (magnified or a 1x reflex/eyepiece was captured), true_pip off keeps the stock scope_3D_fake_enabled gate
@@ -749,28 +716,33 @@ void CRenderTarget::phase_combine()
 					|| !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty()
 					|| !RImplementation.GMBase.RGraph.mapScopeHUDOverlay.empty()))))
 	{
+		PIX_EVENT(phase_3DSSReticle);
 		svp_stats::cpu_begin(svp_stats::CPU_LENS);
-		phase_3DSSReticle(false); // PiP reticle/depth overlays and legacy 3DSS
+		svp_stats::section_begin(svp_stats::SEC_D_RETICLE);
+		phase_3DSSReticle(); // PiP reticle/depth overlays and legacy 3DSS
+		svp_stats::section_end(svp_stats::SEC_D_RETICLE);
 		svp_stats::cpu_end(svp_stats::CPU_LENS);
 	}
 
     // Real HUD glass follows opaque optical composition, before bloom/NVG/scene effects
-    // (not under night vision with deferred glass, scope_glass_forward_layer_allowed).
+    // (only without deferred glass, scope_glass_forward_layer_allowed).
     if (this == RImplementation.TargetMain && scope_glass_forward_layer_allowed() && prepare_scope_physical_glass()) {
         u_setrt(rt_Generic_0, nullptr, rt_Position, baseZB);
         RCache.set_Stencil(FALSE);
         RCache.set_ColorWriteEnable();
-        RImplementation.GMBase.r_dsgraph_render_physical_glass();
+        svp_stats::section_begin(svp_stats::SEC_D_PHYSGLASS);
+        RImplementation.GMBase.r_dsgraph_render_physical_glass(ScopeGlassPass::forward);
+        svp_stats::section_end(svp_stats::SEC_D_PHYSGLASS);
     }
 
-	// Compute blur textures for the SVP post effects without changing the DLSS input
+	// Compute blur textures for the SVP post effects
 	// Off keeps the stock IsSVPFrame skip
 	if ((Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp) || !Device.m_SecondViewport.IsSVPFrame())
 	{
 		PIX_EVENT(phase_blur);
-		tm_beg(svp_stats::SEC_C_BLUR);
+		timers.begin(svp_stats::SEC_C_BLUR);
 		phase_blur();
-		tm_end(svp_stats::SEC_C_BLUR);
+		timers.end(svp_stats::SEC_C_BLUR);
 	}
 
 	//Compute bloom (new)
@@ -780,54 +752,59 @@ void CRenderTarget::phase_combine()
 		if ((Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp && ps_r__svp_bloom)
 			|| !Device.m_SecondViewport.IsSVPFrame())
 		{
-			tm_beg(svp_stats::SEC_C_BLOOM);
+			timers.begin(svp_stats::SEC_C_BLOOM);
 			phase_ssfx_bloom();
-			tm_end(svp_stats::SEC_C_BLOOM);
+			timers.end(svp_stats::SEC_C_BLOOM);
 		}
 		else
 			HW.pContext->ClearRenderTargetView(rt_ssfx_bloom1->pRT, ColorRGBA);
 	}
 	else
 	{
+		PIX_EVENT(phase_pp_bloom);
 		phase_pp_bloom();
 	}
 	
-	// pip dof/lut run in the SVP combine AND again over the composited lens in the main pass, the
-	// skip cvars land each exactly once on scope pixels (default 0 keeps the current doubled look)
+	// pip dof/lut run in the SVP combine AND again over the composited lens in the main pass
 	const bool svp_pass_now = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp;
-	if (ps_r2_ls_flags.test(R2FLAG_DOF) && !(svp_pass_now && ps_r__svp_skip_dof))
+	if (ps_r2_ls_flags.test(R2FLAG_DOF))
 	{
 		PIX_EVENT(phase_dof);
-		tm_beg(svp_stats::SEC_C_DOF);
+		timers.begin(svp_stats::SEC_C_DOF);
 		phase_dof();
-		tm_end(svp_stats::SEC_C_DOF);
+		timers.end(svp_stats::SEC_C_DOF);
 	}
 
 	// lean drops the lut grade and its copy back, only once the resolved shader verifies as a passthrough
-	const bool lut_stock_skip = (svp_pass_now && ps_r__svp_skip_lut) != 0;
 	const bool lean_lut = (ps_r__pp_lean != 0) && lean_lut_identity();
-	if (!lut_stock_skip && lean_lut)
-		svp_stats_lean_flags |= svp_stats::LEAN_LUT;
-	if (!lut_stock_skip && !lean_lut)
+	if (lean_lut)
+		svp_counters.lean_flags |= svp_stats::LEAN_LUT;
+	else
 	{
 		PIX_EVENT(phase_lut);
-		tm_beg(svp_stats::SEC_C_LUT);
+		timers.begin(svp_stats::SEC_C_LUT);
 		phase_lut();
-		tm_end(svp_stats::SEC_C_LUT);
+		timers.end(svp_stats::SEC_C_LUT);
 	}
 
+	timers.begin(svp_stats::SEC_D_POST2);
 	// pip the eye side overlays apply once on the main pass
 	if(ps_r2_mask_control.x > 0 && !svp_pass_now)
 	{
-		phase_gasmask_dudv();
+		{
+			PIX_EVENT(phase_gasmask_dudv);
+			phase_gasmask_dudv();
+		}
 		if (ps_r2_drops_control.x > 0)
 		{
+			PIX_EVENT(phase_gasmask_drops);
 			phase_gasmask_drops();
 		}
 	}
 
 	if (ps_r2_nightvision > 0 && !svp_pass_now)
 	{
+		PIX_EVENT(phase_nightvision);
 		reticle_glow_compose_before_nightvision(); // 3DSS reticle light through the night vision tube
 		if (!svp_nvg_pass())
 			phase_nightvision();
@@ -835,33 +812,40 @@ void CRenderTarget::phase_combine()
 
 	//--DSR-- HeatVision_start
 	if (ps_r2_heatvision > 0 && !svp_pass_now)
+	{
+		PIX_EVENT(phase_heatvision);
 		phase_heatvision();
+	}
 	//--DSR-- HeatVision_end
 
 	// pip the physical scope renders the sight when the true-PiP SVP is live, the 2D shader-scope
 	// overlay (crookr fakescope) would paint its own floating reticle over the rigid image
 	if (scope_fake_enabled && !(Device.true_pip_on && Device.m_SecondViewport.IsSVPActive()))
 	{
+		PIX_EVENT(phase_fakescope);
 		phase_fakescope(); //crookr
 	}
 
-    //SMAA
-	if (ps_smaa_quality && !svp_dlss_skip_aa) // pip skip on the DLSS SVP pass (eval reconstructs)
+    //SMAA (skip when DLSS already anti-aliased the main pass)
+	if (ps_smaa_quality && !upscaler_post)
 	{
-        //PIX_EVENT(SMAA);
+        PIX_EVENT(SMAA);
         phase_smaa();
         RCache.set_Stencil(FALSE);
     }
 	
+	timers.end(svp_stats::SEC_D_POST2);
 	// main + off path TAA at the stock position (the true-PiP SVP ran its TAA early, above)
-	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 &&
+	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 && !upscaler_post &&
 		!(Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp))
 	{
-		tm_beg(svp_stats::SEC_C_TAA);
+		PIX_EVENT(phase_ssfx_taa);
+		timers.begin(svp_stats::SEC_C_TAA);
 		phase_ssfx_taa();
-		tm_end(svp_stats::SEC_C_TAA);
+		timers.end(svp_stats::SEC_C_TAA);
 	}
 
+	timers.begin(svp_stats::SEC_D_CLEARS);
 	// pip clear the scope capture maps at the main-pass tail after every consumer (lens composite,
 	// nvg split, taa mask stamp), unconditional of the taa path, frame-start clear covers staleness
 	if (this == RImplementation.TargetMain)
@@ -873,10 +857,11 @@ void CRenderTarget::phase_combine()
 		RImplementation.GMBase.RGraph.mapScopeHUDOverlay.clear();
 	}
 
-	if (ssfx_PrevPos_Requiered)
+	if (ssfx_PrevPos_Requiered && !upscaler_post)
 	{
+		PIX_EVENT(copy_prev_pos);
 		svp_copy_begin(SVP_CP_HIST, rt_copy_bytes(rt_ssfx_prevPos));
-		HW.pContext->CopyResource(rt_ssfx_prevPos->pTexture->surface_get(), rt_Position->pTexture->surface_get());
+		HW.pContext->CopyResource(rt_ssfx_prevPos->pSurface, rt_Position->pSurface);
 		svp_copy_end(SVP_CP_HIST);
 	}
 
@@ -904,7 +889,8 @@ void CRenderTarget::phase_combine()
 	RCache.set_Stencil(FALSE);
 
 
-	tm_beg(svp_stats::SEC_C_COMBINE2);
+	timers.end(svp_stats::SEC_D_CLEARS);
+	timers.begin(svp_stats::SEC_C_COMBINE2);
 	if (1)
 	{
 		PIX_EVENT_C(combine_2, dx10_marker_combine);
@@ -1010,36 +996,47 @@ void CRenderTarget::phase_combine()
 		RCache.set_Geometry(g_aa_AA);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
-	tm_end(svp_stats::SEC_C_COMBINE2);
+	timers.end(svp_stats::SEC_C_COMBINE2);
 	RCache.set_Stencil(FALSE);
 
 	if (RImplementation.o.dx11_hdr10) {
 		// TODO: we should be able to avoid a copy if both are enabled
 		if (ps_r4_hdr10_bloom_on) {
-			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), rt_Color->pTexture->surface_get());
+			PIX_EVENT(phase_hdr10_bloom);
+			HW.pContext->CopyResource(rt_Generic_0->pSurface, rt_Color->pSurface);
 			phase_hdr10_bloom(); // samples from rt_Generic_0, writes to rt_Color
 		}
 		if (ps_r4_hdr10_flare_on) {
-			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), rt_Color->pTexture->surface_get());
+			PIX_EVENT(phase_hdr10_lens_flare);
+			HW.pContext->CopyResource(rt_Generic_0->pSurface, rt_Color->pSurface);
 			phase_hdr10_lens_flare(); // samples from rt_Generic_0, writes to rt_Color
 		}
 	}
+	timers.begin(svp_stats::SEC_D_VSLR);
 	scope_vslr_render(*this);
+	timers.end(svp_stats::SEC_D_VSLR);
+	timers.begin(svp_stats::SEC_D_GLOW);
 	reticle_glow_compose(); // 3DSS reticle glow, after bloom, the tone curve and the HDR10 bloom
+	timers.end(svp_stats::SEC_D_GLOW);
 
 	//	if FP16-BLEND !not! supported - draw flares here, overwise they are already in the bloom target
 	/* if (!RImplementation.o.fp16_blend)*/
 	if (ps_r2_anomaly_flags.test(R2_AN_FLAG_FLARES) && ps_r2_heatvision == 0) //--DSR-- HeatVision
+	{
+		PIX_EVENT(render_flares);
 		g_pGamePersistent->Environment().RenderFlares(); // lens-flares
+	}
+
+	phase_bus(ShaderBus::stage_post);
 
 	//	PP-if required
 	// pip the svp pass skips phase_pp, it writes the real backbuffer
 	if (PP_Complex && !(Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp))
 	{
 		PIX_EVENT_C(phase_pp, dx10_marker_post);
-		tm_beg(svp_stats::SEC_C_COMBINE2);
+		timers.begin(svp_stats::SEC_C_COMBINE2);
 		phase_pp();
-		tm_end(svp_stats::SEC_C_COMBINE2);
+		timers.end(svp_stats::SEC_C_COMBINE2);
 	}
 
 	//	Re-adapt luminance
@@ -1048,6 +1045,8 @@ void CRenderTarget::phase_combine()
 	//*** exposure-pipeline-clear
 	{
 		std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
+		if (this == RImplementation.TargetMain) // svp: the eye adaptation for the pupil model (svp_eye_adaptation.h)
+			SvpEyeAdaptation::Capture(rt_LUM_pool[0]->pSurface);
 		t_LUM_src->surface_set(NULL);
 		t_LUM_dest->surface_set(NULL);
 	}
@@ -1155,6 +1154,94 @@ void CRenderTarget::phase_combine()
 	dbg_lines.clear		();
 	dbg_planes.clear	();
 #endif
+	bus_readback_capture(ShaderBus::readback_backbuffer, nullptr);
+}
+
+// The combine's fullscreen quad, its texture coordinates tiling the jitter texture, and its constants.
+// UPSCALER: the upscaled view's lens glass composition draws with them after the upscale.
+u32 CRenderTarget::combine_quad()
+{
+	u32 offset = 0;
+	// Fill VB
+	float scale_X = float(Device.dwWidth) / float(TEX_jitter);
+	float scale_Y = float(Device.dwHeight) / float(TEX_jitter);
+
+	// Fill vertex buffer
+	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, offset);
+	pv->set(-1, 1, 0, 1, 0, 0, scale_Y);
+	pv++;
+	pv->set(-1, -1, 0, 0, 0, 0, 0);
+	pv++;
+	pv->set(1, 1, 1, 1, 0, scale_X, scale_Y);
+	pv++;
+	pv->set(1, -1, 1, 0, 0, scale_X, 0);
+	pv++;
+	RCache.Vertex.Unlock(4, g_combine->vb_stride);
+	return offset;
+}
+
+void CRenderTarget::combine_bind(const ref_shader& shader)
+{
+	RCache.set_Element(shader->E[0]);
+	RCache.set_Geometry(g_combine);
+	combine_constants();
+}
+
+// The combine's ambient, sky, sun and fog constants, for the current element.
+void CRenderTarget::combine_constants()
+{
+	const CEnvDescriptorMixer& envdesc = *g_pGamePersistent->Environment().CurrentEnv;
+	const float minamb = 0.001f;
+	Fvector4 ambclr = {
+		_max(envdesc.ambient.x * 2, minamb), _max(envdesc.ambient.y * 2, minamb),
+		_max(envdesc.ambient.z * 2, minamb), 0
+	};
+	ambclr.mul(ps_r2_sun_lumscale_amb + g_pGamePersistent->nv_shader_data.lum_factor);
+
+	Fvector4 envclr = {
+		envdesc.hemi_color.x * 2 + EPS, envdesc.hemi_color.y * 2 + EPS, envdesc.hemi_color.z * 2 + EPS,
+		envdesc.weight
+	};
+
+	Fvector4 fogclr = { envdesc.fog_color.x, envdesc.fog_color.y, envdesc.fog_color.z, 0 };
+	envclr.x *= 2 * ps_r2_sun_lumscale_hemi;
+	envclr.y *= 2 * ps_r2_sun_lumscale_hemi;
+	envclr.z *= 2 * ps_r2_sun_lumscale_hemi;
+	Fvector4 sunclr, sundir;
+
+	float fSSAONoise = 2.0f;
+	fSSAONoise *= tan(deg2rad(67.5f / 2.0f));
+	fSSAONoise /= tan(deg2rad(Device.fFOV / 2.0f));
+
+	float fSSAOKernelSize = 150.0f;
+	fSSAOKernelSize *= tan(deg2rad(67.5f / 2.0f));
+	fSSAOKernelSize /= tan(deg2rad(Device.fFOV / 2.0f));
+
+	// sun-params
+	{
+		light* fuckingsun = (light*)RImplementation.Lights.sun_adapted._get();
+		Fvector L_dir, L_clr;
+		float L_spec;
+		L_clr.set(fuckingsun->color.r, fuckingsun->color.g, fuckingsun->color.b);
+		L_spec = u_diffuse2s(L_clr);
+		Device.mView.transform_dir(L_dir, fuckingsun->direction);
+		L_dir.normalize();
+
+		sunclr.set(L_clr.x, L_clr.y, L_clr.z, L_spec);
+		sundir.set(L_dir.x, L_dir.y, L_dir.z, 0);
+	}
+
+	RCache.set_c("m_v2w", Device.mInvView);
+	RCache.set_c("L_ambient", ambclr);
+
+	RCache.set_c("Ldynamic_color", sunclr);
+	RCache.set_c("Ldynamic_dir", sundir);
+
+	RCache.set_c("env_color", envclr);
+	RCache.set_c("fog_color", fogclr);
+
+	RCache.set_c("ssao_noise_tile_factor", fSSAONoise);
+	RCache.set_c("ssao_kernel_size", fSSAOKernelSize);
 }
 
 void CRenderTarget::phase_wallmarks()

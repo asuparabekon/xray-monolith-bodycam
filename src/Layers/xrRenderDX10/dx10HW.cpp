@@ -541,7 +541,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 #ifdef DEBUG
 	//createDeviceFlags |= D3Dxx_CREATE_DEVICE_DEBUG;
 #endif
-    HRESULT R;
+    HRESULT R = S_OK; // DX11: every creation failure is already R_CHK'd
     // Create the device
     //	DX10 don't need it?
 	//u32 GPU		= selectGPU();
@@ -580,6 +580,13 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
     _RELEASE(device);
     _RELEASE(context);
+
+    {
+        // whether a vertex shader may pick the viewport (one draw into several shadow-map faces)
+        D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
+        const bool ok = SUCCEEDED(pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)));
+        Msg("* [RENDER-CAPS] viewport index from any shader: %s", ok ? (options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer ? "yes" : "no") : "query failed");
+    }
 
     if (ps_r__max_frame_latency > 0) {
         IDXGIDevice1* dxgi_device1 = nullptr;

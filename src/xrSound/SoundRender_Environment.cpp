@@ -18,7 +18,9 @@ CSoundRender_Environment::~CSoundRender_Environment()
 
 void CSoundRender_Environment::set_default()
 {
-	Room = 0.f; //reverbs->flGain;
+	Environment = 0;
+	EnvironmentSize = 0.f;
+	Room = 0.f;
 	RoomHF = reverbs->flGainHF;
 	RoomLF = reverbs->flGainLF;
 	Density = reverbs->flDensity;
@@ -28,7 +30,8 @@ void CSoundRender_Environment::set_default()
 	DecayLFRatio = reverbs->flDecayLFRatio;
 	Reflections = reverbs->flReflectionsGain;
 	ReflectionsDelay = reverbs->flReflectionsDelay;
-	ReflectionsPan[0] = *reverbs->flReflectionsPan;
+	for (int i = 0; i < 3; ++i)
+		ReflectionsPan[i] = reverbs->flReflectionsPan[i];
 	Reverb = reverbs->flLateReverbGain;
 	ReverbDelay = reverbs->flLateReverbDelay;
 	EnvironmentDiffusion = reverbs->flDiffusion;
@@ -36,7 +39,8 @@ void CSoundRender_Environment::set_default()
 	DecayHFLimit = reverbs->iDecayHFLimit;
 	EchoTime = reverbs->flEchoTime;
 	EchoDepth = reverbs->flEchoDepth;
-	ReverbPan[0] = *reverbs->flLateReverbPan;
+	for (int i = 0; i < 3; ++i)
+		ReverbPan[i] = reverbs->flLateReverbPan[i];
 	ModulationTime = reverbs->flModulationTime;
 	ModulationDepth = reverbs->flModulationDepth;
 	HFReference = reverbs->flHFReference;

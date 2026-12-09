@@ -189,7 +189,7 @@ public:
 	DetailVec objects;
 	vis_list m_visibles [3]; // 0=still, 1=Wave1, 2=Wave2
 
-	xr_vector<xr_vector<Fsphere>> m_vis_bounds [3];
+	xr_vector<xr_vector<Fsphere>> m_vis_bounds[3];
 	u32 m_vis_bounds_frame = u32(-1);
 	CFrustum* m_sun_cull = nullptr;
 
@@ -202,7 +202,10 @@ public:
 	void svp_End();
 
 	// slot spheres tested against the sun cascade or scope frustum, read by the pip stats overlay
-	struct CullStats { u32 tested, kept, dropped, runs, run_max, draws; };
+	struct CullStats
+	{
+		u32 tested, kept, dropped, runs, run_max, draws;
+	};
 	CullStats m_cull_stats = {};
 	bool cull_Span(Fsphere b, light* L, float grow, bool frustum, u32 count);
 
@@ -223,7 +226,7 @@ public:
 		u16 ready = 0;
 	};
 	xr_vector<SlotRows> m_rows;
-	xr_vector<xr_vector<u32>> m_vis_rows [3];
+	xr_vector<xr_vector<u32>> m_vis_rows[3];
 	u32 m_vis_rows_frame = u32(-1);
 	u32 m_rows_epoch = 0;
 	u32 m_rows_stamp = 0;
@@ -239,13 +242,23 @@ public:
 	u32 m_cb_direct_segs = 0;
 	dx10ConstantBuffer* cb_direct_begin(shared_str& array, shared_str& ex, Fvector4* ex_old);
 	u8* cb_direct_map();
-	void cb_direct_submit(u32 count);
+	void cb_direct_submit();
 
-	struct InstTwin { ref_selement E; u8 rows = 0xff, ex = 0xff; };
+	struct InstTwin
+	{
+		ref_selement E;
+		u8 rows = 0xff, ex = 0xff;
+	};
 	xr_vector<InstTwin> m_inst_twins;
 	bool m_inst_ex = false;
 
-	struct MergeTwin { ref_selement E, thin; u8 verts = 0xff; ref_selement occ, occ_thin; u8 idx = 0xff; };
+	struct MergeTwin
+	{
+		ref_selement E, thin;
+		u8 verts = 0xff;
+		ref_selement occ, occ_thin;
+		u8 idx = 0xff;
+	};
 	xr_map<ShaderElement*, MergeTwin> m_merge;
 
 	bool m_thin_on = false;
@@ -260,7 +273,13 @@ public:
 	xr_vector<float> m_occ_frac;
 
 	// List j of var v starts at m_inst_first[v][j]
-	struct InstSpan { SlotItemVec* items; u32 first, count, rows_id; Fvector P; float distance; };
+	struct InstSpan
+	{
+		SlotItemVec* items;
+		u32 first, count, rows_id;
+		Fvector P;
+		float distance;
+	};
 	xr_vector<InstSpan> m_inst_spans;
 	xr_vector<u32> m_inst_first[3];
 	u32 m_inst_frame = u32(-1);
@@ -274,8 +293,14 @@ public:
 	u32 m_inst_fail = 0;
 	s8 m_inst_bound[4] = { -1, -1, -1, -1 };
 
-	struct ResList { u32 first, pack, build; };
-	struct ResSpan { u32 src, kind; };
+	struct ResList
+	{
+		u32 first, pack, build;
+	};
+	struct ResSpan
+	{
+		u32 src, kind;
+	};
 	ID3D11Buffer* m_res_buf[2] = {};
 	ID3D11ShaderResourceView* m_res_srv[2] = {};
 	ID3D11UnorderedAccessView* m_res_uav[2] = {};
@@ -323,10 +348,22 @@ public:
 	bool occ_Create(u32 need, u32 spans);
 	void occ_Release();
 
-	struct OccRec { u32 out, inst, forced; bool on; };
+	struct OccRec
+	{
+		u32 out, inst, forced;
+		bool on;
+	};
 	ref_cs m_occ_pack;
 	ref_cs m_occ_expand;
 	xr_vector<OccRec> m_occ_rec;
+	struct OccJob
+	{
+		u32 r, O, s0, s1, at; // record, object, its spans [s0, s1), table entry of s0
+		float wave; // sway amplitude of the record's variant
+	};
+	xr_vector<OccJob> m_occ_jobs; // occ_Build records in table order
+	u32 m_occ_job_first[4] = {}; // first job of each variant, [3] the end
+	xr_vector<u8> m_occ_span_test; // per table entry, 1 when its box test runs on the GPU
 	u32 m_occ_var[3][2] = {};
 	u32 m_occ_frame = u32(-1);
 	bool occ_Load();
@@ -349,7 +386,8 @@ public:
 	void inst_Unload();
 	bool inst_Grow(u32 need);
 	void inst_Build();
-	void inst_Draw(CDetail& Object, u32 O, u32 var_id, const InstTwin& twin, const MergeTwin* merge, const OccRec* occ, light* L, bool cull, float cull_grow, bool cull_frustum, u32 vOffset, u32 iOffset);
+	void inst_Draw(CDetail& Object, u32 O, u32 var_id, const InstTwin& twin, const MergeTwin* merge, const OccRec* occ, light* L, bool cull,
+		float cull_grow, bool cull_frustum, u32 vOffset, u32 iOffset);
 #endif
 
 #ifndef _EDITOR
@@ -447,5 +485,8 @@ public:
 	CDetailManager();
 	virtual ~CDetailManager();
 };
+
+extern bool details_reload_pending;
+void details_reload(CDetailManager*& D);
 
 #endif //DetailManagerH

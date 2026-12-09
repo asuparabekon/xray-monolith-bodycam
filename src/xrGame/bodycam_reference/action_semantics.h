@@ -21,9 +21,15 @@ public:
 	double ReloadSamplePosition() const { return samples_.empty() ? 0 : samples_.front().seconds / samples_.front().duration; }
 	float ReloadSampleWeight() const;
 	bool ReloadSequenceActive() const { return lifecycle_.ReloadSequenceActive(); }
-	bool Admit(std::uint64_t motion, std::uint64_t generation, bool crouched, bool empty, bool aimed = false,
-		bool suppressSharedLookDown = false, std::optional<unsigned> sourceClip = {});
-	void Samples(std::vector<ActionSample> samples) { samples_ = lifecycle_.Playback(std::move(samples)); }
+	// sourceClip is the clip of the alias that started the motion (GenericActions::SemanticsCurve). Called once
+	// per new (motion, generation): GenericActions::Admit drops repeats (EngineCharacterHost::AdmitAction).
+	bool Admit(std::uint64_t motion, unsigned sourceClip, bool crouched, bool aimed = false,
+		bool suppressSharedLookDown = false);
+	void Samples(const std::vector<ActionSample>& samples)
+	{
+		samples_ = samples;
+		lifecycle_.Playback(samples_);
+	}
 	bool PreserveEnginePlacement() const { return preserveEnginePlacement_; }
 	double EnginePlacementWeight() const;
 	bool SuppressesSharedLookDown(std::uint64_t motion) const;

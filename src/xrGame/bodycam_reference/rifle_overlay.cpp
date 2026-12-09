@@ -1,8 +1,8 @@
 #include "rifle_overlay.h"
-#include "asset_reader.h"
 #include <stdexcept>
 namespace BodycamReference
 {
+// Not ComponentMatrices: rotations are normalized first, which changes the bits.
 std::vector<Matrix> RiflePoseComponents(const std::vector<LocalPose>& pose, const std::vector<RifleTrack>& tracks)
 {
 	std::vector<Matrix> out;
@@ -17,16 +17,6 @@ std::vector<Matrix> RiflePoseComponents(const std::vector<LocalPose>& pose, cons
 		out.push_back(matrix);
 	}
 	return out;
-}
-namespace
-{
-int Find(const std::vector<RifleTrack>& tracks, const std::string& name)
-{
-	for (unsigned i = 0; i < tracks.size(); ++i)
-		if (LowerAscii(tracks[i].name) == name)
-			return int(i);
-	return -1;
-}
 }
 PackedPose GltfToPackedRiflePose(const std::vector<LocalPose>& pose)
 {
@@ -48,19 +38,17 @@ std::vector<LocalPose> PackedToGltfRiflePose(const PackedPose& pose)
 }
 RifleOverlayGun::RifleOverlayGun(std::vector<RifleTrack> tracks, const std::vector<LocalPose>& cclamp) : tracks_(std::move(tracks))
 {
-	const int hand = Find(tracks_, "hand_r"), gun = Find(tracks_, "ik_hand_gun");
-	if (hand < 0 || gun < 0)
-		throw std::invalid_argument("Rifle overlay needs hand_r and ik_hand_gun tracks");
-	hand_ = unsigned(hand);
-	gun_ = unsigned(gun);
-	rhs_ = Find(tracks_, "vb rhs_ik_hand_gun");
-	lhs_ = Find(tracks_, "vb lhs_ik_hand_gun");
+	hand_ = RifleTrackIndex(tracks_, "hand_r");
+	gun_ = RifleTrackIndex(tracks_, "ik_hand_gun");
+	rhs_ = int(RifleTrackIndex(tracks_, "vb rhs_ik_hand_gun"));
+	lhs_ = int(RifleTrackIndex(tracks_, "vb lhs_ik_hand_gun"));
 	const auto reference = RiflePoseComponents(cclamp, tracks_);
 	gunFromRight_ = Multiply(InverseMatrix(reference[hand_]), reference[gun_]);
-	const int spine = Find(tracks_, "spine_01");
+	const int spine = int(RifleTrackIndex(tracks_, "spine_01"));
+	const int gun = int(gun_);
+	parents_ = RifleParents(tracks_);
 	for (unsigned i = 0; i < tracks_.size(); ++i)
 	{
-		parents_.push_back(tracks_[i].parent);
 		float weight = 0;
 		for (int p = int(i); p >= 0; p = tracks_[p].parent)
 			if (p == spine || p == gun)
@@ -70,8 +58,8 @@ RifleOverlayGun::RifleOverlayGun(std::vector<RifleTrack> tracks, const std::vect
 			}
 		mask_.push_back(weight);
 	}
-	if (spine < 0 || rhs_ < 0 || lhs_ < 0 || tracks_[rhs_].parent < 0 || tracks_[lhs_].parent < 0)
-		throw std::invalid_argument("Rifle overlay needs spine_01 and both VB ik_hand_gun helper tracks with parents");
+	if (tracks_[rhs_].parent < 0 || tracks_[lhs_].parent < 0)
+		throw std::invalid_argument("Rifle overlay needs both VB ik_hand_gun helper tracks with parents");
 }
 std::vector<LocalPose> RifleOverlayGun::AttachGunToHand(const std::vector<LocalPose>& pose) const
 {

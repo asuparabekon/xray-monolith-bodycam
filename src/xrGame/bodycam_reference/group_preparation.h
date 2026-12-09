@@ -26,7 +26,8 @@ struct PreparedGroupSnapshot
 struct GroupPairReset
 {
 	unsigned registrationIndex;
-	std::string nodeMarkerIdentity, reason;
+	std::string nodeMarkerIdentity;
+	const char* reason;
 };
 struct GroupPreparation
 {

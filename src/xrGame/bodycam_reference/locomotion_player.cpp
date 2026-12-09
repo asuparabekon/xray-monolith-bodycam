@@ -6,8 +6,11 @@ namespace BodycamReference
 {
 LocomotionPlayer::LocomotionPlayer(std::string identity, float startPosition, LocomotionGrid grid, std::array<float, 2> windows,
 	std::map<std::string, MarkerSequence> sequences, LocomotionPlayerState initial)
-	: assetIdentity_(std::move(identity)), startPosition_(startPosition), grid_(std::move(grid)),
-	  filters_{ BlendSpaceFir(windows[0], FirType::Cubic), BlendSpaceFir(windows[1], FirType::Cubic) }, sequences_(std::move(sequences)),
+	: assetIdentity_(std::move(identity)),
+	  startPosition_(startPosition),
+	  grid_(std::move(grid)),
+	  filters_{ BlendSpaceFir(windows[0], FirType::Cubic), BlendSpaceFir(windows[1], FirType::Cubic) },
+	  sequences_(std::move(sequences)),
 	  state_(std::move(initial))
 {
 	if (assetIdentity_.empty() || !(startPosition_ > 0 && startPosition_ <= 1))
@@ -41,7 +44,8 @@ NamedCurves LocomotionPlayer::Evaluate(const std::map<std::string, CompressedLoc
 	{
 		const auto& s = cached.marker;
 		const float length = sequences_.at(s.sequenceIdentity).length;
-		const float time = std::max(0.f, std::min(s.time, length)), weight = std::clamp(float(s.weight), 0.f, 1.f);
+		const float time = std::max(0.f, std::min(s.time, length));
+		const float weight = std::clamp(float(s.weight), 0.f, 1.f);
 		evaluated.push_back({ weight, samplers.at(s.sequenceIdentity).Sample(time, admittedNames.at(s.sequenceIdentity)) });
 	}
 	return BlendWeightedCurves(evaluated);

@@ -1,7 +1,6 @@
 #include "movement_additives.h"
 #include "constants.h"
 #include "upper_pose.h"
-#include "viewmodel_pose.h"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -10,7 +9,6 @@ namespace BodycamReference
 {
 namespace
 {
-const std::array<const char*, 6> names = { "IK_Pitch", "IK_Yaw", "IK_Roll", "IK_X", "IK_Y", "IK_Z" };
 constexpr float kWalkCycleSeconds = 3.0666666f;
 NamedCurves EvaluateTwoWay(const TwoWayPoseState& s, const std::function<NamedCurves()>& a, const std::function<NamedCurves()>& b)
 {
@@ -18,13 +16,14 @@ NamedCurves EvaluateTwoWay(const TwoWayPoseState& s, const std::function<NamedCu
 		return a();
 	if (!s.relevant[0])
 		return b();
-	const auto left = a(), right = b();
+	const auto left = a();
+	const auto right = b();
 	return TwoWayCurves(left, right, s.alpha);
 }
 }
 MovementWalkCurves::MovementWalkCurves(std::vector<WalkingCurve> curves) : curves_(std::move(curves))
 {
-	std::set<std::string> remaining(names.begin(), names.end());
+	std::set<std::string> remaining(kIkCurveNames.begin(), kIkCurveNames.end());
 	for (const auto& c : curves_)
 	{
 		if (!remaining.erase(c.name) || c.keys.size() != 93)
@@ -67,7 +66,8 @@ NamedCurves MovementWalkCurves::Sample(float time) const
 	return out;
 }
 MovementAdditivesWalk::MovementAdditivesWalk(MovementWalkCurves curves, WalkingStressAdapter stress)
-	: curves_(std::move(curves)), stress_(std::move(stress))
+	: curves_(std::move(curves)),
+	  stress_(std::move(stress))
 {
 	for (unsigned id : { 25, 26, 45, 44, 50 })
 		state_.alphas.emplace(id, ProceduralAlphaState{});
@@ -130,7 +130,7 @@ void MovementAdditivesWalk::SetLocomotionSpeed(double speedCm)
 {
 	if (!std::isfinite(speedCm) || speedCm < 0)
 		throw std::invalid_argument("Locomotion speed must be finite and not negative");
-	locomotionRate_ = float(speedCm / 150.);
+	locomotionRate_ = float(speedCm / kWalkCycleSpeed);
 	locomotionTarget_ = std::clamp(locomotionRate_, 0.f, 1.f);
 	if (!hasLocomotionSpeed_)
 		locomotionWeight_ = locomotionTarget_;
@@ -141,8 +141,10 @@ void MovementAdditivesWalk::Update(double delta, bool aiming, const AnimationCur
 	const float dt = float(delta);
 	// The measured speed sets the walking cadence; the walking detail amplitude follows it with a
 	// frame-rate independent exponential response. Stress and action curves are not scaled.
+	// Port-added (no source value): 12/s settles stop discontinuities (AVX155 checkpoint 3dd944dfa).
+	constexpr float kLocomotionAmplitudeRate = 12;
 	if (hasLocomotionSpeed_)
-		locomotionWeight_ += (locomotionTarget_ - locomotionWeight_) * (-std::expm1(-12.f * dt));
+		locomotionWeight_ += (locomotionTarget_ - locomotionWeight_) * (-std::expm1(-kLocomotionAmplitudeRate * dt));
 	state_.inFlight = true;
 	state_.consumed = state_.published;
 	state_.layerWeight = 1.f - CurveValue(curves, "Mask_IK_Movement");
@@ -171,17 +173,28 @@ NamedCurves MovementAdditivesWalk::EvaluateNode(unsigned id, const NamedCurves& 
 		if (id == 25)
 			delta = EvaluateNode(50, input);
 		else if (id == 26)
-			delta = EvaluateTwoWay(
-				snapshots_[0],
-				[&] { return EvaluateTwoWay(snapshots_[1], [] { return NamedCurves{}; }, [&] { return curves_.Sample(state_.time); }); },
-				[] { return NamedCurves{}; });
+		{
+			const auto none = []
+			{
+				return NamedCurves{};
+			};
+			const auto sampled = [&]
+			{
+				return curves_.Sample(state_.time);
+			};
+			const auto inner = [&]
+			{
+				return EvaluateTwoWay(snapshots_[1], none, sampled);
+			};
+			delta = EvaluateTwoWay(snapshots_[0], inner, none);
+		}
 		else if (id == 44 || id == 50)
 		{
 			const unsigned scaleId = id == 44 ? 29 : 49, sequence = id == 44 ? 28 : 51;
 			const auto scales = stress_.scales ? stress_.scales(scaleId) : std::array<float, 6>{};
 			delta = stress_.sample ? stress_.sample(sequence) : NamedCurves{};
 			for (unsigned i = 0; i < 6; ++i)
-				delta = ScaleNamedCurve(std::move(delta), names[i], scales[i]);
+				delta = ScaleNamedCurve(std::move(delta), kIkCurveNames[i], scales[i]);
 		}
 	}
 	return AdditiveCurves(base, delta, id == 26 ? alpha * locomotionWeight_ : alpha);
@@ -204,12 +217,5 @@ NamedCurves MovementAdditivesWalk::Evaluate(const NamedCurves& input)
 	state_.inFlight = false;
 	++state_.epoch;
 	return output;
-}
-Matrix ApplyMovementAdditivesWalk(const Matrix& matrix, const NamedCurves& curves)
-{
-	AnimationCurves values;
-	for (const auto& e : curves)
-		values[e.name] = e.value;
-	return ApplyMovementAdditives(matrix, values);
 }
 }

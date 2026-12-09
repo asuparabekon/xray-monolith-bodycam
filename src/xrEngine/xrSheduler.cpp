@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "../xrCore/perf_slow_event.h"
 #include "xrSheduler.h"
 #include "xr_object.h"
 #include "IGame_Level.h"
@@ -130,7 +131,8 @@ bool CSheduler::internal_Unregister(ISheduled* O, BOOL RT, bool warn_on_not_foun
 	{
 		if (m_current_step_obj == O)
 		{
-			m_current_step_obj = NULL;
+			m_current_step_obj.store(nullptr, std::memory_order_release);
+			m_current_step_thread.store(0, std::memory_order_release);
 			return true;
 		}
 
@@ -248,14 +250,25 @@ void CSheduler::Unregister(ISheduled* A)
 	VERIFY(Registered(A));
 #endif
 
-	// wait until done with m_current_step_obj
-	if (m_current_step_obj == A)
+	// Cancel any pending entry in ItemsBatch and check whether another thread is currently executing A.
+	bool wait_for_step = false;
+	{
+		xrCriticalSectionGuard bg(&BatchLock);
+		for (auto& item : ItemsBatch)
+		{
+			if (item.Object == A)
+				item.Object = nullptr;
+		}
+		wait_for_step = m_current_step_obj.load(std::memory_order_acquire) == A &&
+			m_current_step_thread.load(std::memory_order_acquire) != GetCurrentThreadId();
+	}
+	if (wait_for_step)
 	{
 		// Loop until the worker releases the object
-        xrSpinWait w;
-		while (m_current_step_obj == A)
+		xrSpinWait w;
+		while (m_current_step_obj.load(std::memory_order_acquire) == A)
 		{
-            w();
+			w();
 		}
 	}
 
@@ -332,14 +345,17 @@ void CSheduler::ProcessStep()
 {
 	// Normal priority
 	u32 dwTime = Device.dwTimeGlobal;
-	static xr_vector<Item> ItemsBatch;
-	ItemsBatch.clear();
+	{
+		xrCriticalSectionGuard bg(&BatchLock);
+		ItemsBatch.clear();
+	}
 	u32 ItemsCount = Items.size();
 	float target = psShedulerTarget;
 
     u32 batchSize = g_pGameLevel && g_pGameLevel->schedulerFlush ? 65536 : SchedulerBatchSize;
 
 	{
+		xrCriticalSectionGuard bg(&BatchLock);
 		xrSRWLockGuard g(ItemsLock);
 		while (!Items.empty() && Top().dwTimeForExecute < dwTime && ItemsBatch.size() < batchSize)
 		{
@@ -383,31 +399,46 @@ void CSheduler::ProcessStep()
 			}
 
 			Item& T = ItemsBatch[i];
-			if (!T.Object)
-				continue;
-			m_current_step_obj = T.Object;
+			ISheduled* obj = nullptr;
+			{
+				xrCriticalSectionGuard bg(&BatchLock);
+				obj = T.Object;
+				T.Object = nullptr;
+				if (!obj)
+					continue;
+				m_current_step_thread.store(GetCurrentThreadId(), std::memory_order_release);
+				m_current_step_obj.store(obj, std::memory_order_release);
+			}
 
 			// Update
 			u32 Elapsed = dwTime - T.dwTimeOfLastExecute;
 
 			// Calc next update interval
-			u32 dwMin = _max(u32(30), T.Object->shedule.t_min);
-			u32 dwMax = (1000 + T.Object->shedule.t_max) / 2;
-			float scale = T.Object->shedule_Scale();
+			u32 dwMin = _max(u32(30), obj->shedule.t_min);
+			u32 dwMax = (1000 + obj->shedule.t_max) / 2;
+			float scale = obj->shedule_Scale();
 			u32 dwUpdate = dwMin + iFloor(float(dwMax - dwMin) * scale);
 			clamp(dwUpdate, u32(_max(dwMin, u32(20))), dwMax);
 
-			T.Object->shedule_Update(clampr(Elapsed, u32(1), u32(_max(u32(T.Object->shedule.t_max), u32(1000)))));
+			{
+				// The update can invalidate T; the event keeps its own reference to the name.
+				shared_str perf_name;
+				if (perf_capture::enabled()) perf_name = T.scheduled_name;
+				PERF_SCOPE("scheduler_object", perf_name.c_str());
+				PERF_SCOPE(perf_capture::enabled() ? typeid(*obj).name() : "", "scheduler class"); // frame breakdown
+				obj->shedule_Update(clampr(Elapsed, u32(1), u32(_max(u32(obj->shedule.t_max), u32(1000)))));
+			}
 
 			// Fill item structure
 			Item TNext;
 			TNext.dwTimeForExecute = dwTime + dwUpdate;
 			TNext.dwTimeOfLastExecute = dwTime;
-			TNext.Object = T.Object;
-			TNext.scheduled_name = T.Object->shedule_Name();
+			TNext.Object = obj;
+			TNext.scheduled_name = obj->shedule_Name();
 			ItemsProcessed.push_back(std::move(TNext));
 
-			m_current_step_obj = NULL;
+			m_current_step_obj.store(nullptr, std::memory_order_release);
+			m_current_step_thread.store(0, std::memory_order_release);
 		}
 	}
 
@@ -433,6 +464,7 @@ void CSheduler::ProcessStep()
 		u32 k = ItemsProcessed.size() + (ItemsBatch.size() - i);
 		u32 n = Items.size();
 
+		xrCriticalSectionGuard bg(&BatchLock);
 		xrSRWLockGuard g(ItemsLock);
 
 		if (k < 256 || k < (n >> 4))
@@ -479,7 +511,7 @@ void CSheduler::ProcessStep()
 
 void CSheduler::UpdateInit()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 	R_ASSERT(Device.Statistic);
 	// Initialize
 	Device.Statistic->Sheduler.Begin();
@@ -488,7 +520,7 @@ void CSheduler::UpdateInit()
 
 void CSheduler::UpdateRT()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	// Realtime priority
 	m_processing_nowRT = true;
@@ -508,7 +540,13 @@ void CSheduler::UpdateRT()
 		VERIFY(T.Object->dbg_startframe != Device.dwFrame);
 		T.Object->dbg_startframe = Device.dwFrame;
 #endif
-		T.Object->shedule_Update(Elapsed);
+		{
+			shared_str perf_name;
+			if (perf_capture::enabled()) perf_name = T.scheduled_name;
+			PERF_SCOPE("scheduler_rt_object", perf_name.c_str());
+			PERF_SCOPE(perf_capture::enabled() ? typeid(*T.Object).name() : "", "scheduler class"); // frame breakdown
+			T.Object->shedule_Update(Elapsed);
+		}
 		T.dwTimeOfLastExecute = dwTime;
 	}
 	m_processing_nowRT = false;
@@ -516,7 +554,7 @@ void CSheduler::UpdateRT()
 
 void CSheduler::UpdateDeferred()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	cycles_start = CPU::QPC();
 	cycles_limit = CPU::qpc_freq * u64(iCeil(psShedulerCurrent)) / 1000ull + cycles_start;
@@ -529,7 +567,7 @@ void CSheduler::UpdateDeferred()
 
 void CSheduler::UpdateFinalize()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	clamp(psShedulerTarget, 3.f, 66.f);
 	psShedulerCurrent = 0.9f * psShedulerCurrent + 0.1f * psShedulerTarget;
@@ -542,7 +580,7 @@ void CSheduler::UpdateFinalize()
 
 void CSheduler::Update()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 
 	UpdateInit();
 	UpdateRT();

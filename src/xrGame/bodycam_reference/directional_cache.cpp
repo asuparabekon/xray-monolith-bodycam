@@ -28,11 +28,16 @@ std::array<float, 4> FourWayWeights(std::array<float, 4> desired)
 	return desired;
 }
 DirectionalCacheDispatch::DirectionalCacheDispatch(std::array<unsigned, 8> order, StateRoot initialize, StateRoot update)
-	: order_(order), initialize_(std::move(initialize)), update_(std::move(update))
+	: order_(order),
+	  initialize_(std::move(initialize)),
+	  update_(std::move(update))
 {
 	auto sorted = order;
 	std::sort(sorted.begin(), sorted.end());
-	const auto position = [&](unsigned id) { return std::find(order.begin(), order.end(), id); };
+	const auto position = [&](unsigned id)
+	{
+		return std::find(order.begin(), order.end(), id);
+	};
 	if (sorted != std::array<unsigned, 8>{ 168, 169, 170, 171, 172, 173, kForwardCache, kSprintCache } ||
 		position(kFirstDirectionCache) > position(kForwardCache) || position(kFirstDirectionCache) > position(kSprintCache))
 		throw std::invalid_argument("Directional cache order must hold caches 168-173, 175 and 176, with 168 before 175 and 176");

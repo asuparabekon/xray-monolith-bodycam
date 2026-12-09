@@ -2,8 +2,12 @@
 #pragma hdrstop
 
 #include "xrXMLParser.h"
+#include "../xrCore/perf_slow_event.h"
+#include <string>
+#include <unordered_map>
+#include <vector>
 
-extern void XMLLuaCallback(CXml &m_xml, LPCSTR xml_string);
+extern bool XMLLuaCallback(CXml &m_xml, LPCSTR xml_string);
 
 XRXMLPARSER_API CXml::CXml()
 	: m_root(NULL),
@@ -18,7 +22,60 @@ XRXMLPARSER_API CXml::~CXml()
 
 void CXml::ClearInternal()
 {
+	ResetChildIndex();
 	m_Doc.Clear();
+}
+
+struct CXml::ChildIndex
+{
+	struct Parent
+	{
+		bool small = false;
+		std::unordered_map<std::string, std::vector<XML_NODE*>> by_name;
+	};
+	std::unordered_map<const XML_NODE*, Parent> parents;
+};
+
+namespace
+{
+XML_NODE* walk_children(XML_NODE* parent, LPCSTR name, int index)
+{
+	XML_NODE* node = parent->FirstChild(name);
+	for (int i = 0; i < index && node; ++i)
+		node = parent->IterateChildren(name, node);
+	return node;
+}
+}
+
+void CXml::ResetChildIndex()
+{
+	delete m_child_index;
+	m_child_index = nullptr;
+}
+
+// The index-th child whose Value() equals name, in document order: the same node FirstChild(name) and
+// index calls of IterateChildren(name, node) return. Parents under 16 children are walked directly.
+XML_NODE* CXml::IndexedChild(XML_NODE* parent, LPCSTR name, int index)
+{
+	if (!m_child_index)
+		m_child_index = new ChildIndex;
+	auto [it, inserted] = m_child_index->parents.try_emplace(parent);
+	ChildIndex::Parent& entry = it->second;
+	if (inserted)
+	{
+		int count = 0;
+		for (XML_NODE* child = parent->FirstChild(); child && count < 16; child = child->NextSibling())
+			++count;
+		entry.small = count < 16;
+		if (!entry.small)
+			for (XML_NODE* child = parent->FirstChild(); child; child = child->NextSibling())
+				entry.by_name[child->Value()].push_back(child);
+	}
+	if (entry.small)
+		return walk_children(parent, name, index);
+	const auto found = entry.by_name.find(name);
+	const size_t position = index > 0 ? size_t(index) : 0;
+	return found != entry.by_name.end() && position < found->second.size() ? found->second[position] : nullptr;
 }
 
 void ParseFile(LPCSTR path, CMemoryWriter& W, IReader* F, CXml* xml)
@@ -120,7 +177,9 @@ void CXml::Load(LPCSTR path_alias, LPCSTR path, LPCSTR _xml_filename)
 //инициализация и загрузка XML файла
 void CXml::Load(LPCSTR path, LPCSTR xml_filename)
 {
+	ResetChildIndex();
 	xr_strcpy(m_xml_file_name, xml_filename);
+	PERF_SCOPE("xml_load", m_xml_file_name);
 	// Load and parse xml file
 
 	IReader* F = FS.r_open(path, xml_filename);
@@ -131,6 +190,10 @@ void CXml::Load(LPCSTR path, LPCSTR xml_filename)
 	W.w_stringZ("");
 	FS.r_close(F);
 
+	// Parse the raw text only if the Lua callback did not load its result
+	if (XMLLuaCallback(*this, (LPCSTR)W.pointer()))
+		return;
+
 	m_Doc.Parse(&m_Doc, (LPCSTR)W.pointer());
 	if (m_Doc.Error())
 	{
@@ -140,7 +203,6 @@ void CXml::Load(LPCSTR path, LPCSTR xml_filename)
 	}
 
 	m_root = m_Doc.FirstChildElement();
-	XMLLuaCallback(*this, (LPCSTR)W.pointer());
 }
 
 void CXml::LoadFromString(LPCSTR xml_string)
@@ -169,20 +231,12 @@ XML_NODE* CXml::NavigateToNode(XML_NODE* start_node, LPCSTR path, int node_index
 
 	char seps[] = ":";
 	char* token;
-	int tmp = 0;
 
 	//разбить путь на отдельные подпути
 	token = strtok(buf_str, seps);
 
 	if (token != NULL)
-	{
-		node = start_node->FirstChild(token);
-
-		while (tmp++ < node_index && node)
-		{
-			node = start_node->IterateChildren(token, node);
-		}
-	}
+		node = IndexedChild(start_node, token, node_index);
 
 	while (token != NULL)
 	{
@@ -193,7 +247,7 @@ XML_NODE* CXml::NavigateToNode(XML_NODE* start_node, LPCSTR path, int node_index
 			if (node != 0)
 			{
 				node_parent = node;
-				node = node_parent->FirstChild(token);
+				node = IndexedChild(node_parent, token, 0);
 			}
 	}
 

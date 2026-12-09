@@ -528,8 +528,26 @@ void CEnvironment::lerp(float& current_weight)
 
 	SelectEnvs(fGameTime);
 	VERIFY(Current[0] && Current[1]);
+	UpdateResidency();
 
-	current_weight = TimeWeight(fGameTime, Current[0]->exec_time, Current[1]->exec_time);
+	// A descriptor nobody could prefetch (a scripted weather change) joins the blend once its textures are loaded;
+	// until then the last loaded pair stays at its weight, instead of the frame waiting on the texture load.
+	CEnvDescriptor* A = Current[0];
+	CEnvDescriptor* B = Current[1];
+	const bool changed = A != m_ready[0] || B != m_ready[1];
+	if (changed && m_ready[0] && (A->m_pDescriptor->IsLoading() || B->m_pDescriptor->IsLoading()))
+	{
+		A = m_ready[0];
+		B = m_ready[1];
+		current_weight = m_ready_weight;
+	}
+	else
+	{
+		current_weight = TimeWeight(fGameTime, A->exec_time, B->exec_time);
+		m_ready[0] = A;
+		m_ready[1] = B;
+		m_ready_weight = current_weight;
+	}
 	// modifiers
 	CEnvModifier EM;
 	EM.far_plane = 0;
@@ -547,9 +565,41 @@ void CEnvironment::lerp(float& current_weight)
 
 	// final lerp
 	if (!m_paused)
-		CurrentEnv->lerp(this, *Current[0], *Current[1], current_weight, EM, mpower);
+		CurrentEnv->lerp(this, *A, *B, current_weight, EM, mpower);
 
 	//Msg("Puddles amount: %f", wetness_factor);
+}
+
+// Every weather descriptor names full-size sky and cloud textures (single-mip cubemaps, which streaming cannot shrink),
+// but only the two being blended are drawn. Those two and the one after them keep their textures; the next
+// one is created a whole descriptor ahead, so the texture workers have it loaded before the blend reaches it.
+void CEnvironment::UpdateResidency()
+{
+	CEnvDescriptor* next = nullptr;
+	if (CurrentWeather && !CurrentWeather->empty())
+	{
+		const auto it = std::find(CurrentWeather->begin(), CurrentWeather->end(), Current[1]);
+		if (it != CurrentWeather->end())
+			next = (it + 1 == CurrentWeather->end()) ? CurrentWeather->front() : *(it + 1);
+	}
+	// the held pair (lerp) keeps its textures until the new pair is in
+	CEnvDescriptor* wanted[5] = {};
+	u32 count = 0;
+	for (CEnvDescriptor* d : { Current[0], Current[1], next, m_ready[0], m_ready[1] })
+		if (d && std::find(wanted, wanted + count, d) == wanted + count)
+			wanted[count++] = d;
+	const auto contains = [](CEnvDescriptor* const (&set)[5], const CEnvDescriptor* d) {
+		return std::find(std::begin(set), std::end(set), d) != std::end(set);
+	};
+	if (std::equal(std::begin(wanted), std::end(wanted), std::begin(m_resident)))
+		return;
+	for (CEnvDescriptor* d : wanted)
+		if (d && !contains(m_resident, d))
+			d->on_device_create();
+	for (CEnvDescriptor* d : m_resident)
+		if (d && !contains(wanted, d))
+			d->on_device_destroy();
+	std::copy(std::begin(wanted), std::end(wanted), std::begin(m_resident));
 }
 
 void CEnvironment::set_lerp(float current_weight)
@@ -589,7 +639,7 @@ void CEnvironment::set_lerp(float current_weight)
 
 void CEnvironment::OnFrame()
 {
-	PROF_EVENT("CEnvironment::OnFrame");
+	PROF_EVENT("CEnvironment::OnFrame", PROF_CAT(Scene));
 #ifdef _EDITOR
     SetGameTime(fGameTime + Device.fTimeDelta*fTimeFactor, fTimeFactor);
     if (fsimilar(ed_to_time, DAY_LENGTH) && fsimilar(ed_from_time, 0.f))

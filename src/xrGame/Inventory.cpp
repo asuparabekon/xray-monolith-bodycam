@@ -34,6 +34,11 @@ using namespace InventoryUtilities;
 
 //-Alundaio
 
+static bool is_actor_inventory(const CInventory* inventory)
+{
+	return Actor() && Actor()->m_inventory == inventory;
+}
+
 // what to block
 u16 INV_STATE_LADDER = (1 << INV_SLOT_3 | 1 << BINOCULAR_SLOT);
 u16 INV_STATE_CAR = INV_STATE_LADDER;
@@ -142,6 +147,18 @@ void CInventory::Take(CGameObject* pObj, bool bNotActivate, bool strict_placemen
 	Level().RemoveObject_From_4CrPr(pObj);
 
 	m_all.push_back(pIItem);
+
+	// The actor's item icon atlas is created (and starts its background load) when the item
+	// arrives, so the first inventory open does not stall the render thread on it (118 ms seen).
+	// The UI creates the same cached shader when it builds the cell.
+	if (is_actor_inventory(this))
+	{
+		const shared_str& sect = pObj->cNameSect();
+		if (pSettings->line_exist(sect, "icons_texture"))
+			InventoryUtilities::GetCustomIconTextureShader(pSettings->r_string(sect, "icons_texture"));
+		else
+			InventoryUtilities::GetEquipmentIconsShader();
+	}
 
 	if (!strict_placement)
 		pIItem->m_ItemCurrPlace.type = eItemPlaceUndefined;
@@ -380,6 +397,8 @@ bool CInventory::Slot(u16 slot_id, PIItem pIItem, bool bNotActivate, bool strict
 		return false;
 	}
 
+	CScriptGameObject* prev_obj = m_slots[slot_id].m_pIItem ? m_slots[slot_id].m_pIItem->object().lua_game_object() : nullptr;
+
 	m_slots[slot_id].m_pIItem = pIItem;
 
 	//удалить из рюкзака или пояса
@@ -432,7 +451,22 @@ bool CInventory::Slot(u16 slot_id, PIItem pIItem, bool bNotActivate, bool strict
 #ifdef DEBUG
 		Msg("---To Slot: activating slot [%d], Frame[%d]", slot_id, Device.dwFrame);
 #endif // #ifdef DEBUG
+
+		bool sameslot = m_iActiveSlot == slot_id;
 		Activate(slot_id);
+
+		// actor_on_changed_slot takes no owner argument and every handler assumes the actor, so NPC
+		// slot changes must not fire it (3DSS would build first-person models for NPC weapons)
+		if (sameslot && is_actor_inventory(this))
+		{
+			// Lucy: also call CActor_OnChangedSlot here (special case where you place an item into active slot)
+			::luabind::functor<void> funct;
+			CScriptGameObject* obj = ActiveItem() ? ActiveItem()->object().lua_game_object() : nullptr;
+			if (smart_cast<CActor*>(m_pOwner) && ai().script_engine().functor("_G.CActor_OnChangedSlot", funct))
+			{
+				funct(slot_id, obj, slot_id, prev_obj);
+			}
+		}
 	}
 	SInvItemPlace p = pIItem->m_ItemCurrPlace;
 	m_pOwner->OnItemSlot(pIItem, pIItem->m_ItemCurrPlace);
@@ -873,7 +907,8 @@ void CInventory::Update()
 			auto prev_slot = m_iActiveSlot;
 			m_iActiveSlot = GetNextActiveSlot();
 			auto obj = ActiveItem() ? ActiveItem()->object().lua_game_object() : NULL;
-			if (ai().script_engine().functor("_G.CActor_OnChangedSlot", funct))
+			// actor only, see CInventory::Slot
+			if (is_actor_inventory(this) && ai().script_engine().functor("_G.CActor_OnChangedSlot", funct))
 			{
 				funct(m_iActiveSlot, obj, prev_slot, prev_obj);
 			}

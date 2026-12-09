@@ -335,6 +335,7 @@ protected:
 
 	//для визуализации зоны
 	virtual void PlayIdleParticles(bool bIdleLight = true);
+	void PlayOwnSound(ref_sound& sound, u32 flags = 0);
 	virtual void StopIdleParticles(bool bIdleLight = true);
 	void PlayAccumParticles();
 	void PlayAwakingParticles();

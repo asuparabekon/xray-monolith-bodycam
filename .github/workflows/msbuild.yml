@@ -5,10 +5,11 @@ on:
     branches: [ "bodycam-mt" ]
   workflow_dispatch:
 
-permissions: write-all
+permissions:
+  contents: read
 
 env:
-  SOLUTION_FILE_PATH: src/engine-vs2022.sln
+  SOLUTION_FILE_PATH: src/engine-vs2026.sln
   BUILD_CONF: DX11-AVX
   PACK_GAMEDATA_NAME: 00_modded_exes_gamedata.db0
 
@@ -39,7 +40,7 @@ jobs:
 
   build_mt:
     name: build-mt-dx11-avx
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
 
     steps:
     - name: Configure Pagefile
@@ -56,8 +57,9 @@ jobs:
       uses: snickerbockers/submodules-init@v4
 
     - name: setup-msbuild
-      uses: microsoft/setup-msbuild@v1.3.1
+      uses: microsoft/setup-msbuild@v3
       with:
+        vs-version: '[18.0, 19.0)'
         msbuild-architecture: "x64"
 
     - name: Build DX11-AVX
@@ -89,6 +91,8 @@ jobs:
     needs: [pack_gamedata, build_mt]
     name: Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - uses: actions/checkout@v4
@@ -128,18 +132,7 @@ jobs:
           pdb/*.zip
         tag_name: "${{steps.datetime.outputs.today}}-bodycam-mt"
         name: "${{steps.datetime.outputs.today}} Bodycam MT"
-        body: |
-          ## What's Changed
-          * Added engine-level Bodycam camera and viewmodel module for the MT DX11-AVX build.
-          * Added dynamic viewmodel lowering for walk states.
-          * Added Peak Volumetrics shader support in the DX11 renderer path.
-          * Defaulted Bodycam impulse debug logging to off.
-
-          ## Build
-          * DX11-AVX MT only. This is the only configuration tested.
         token: "${{ secrets.GITHUB_TOKEN }}"
 
-    - name: Remove artifacts
-      uses: c-hive/gha-remove-artifacts@v1.2.0
-      with:
-        age: "1 second"
+    # Artifact retention is set on uploads; repository-wide cleanup can delete
+    # artifacts that overlapping workflow runs still need.

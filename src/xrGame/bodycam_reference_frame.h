@@ -19,7 +19,6 @@ private:
 	struct Frame;
 	static bool Run(Frame&, bool hadWeaponProjection);
 	static void Leave(CActor&, player_hud&);
-	static bool FinishWithoutReference(Frame&);
 	static bool BindWeapon(Frame&, EngineCharacterHost&);
 	static void AdmitAction(Frame&, EngineCharacterHost&);
 	static CharacterMovementInput ObserveMovement(CActor&, CWeapon*, EngineCharacterHost&);

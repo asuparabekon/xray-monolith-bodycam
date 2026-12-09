@@ -1,37 +1,16 @@
 #include "primary_frame.h"
 #include <stdexcept>
-#include "asset_reader.h"
 #include "scalar_math.h"
 namespace BodycamReference
 {
 namespace
 {
-float Curve(const NamedCurves& curves, const char* name)
-{
-	for (const auto& c : curves)
-		if (c.name == name)
-			return c.value;
-	return 0;
-}
 std::array<unsigned, 6> LateBones(const std::vector<RifleTrack>& tracks)
 {
 	const std::array<const char*, 6> names = { "hand_r", "vb ik_hand_gun", "vb hand_r", "vb rhs_ik_hand_gun", "hand_l", "ik_hand_gun" };
 	std::array<unsigned, 6> indices{};
 	for (unsigned i = 0; i < names.size(); ++i)
-	{
-		bool found = false;
-		for (unsigned j = 0; j < tracks.size(); ++j)
-		{
-			if (LowerAscii(tracks[j].name) != names[i])
-				continue;
-			if (found)
-				throw std::invalid_argument(std::string("Rifle skeleton has two tracks named ") + names[i]);
-			indices[i] = j;
-			found = true;
-		}
-		if (!found)
-			throw std::invalid_argument(std::string("Rifle skeleton has no track named ") + names[i]);
-	}
+		indices[i] = RifleTrackIndex(tracks, names[i]);
 	if (tracks[indices[kLateVirtualHandR]].parent != int(indices[kLateVirtualGun]) ||
 		tracks[indices[kLateVirtualRhsGun]].parent != int(indices[kLateHandR]))
 		throw std::invalid_argument("Rifle skeleton: vb hand_r is not under vb ik_hand_gun, or vb rhs_ik_hand_gun not under hand_r");
@@ -41,8 +20,11 @@ std::array<unsigned, 6> LateBones(const std::vector<RifleTrack>& tracks)
 PrimaryFrame::PrimaryFrame(
 	const LocomotionAssetBank& assets, const PoseAssetBank& poses, const RifleAssetBank& rifle, WalkingStressAdapter stress)
 	: locomotion_(assets.Cycle(), assets.Upper(), poses, assets.Properties(), assets.Rotations()),
-	  rifle_(rifle.CreatePrimary(assets.Regional(), PackPose(poses.Sample("idle:base", 0)))), reference_(rifle.CreateReference()),
-	  viewmodel_(rifle.CreateViewmodel()), walking_(assets.Walking(), std::move(stress)), lateBones_(LateBones(rifle.Tracks()))
+	  rifle_(rifle.CreatePrimary(assets.Regional(), PackPose(poses.Sample("idle:base", 0)))),
+	  reference_(rifle.CreateReference()),
+	  viewmodel_(rifle.CreateViewmodel()),
+	  walking_(assets.Walking(), std::move(stress)),
+	  lateBones_(LateBones(rifle.Tracks()))
 {
 }
 const LocomotionFrameResult& PrimaryFrame::Update(
@@ -75,14 +57,11 @@ PrimaryRifleOutput PrimaryFrame::Apply(const std::vector<LocalPose>& physical, c
 	in.hasUpdate = true;
 	in.coherent = true;
 	in.amount = last_->upper.amount;
-	in.weightGait = Curve(last_->upper.pose.curves, "Weight_Gait");
-	in.basePoseClf = Curve(last_->upper.pose.curves, "BasePose_CLF");
+	in.weightGait = NamedCurveValue(last_->upper.pose.curves, "Weight_Gait");
+	in.basePoseClf = NamedCurveValue(last_->upper.pose.curves, "BasePose_CLF");
 	in.sprintWeight = last_->sprintWeight;
 	in.locomotion = &last_->upper.pose;
 	auto out = rifle_.Apply(in, physical, montages, actions, stage);
-	// The gun before the procedural layers, for the frozen-character trace.
-	if (recordPoseDiagnostics_)
-		postOverlayGun_ = rifle_.IncomingVirtualComponents(out.physical)[lateBones_[kLateGun]];
 	if (out.primaryPublication)
 		locomotion_.PublishPrimaryCurves(*out.primaryPublication);
 	return out;
@@ -95,11 +74,9 @@ void PrimaryFrame::PublishCompletedCurves(AnimationCurves curves)
 }
 void PrimaryFrame::CompleteWalking()
 {
-	const auto output = walking_.Evaluate(ToNamedCurves(rifle_.PublishedCurves()));
-	AnimationCurves curves;
-	for (const auto& c : output)
-		curves[c.name] = c.value;
-	PublishCompletedCurves(std::move(curves));
+	// The walking output starts from every published curve, so merging it replaces the publication in place.
+	rifle_.MergeCompletedCurves(walking_.Evaluate(ToNamedCurves(rifle_.PublishedCurves())));
+	locomotion_.PublishPrimaryCurves(ToNamedCurves(rifle_.PublishedCurves()));
 }
 PrimaryVirtualPose PrimaryFrame::LateVirtualPose(const std::vector<LocalPose>& physical) const
 {
@@ -122,18 +99,12 @@ void PrimaryFrame::PrepareViewmodel(std::vector<LocalPose>& physical, ViewmodelP
 	input.evaluatorPoleL = left.pole;
 	input.referenceAppliedGun = reference_.ReferenceAppliedGun();
 	input.referenceCameraPoint = reference_.ReferenceCameraPoint();
-	input.consumedMovementAdditives.clear();
-	for (const auto& c : walking_.State().consumed)
-		input.consumedMovementAdditives[c.name] = c.value;
+	input.consumedMovementAdditives = walking_.State().consumed;
 	input.applyMovementAdditives = true;
 	input.coherent = true;
 	input.fullVirtual = true;
 	input.disableIkOffset = CurveValue(rifle_.LayerInputs(), "Disable_IK_Offset");
 	input.enableSpineRotation = CurveValue(rifle_.LayerInputs(), "Enable_SpineRotation");
-}
-SwayIkResult PrimaryFrame::EvaluateViewmodel(std::vector<LocalPose>& physical, ViewmodelPoseInput input)
-{
-	return EvaluateViewmodelInPlace(physical, input);
 }
 SwayIkResult PrimaryFrame::EvaluateViewmodelInPlace(std::vector<LocalPose>& physical, ViewmodelPoseInput& input)
 {

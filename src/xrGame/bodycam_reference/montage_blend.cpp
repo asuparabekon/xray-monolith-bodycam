@@ -73,13 +73,4 @@ float AdditiveSlotScale(double totalNodeWeight)
 	const float total = float(totalNodeWeight);
 	return total > 1.00001f ? float(1. / total) : 1;
 }
-std::vector<float> AdditiveSlotWeights(const std::vector<float>& weights, double totalNodeWeight)
-{
-	const float reciprocal = AdditiveSlotScale(totalNodeWeight);
-	std::vector<float> result;
-	result.reserve(weights.size());
-	for (float weight : weights)
-		result.push_back(weight * reciprocal);
-	return result;
-}
 }

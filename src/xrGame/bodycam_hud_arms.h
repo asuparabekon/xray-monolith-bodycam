@@ -10,7 +10,7 @@ namespace Bodycam
 {
 struct ArmPose;
 
-// The arm controllers on the HUD rig: the STALKER 2 style controller and the
+// The arm controllers on the HUD rig: the arm IK controller and the
 // Classic layers (regrip, recoil, handling) solve both arms once per frame.
 class HudArms
 {
@@ -20,7 +20,8 @@ public:
 
 	// Resolves the arm bones of the loaded HUD models.
 	void Reset();
-	void UpdateAndApply(const ArmPose& pose, float dt);
+	// camera is the HUD camera the models were placed from this frame.
+	void UpdateAndApply(const ArmPose& pose, float dt, const Fmatrix& camera);
 	void OnWeaponChanged(const attachable_hud_item* item);
 	void DumpAuthoredMotionProfile() const;
 	// This frame's regrip rotation of the camera, in camera-local space. False

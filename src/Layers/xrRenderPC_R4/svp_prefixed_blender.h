@@ -6,18 +6,19 @@
 class SvpPrefixedBlender final : public IBlender
 {
 public:
-    SvpPrefixedBlender(IBlender* inner, LPCSTR prefix) : inner(inner), prefix(prefix) {}
-    LPCSTR getComment() override { return inner->getComment(); }
-    BOOL canBeDetailed() override { return inner->canBeDetailed(); }
-    BOOL canBeLMAPped() override { return inner->canBeLMAPped(); }
-    BOOL canUseSteepParallax() override { return inner->canUseSteepParallax(); }
-    void Compile(CBlender_Compile& C) override
-    {
-        C.ps_prefix = prefix;
-        inner->Compile(C);
-        C.ps_prefix = nullptr;
-    }
+	SvpPrefixedBlender(IBlender* inner, LPCSTR prefix) : inner(inner), prefix(prefix) {}
+	LPCSTR getComment() override { return inner->getComment(); }
+	BOOL canBeDetailed() override { return inner->canBeDetailed(); }
+	BOOL canBeLMAPped() override { return inner->canBeLMAPped(); }
+	BOOL canUseSteepParallax() override { return inner->canUseSteepParallax(); }
+	void Compile(CBlender_Compile& C) override
+	{
+		C.ps_prefix = prefix;
+		inner->Compile(C);
+		C.ps_prefix = nullptr;
+	}
+
 private:
-    IBlender* inner;
-    LPCSTR prefix;
+	IBlender* inner;
+	LPCSTR prefix;
 };

@@ -4,6 +4,10 @@
 #include "r__dsgraph_types.h"
 #include "r__sector.h"
 #include "../../xrCore/FixedMap.h"
+// The draws of the physical scope glass: the late forward layer (no deferred glass), the G-buffer
+// material, its shading after the combine or under night vision before it, and with the upscaler the
+// optical image at display size after the upscale.
+enum class ScopeGlassPass { forward, gbuffer, shade, shade_night_vision, shade_image, shade_edge };
 class CDSGraphManager : public IDSGraphManager
 {
 public:
@@ -16,8 +20,17 @@ public:
 	};
 
 	R_dsgraph::DynamicSceneRgraph RGraph;
+	xr_list<Fmatrix> owned_transforms;
+	xr_vector<IRenderable*> renderable_ui;
+	virtual void add_RenderableUI(IRenderable* object) override
+	{
+		if (i_mask[fl_normal]) renderable_ui.push_back(object);
+	}
+	void r_dsgraph_render_ui();
+	void r_dsgraph_render_ui_3d();
 	u32										i_options;		// input:	culling options
 	u32										i_doptions;
+	int										stat_slot = -1;	// static-draw stats row: 0 main view, 1..3 sun cascades, -1 uncounted
 	Fvector									i_vBase;		// input:	"view" point
 	CFrustum								i_frustum;		// input:	"view" frustum
 	Fmatrix									i_mXFORM;		// input:	4x4 xform
@@ -34,6 +47,30 @@ public:
 	sPoly S, D;
 	ref_shader								f_shader;
 	ref_geom								f_geom;
+
+	// shader bus object mask bits live this frame, read once at the render start
+	static u32								bus_live_bits;
+	// mask layer bits this frame, 0 in a second viewport frame or while no layer target exists
+	static u32								bus_layer_bits;
+	// mask bits that also reach objects the game does not draw, 0 while the mask pass does not run
+	static u32								bus_hidden_bits;
+	// mask bits that also reach forward and sorted meshes, 0 while the mask pass does not run
+	static u32								bus_forward_bits;
+	// the world pass keeps queue 0 for the object mask pass this frame
+	bool									bus_mask_on = false;
+	bool bus_mask_runs() const { return bus_mask_on; }
+	// inserts go to the hidden mask list alone, for an object the game does not draw
+	bool									bus_mask_only = false;
+	// the leaves of hidden tagged objects this frame, drawn into the mask after the sorted draw
+	R_dsgraph::mapDSGraphItems<float, false>	bus_hidden;
+	// the screen rectangles of the hidden objects listed this frame, where the scene depth is resolved
+	xr_vector<Fvector4>						bus_hidden_rects;
+	// the hidden objects' matrices, which their rectangles and mask draws read while GameThread moves them
+	xr_vector<Fmatrix>						bus_hidden_xforms;
+	// tagged queue 1 packets and sorted items kept past their draw, which clears them, and the matrices both draws read
+	xr_vector<R_dsgraph::RenderPacket>		bus_forward_packets;
+	R_dsgraph::mapDSGraphItems<float, true>	bus_forward_sorted;
+	xr_vector<Fmatrix>						bus_forward_xforms;
 
 	CDSGraphManager(u32 options, u32 doptions, bool(&& mask)[7]) : i_options(options), i_doptions(doptions)
 	{
@@ -84,8 +121,12 @@ public:
 	void add_leafs_Dynamic(xr_vector<dxRender_Visual*>& children, Fmatrix* xform);
 	void add_leafs_Dynamic(xr_vector<IRenderVisual*>& children, Fmatrix* xform);
 	void r_dsgraph_insert_dynamic(dxRender_Visual* pVisual, Fmatrix* xform);
+#ifdef USE_DX11
+	bool svp_capture_lens(dxRender_Visual* pVisual, Fmatrix* xform, ShaderElement* sh, float distSQ, float SSA);
+#endif
 
 	void AddToRenderQueue(R_dsgraph::RenderQueue& queue, const R_dsgraph::DSGraphItem<u32, false>& item, const SPass& pass);
+	template<bool BusMask = false>
 	void r_dsgraph_render_graph(R_dsgraph::RenderQueueArray& queue, u32 _priority, bool _clear = true, bool static_geometry = true);
 
 	// pip SVP geometry cull, active only between begin/end which renderGBuffer brackets around the SVP pass
@@ -96,6 +137,21 @@ public:
 	static void svp_set_ssa_cull(float strength, float cov); // pip SVP small-object cull threshold
 	static bool svp_cull_reject(dxRender_Visual* V, Fmatrix* M);
 	static float svp_drain_lod(float ssa, float R); // pip lod for the drained weapon via the inline lod helpers
+#ifdef USE_DX11
+	static void tree_inst_release(); // drops the instanced-tree VS twins and instance buffer
+#endif
+	// copies the matrices of tagged queue 0 items so both draws use one value
+	void r_dsgraph_bus_keep_xforms();
+#if defined(USE_DX10) || defined(USE_DX11)
+	// redraws the tagged priority 0 dynamic items into the shader bus mask and clears them
+	void r_dsgraph_render_bus_mask(bool _clear = true);
+	// keeps the tagged queue 1 and sorted items before their draw clears them
+	void r_dsgraph_bus_keep_forward();
+	// redraws the kept forward and sorted items and the hidden items into the shader bus mask
+	void r_dsgraph_render_bus_forward();
+	// lists the tagged objects of the hidden bits the frame drew nowhere, for the forward mask draw
+	void r_dsgraph_add_bus_hidden();
+#endif
 	IC void r_dsgraph_render_graph(u32 _priority, bool _clear = true)
 	{
 		r_dsgraph_render_static(_priority, _clear);
@@ -103,20 +159,21 @@ public:
 	}
 	IC void r_dsgraph_render_static(u32 _priority, bool _clear = true)
 	{
-		PROF_EVENT("r_dsgraph_render_static");
+		PROF_EVENT("r_dsgraph_render_static", PROF_CAT(Rendering));
 		r_dsgraph_render_graph(RGraph.mapStaticPasses, _priority, _clear);
 	};
 	IC void	r_dsgraph_render_dynamic(u32 _priority, bool _clear = true)
 	{
-		PROF_EVENT("r_dsgraph_render_dynamic");
+		PROF_EVENT("r_dsgraph_render_dynamic", PROF_CAT(Rendering));
 		r_dsgraph_render_graph(RGraph.mapDynamicPasses, _priority, _clear, false);
 	};
 
-	template<typename T, bool Reverse>
+	template<typename T, bool Reverse, bool BusMask = false>
 	void r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T, Reverse>& graph, bool _clear = true);
 	void r_dsgraph_capture_hud();
 	void r_dsgraph_render_hud(bool _clear = true);
-	void r_dsgraph_render_physical_glass(bool deferred = false);
+	void r_dsgraph_render_hud_mask(R_dsgraph::mapDSGraphItems<float, false>& list);
+	void r_dsgraph_render_physical_glass(ScopeGlassPass pass);
 	void r_dsgraph_render_hud_svp();
 	// pip one hud pose sample feeds the housing and every late scope draw
 	struct SSvpPoseLatch
@@ -156,6 +213,8 @@ public:
 		Fvector corners_w[8];
 		bool box_valid = false;
 	};
+	template <class T>
+	bool svp_objective_hides(const T& item);
 	void svp_classify_objective_hud(dxRender_Visual* visual, Fmatrix* matrix, u8 role,
 		SSvpHudAdmission& admission);
 	void r_dsgraph_render_hud_ui();
@@ -185,6 +244,8 @@ public:
 	{
 		xrSRWLockGuard guard(&S_LC, false);
 		RGraph.clear();
+		renderable_ui.clear();
+		owned_transforms.clear();
 		if (m_sector_frustums.size())
 		{
 			for (auto& pair : m_sector_frustums)

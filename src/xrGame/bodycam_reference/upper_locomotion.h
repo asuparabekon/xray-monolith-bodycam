@@ -42,7 +42,8 @@ struct UpperGraphEvent
 	UpperGraphEventKind type{};
 	unsigned machineIndex = 0;
 	std::string kind, machine, reason;
-	int cacheId = -1, state = -1;
+	int cacheId = -1;
+	int state = -1;
 	std::optional<bool> accepted;
 	std::optional<CachedLocomotionContext> context;
 	std::optional<NormalStateChange> change;
@@ -51,7 +52,8 @@ struct UpperGraphEvent
 };
 struct NormalGraphInputs
 {
-	bool rotateLeft = false, rotateRight = false;
+	bool rotateLeft = false;
+	bool rotateRight = false;
 	NormalAutomaticRule automatic;
 };
 struct UpperGraphInput
@@ -59,7 +61,8 @@ struct UpperGraphInput
 	GraphEpoch epoch;
 	std::int64_t globalFrameMarker = -1;
 	double dt = 0;
-	bool shouldMove = false, relevancyResetEnabled = true;
+	bool shouldMove = false;
+	bool relevancyResetEnabled = true;
 	std::optional<CachedLocomotionContext> normalContext;
 	std::function<NormalGraphInputs()> normalInputs;
 	std::function<DetailRuleInputs()> detailInputs;

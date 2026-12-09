@@ -23,6 +23,7 @@ enum {
 #define LJ_GC_CDATA_FIN	0x10
 #define LJ_GC_FIXED	0x20
 #define LJ_GC_SFIXED	0x40
+#define LJ_GC_UDCAND	0x80	/* udata only: on the GC pre-pass side list */
 
 #define LJ_GC_WHITES	(LJ_GC_WHITE0 | LJ_GC_WHITE1)
 #define LJ_GC_COLORS	(LJ_GC_WHITES | LJ_GC_BLACK)
@@ -71,6 +72,12 @@ LJ_FUNC void lj_gc_fullgc(lua_State *L);
 
 /* Write barriers. */
 LJ_FUNC void lj_gc_barrierf(global_State *g, GCobj *o, GCobj *v);
+LJ_FUNC void lj_gc_udref(global_State *g, GCobj *o);
+
+/* A pre-pass candidate is white, so the object barrier skips it; mark what
+** its metatable or env now points to, as the stock atomic phase would. */
+#define lj_gc_udbarrier(g, ud, o) \
+  { if (LJ_UNLIKELY((ud)->marked & LJ_GC_UDCAND)) lj_gc_udref((g), (o)); }
 LJ_FUNCA void LJ_FASTCALL lj_gc_barrieruv(global_State *g, TValue *tv);
 LJ_FUNC void lj_gc_closeuv(global_State *g, GCupval *uv);
 #if LJ_HASJIT

@@ -142,6 +142,8 @@ void ClassicCameraRig::Reset()
 	ResetHead();
 	m_footstep_offset.set(0.f, 0.f, 0.f);
 	m_head_roll.identity();
+	m_hud_share_frame = std::uint32_t(-1);
+	m_composition.composes = false;
 }
 
 void ClassicCameraRig::Reset(float yaw, float pitch)
@@ -171,6 +173,25 @@ bool ClassicCameraRig::HudShare(std::uint32_t frame, Fvector& offset, Fmatrix& r
 	return true;
 }
 
+bool ClassicCameraRig::HudEye(std::uint32_t frame, const Fvector& hud_camera, Fvector& world, Fvector& eye) const
+{
+	if (!m_composition.composes || m_hud_share_frame != frame)
+		return false;
+	world = m_composition.view.c;
+	// The HUD origin carries the same footstep offset, so it cancels; effector - HUD camera is exact (nearby floats).
+	eye.sub(m_eye_effector, hud_camera);
+	eye.add(m_eye_shift);
+	return true;
+}
+
+bool ClassicCameraRig::ComposedView(std::uint32_t frame, Fmatrix& view) const
+{
+	if (!m_composition.composes || m_hud_share_frame != frame)
+		return false;
+	view.set(m_composition.view);
+	return true;
+}
+
 // Applying a view makes its direction and up unit length and rebuilds right
 // and up from them (CCameraManager::ApplyDeviceOverride); the regrip turns
 // that applied basis, not the composed one.
@@ -180,7 +201,9 @@ Fmatrix ClassicCameraRig::RegripView(const Fmatrix& native, const Fmatrix& regri
 	if (m_composition.composes)
 	{
 		const Fmatrix& view = m_composition.view;
-		Fvector direction = view.k, up = view.j, right;
+		Fvector direction = view.k;
+		Fvector up = view.j;
+		Fvector right;
 		direction.normalize();
 		up.normalize();
 		right.crossproduct(up, direction);
@@ -355,6 +378,12 @@ void ClassicCameraRig::ComposeView(const CameraRigInput& input, const Fmatrix& h
 	position.mad(view.k, lag.pos.z);
 	position.add(m_footstep_offset);
 	view.c = position;
+	// The same look shift kept as a small vector: the HUD-frame eye (HudEye) never passes through world floats.
+	m_eye_effector = input.effector.c;
+	m_eye_shift.set(0.f, 0.f, 0.f);
+	m_eye_shift.mad(view.i, lag.pos.x);
+	m_eye_shift.mad(view.j, lag.pos.y);
+	m_eye_shift.mad(view.k, lag.pos.z);
 }
 
 // Each camera feature works alone: Camera Decoupling (look lag, roll and

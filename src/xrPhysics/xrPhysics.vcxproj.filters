@@ -225,6 +225,12 @@
     <ClCompile Include="PHCaptureInit.cpp">
       <Filter>physics\Base\Objects\PhyMove\Capture</Filter>
     </ClCompile>
+    <ClCompile Include="bodycam_movement_probe.cpp">
+      <Filter>physics\Base\Objects\PhyMove\SipmpleCharacter</Filter>
+    </ClCompile>
+    <ClCompile Include="bodycam_movement_physics_host.cpp">
+      <Filter>physics\Base\Objects\PhyMove\SipmpleCharacter</Filter>
+    </ClCompile>
     <ClCompile Include="ElevatorState.cpp">
       <Filter>physics\Base\Objects\PhyMove\SipmpleCharacter</Filter>
     </ClCompile>
@@ -463,6 +469,12 @@
     </ClInclude>
     <ClInclude Include="PHCapture.h">
       <Filter>physics\Base\Objects\PhyMove\Capture</Filter>
+    </ClInclude>
+    <ClInclude Include="bodycam_movement_probe.h">
+      <Filter>physics\Base\Objects\PhyMove\SipmpleCharacter</Filter>
+    </ClInclude>
+    <ClInclude Include="bodycam_movement_physics.h">
+      <Filter>physics\Base\Objects\PhyMove\SipmpleCharacter</Filter>
     </ClInclude>
     <ClInclude Include="ElevatorState.h">
       <Filter>physics\Base\Objects\PhyMove\SipmpleCharacter</Filter>

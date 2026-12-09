@@ -10,4 +10,7 @@ bool svpCamera();
 // the lists, the caller keeps its gate inline
 void svp_snapshot_hud_geom();
 
+// the eye-perspective weapon view (HUD frame) for a scope camera at camera_pos_hud with camera_project
+void svp_objective_hud_view(const Fmatrix& camera_project, const Fvector& camera_pos_hud, Fmatrix& view, Fmatrix& projection);
+
 #endif

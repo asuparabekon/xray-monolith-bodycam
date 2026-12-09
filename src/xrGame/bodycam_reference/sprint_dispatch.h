@@ -27,7 +27,8 @@ public:
 
 private:
 	bool initialized_ = false;
-	float cached_ = 0, alpha_ = 0;
+	float cached_ = 0;
+	float alpha_ = 0;
 	std::array<bool, 2> relevant_ = { false, false };
 };
 }

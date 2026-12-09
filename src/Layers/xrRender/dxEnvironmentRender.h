@@ -53,6 +53,7 @@ class dxEnvDescriptorRender : public IEnvDescriptorRender
 public:
 	virtual void OnDeviceCreate(CEnvDescriptor& owner);
 	virtual void OnDeviceDestroy();
+	virtual bool IsLoading();
 
 	virtual void Copy(IEnvDescriptorRender& _in);
 private:

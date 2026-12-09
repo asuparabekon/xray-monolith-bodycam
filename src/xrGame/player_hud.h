@@ -10,6 +10,7 @@ class CActor;
 #include <vector>
 #include <cstdint>
 #include <optional>
+#include <memory>
 
 #define SCOPE_ATTACH_IDX 2
 
@@ -17,6 +18,7 @@ class player_hud;
 namespace Bodycam { class HudArms; }
 namespace BodycamReference {
 class EngineCharacterHost;
+struct HudReferenceState;
 class EngineFrameAdapter;
 }
 class CHudItem;
@@ -52,7 +54,8 @@ struct player_hud_motion
 	shared_str m_alias_name;
 	shared_str m_base_name;
 	shared_str m_additional_name;
-	float m_anim_speed, m_anim_end = 0.f;
+	float m_anim_speed = 1.f;
+	float m_anim_end = 0.f;
 	xr_vector<motion_descr> m_animations;
 };
 
@@ -182,6 +185,7 @@ struct script_layer
 	Fmatrix blend;
 	u8 m_part;
     shared_str m_pivot_bone;
+	float m_fade_time;
 
 	script_layer(LPCSTR name, u8 part, float speed = 1.f, float power = 1.f, bool looped = true,
 		LPCSTR pivot_bone = nullptr, float bodycam_lowering_influence = 1.f)
@@ -191,6 +195,7 @@ struct script_layer
 		m_power = power;
 		m_bodycam_lowering_influence = clampr(bodycam_lowering_influence, 0.f, 1.f);
 		m_pivot_bone = pivot_bone;
+		m_fade_time = .4f;
 		blend.identity();
 		anm = xr_new<CObjectAnimator>();
 		anm->Load(name);
@@ -248,6 +253,57 @@ struct script_layer
 	}
 };
 
+struct hud_offset
+{
+	Fvector m_pos;
+	Fvector m_rot;
+	float blend_amount;
+	float m_fade_time;
+	bool active;
+	Fmatrix blend;
+
+	hud_offset()
+	{
+		clear();
+	}
+
+	void clear()
+	{
+		m_pos.set(0.f, 0.f, 0.f);
+		m_rot.set(0.f, 0.f, 0.f);
+		blend_amount = 0.f;
+		m_fade_time = .4f;
+		active = false;
+		blend.identity();
+	}
+
+	const Fmatrix& XFORM()
+	{
+		auto min_jerk_interp = [](float t) {
+			return 10*t*t*t - 15*t*t*t*t + 6*t*t*t*t*t;
+		};
+
+		float eased = min_jerk_interp(blend_amount);
+
+		Fvector ypr = m_rot;
+		ypr.mul(PI / 180.f);
+
+		Fmatrix full;
+		// rotation signs match aim_hud_offset_rot
+		full.setHPB(-ypr.x, -ypr.y, -ypr.z);
+
+		Fquaternion qA; qA.identity();
+		Fquaternion qB; qB.set(full);
+		Fquaternion q; q.slerp(qA, qB, eased);
+
+		Fvector t = m_pos;
+		t.mul(eased);
+
+		blend.mk_xform(q, t);
+		return blend;
+	}
+};
+
 struct BoneCallbackParams
 {
 	Fvector m_current;
@@ -277,7 +333,7 @@ struct hud_item_measures
 	Flags8 m_prop_flags;
 
 	Fvector m_item_attach[2]; // pos,rot
-	Fvector m_hands_offset[2][8]; // pos,rot/ normal,aim,GL,aim_alt,safemode, normal2, attach_base, attach_mount --#SM+#--
+	Fvector m_hands_offset[2][9]; // pos,rot/ normal,aim,GL,aim_alt,safemode, normal2, attach_base (MAS), attach_mount (MAS) --#SM+#--
 	Fvector m_strafe_offset[4][2]; // pos,rot,data1,data2/ normal,aim-GL	 --#SM+#--
 
 	u16 m_fire_bone;
@@ -328,6 +384,62 @@ struct hud_item_measures
 	float m_attach_scale;
 };
 
+// hip inertia and strafe values a kept script hand sways on
+struct hud_sway_params
+{
+	float m_tendto_speed;
+	float m_tendto_ret_speed;
+	float m_min_angle;
+	Fvector4 m_offset_LRUD;
+
+	Fvector m_strafe_pos;
+	Fvector m_strafe_rot;
+	float m_strafe_enabled;
+	float m_strafe_time;
+	float m_strafe_cam_limit;
+	float m_strafe_cam_min_angle;
+
+	hud_sway_params();
+	void load(const shared_str& sect_name);
+	void load(const hud_item_measures& measures);
+	void blend(const hud_sway_params& src, float weight);
+};
+
+// per hand sway source weights for hands, item and own values, and the hand's sway factors
+struct hud_sway
+{
+	Fvector m_weights;
+	bool m_custom;
+	bool m_own_valid;
+	hud_sway_params m_own;
+
+	float m_fLR_CameraFactor;
+	float m_fLR_MovingFactor;
+	float m_fLR_InertiaFactor;
+	float m_fUD_InertiaFactor;
+
+	hud_sway()
+	{
+		clear();
+		reset();
+	}
+
+	void clear()
+	{
+		m_weights.set(1.f, 0.f, 0.f);
+		m_custom = false;
+		m_own_valid = false;
+	}
+
+	void reset()
+	{
+		m_fLR_CameraFactor = 0.f;
+		m_fLR_MovingFactor = 0.f;
+		m_fLR_InertiaFactor = 0.f;
+		m_fUD_InertiaFactor = 0.f;
+	}
+};
+
 struct attachable_hud_item
 {
 	player_hud* m_parent;
@@ -342,23 +454,37 @@ struct attachable_hud_item
 
 	//runtime positioning
 	Fmatrix m_attach_offset;
-	Fmatrix m_item_transform;
+	Fmatrix m_item_transform, m_item_transform_prev;
 
     // ver; final anim speed holder for use in motion mark timing scaling
     float final_anim_speed = 1.f;
 
 	player_hud_motion_container* m_hand_motions;
 	MotionID m_active_hand_motion;
+	shared_str m_active_hand_alias;
 	CBlend* m_active_hand_blend;
 	u32 m_active_hand_generation;
 
-	attachable_hud_item(player_hud* pparent) : m_parent(pparent), m_upd_firedeps_frame(u32(-1)), m_parent_hud_item(nullptr),
-		m_model(nullptr), m_attach_place_idx(0), m_active_hand_blend(nullptr), m_active_hand_generation(0) {
+	attachable_hud_item(player_hud* pparent)
+		: m_parent(pparent),
+		  m_upd_firedeps_frame(u32(-1)),
+		  m_parent_hud_item(nullptr),
+		  m_model(nullptr),
+		  m_attach_place_idx(0),
+		  m_attach_offset(Fidentity),
+		  m_item_transform(Fidentity),
+		  m_item_transform_prev(Fidentity),
+		  m_measures(),
+		  m_hand_motions(nullptr),
+		  m_active_hand_blend(nullptr),
+		  m_active_hand_generation(0)
+	{
 	}
 	~attachable_hud_item();
 	void load(const shared_str& sect_name);
 	void update_attach_offset();
 	void update(bool bForce);
+	void update_attachments_xform();
 	void setup_firedeps(firedeps& fd);
 	void render(IDSGraphManager* DM);
 	void render_item_ui();
@@ -390,7 +516,7 @@ struct attachable_hud_item
 	//props
 	u32 m_upd_firedeps_frame;
 	void tune(Ivector values);
-	u32 anim_play(const shared_str& anim_name, BOOL bMixIn, const CMotionDef*& md, u8& rnd, float speed = 0, bool bMixIn2 = true);
+	u32 anim_play(const shared_str& anim_name, BOOL bMixIn, const CMotionDef*& md, u8& rnd, float& speed, bool bMixIn2 = true);
 };
 
 class player_hud
@@ -404,7 +530,7 @@ public:
 	void load_default() { load("actor_hud_05", true); };
 	void update(const Fmatrix& trans);
 	void updateMovementLayerState();
-	void StopScriptAnim();
+	void StopScriptAnim(bool forced = false);
 	void create_script_anim_item_model(LPCSTR section);
 	void delete_script_anim_item_model();
 	void PlayBlendAnm(LPCSTR name, u8 part = 0, float speed = 1.f, float power = 1.f, bool bLooped = true, bool no_restart = false,
@@ -412,6 +538,9 @@ public:
 	void StopBlendAnm(LPCSTR name, bool bForce = false);
 	void StopAllBlendAnms(bool bForce);
 	float SetBlendAnmTime(LPCSTR name, float time);
+	void set_current_blend_falloff(u8 part, float falloff);
+	void set_hand_pose(u8 hand, LPCSTR sect, LPCSTR anm, float accrue = 0.f, float falloff = 0.f, bool mixin = true);
+	void clear_hand_pose(u8 hand, float accrue = 0.f, float falloff = 0.f);
 	void render_hud(IDSGraphManager* DM);
 	void render_item_ui();
 	bool render_item_ui_query();
@@ -419,11 +548,24 @@ public:
 	u32 script_anim_play(u8 hand, LPCSTR itm_name, LPCSTR anm_name, bool bMixIn = true, float speed = 1.f,
 		float bodycam_lowering_influence = 1.f);
 	const shared_str& section_name() const { return m_sect_name; }
+	bool set_hands_visuals(LPCSTR right_visual, LPCSTR left_visual);
+	bool SetBareHands(LPCSTR section);
+	const shared_str& bare_hands_section() const { return m_bare_hands_sect; }
+	bool bare_hands_active() const;
 	void OnFrame();
 	void net_Relcase(CObject* obj);
 
 	u8 script_anim_part;
+	// the part of the last script motion, kept while the offset blends back out
+	u8 script_anim_last_part;
+	bool script_anim_keep_freelook[2];
+	hud_offset m_hud_offsets[2];
+	hud_sway m_hud_sway[2];
+	hud_sway_params m_hud_sway_hands;
+	shared_str m_hud_sway_hands_sect;
 	Fvector script_anim_offset[2];
+	shared_str script_anim_section;
+	shared_str script_anim_name;
 	u32 script_anim_end;
 	float script_anim_offset_factor;
 	float script_anim_bodycam_lowering_influence;
@@ -431,10 +573,14 @@ public:
 	bool script_anim_item_attached;
 	bool script_override_arms;
 	bool script_anim_lead_gun;
+	float script_anim_lock_camera;
+	float script_anim_lock_camera_target;
+	float script_anim_lock_camera_time;
 	IKinematicsAnimated* script_anim_item_model;
 	Fvector item_pos[2];
 	Fmatrix m_item_pos;
 	u8 m_attach_idx;
+	bool override_hand_pose[2];
 
 	//Movement animation layers: 0 = aim_walk, 1 = aim_crouch, 2 = crouch, 3 = walk, 4 = run, 5 = sprint
 	xr_vector<movement_layer*> m_movement_layers;
@@ -470,7 +616,8 @@ public:
     HudActionState ReferenceActionStatus() const;
     player_hud_motion* ReferenceSelectActionMotion(attachable_hud_item&,player_hud_motion*);
     bool ReferenceActionBlending() const;
-	void set_part_cycle_time(u8 part, float time);
+	void re_sync_hand(bool left, float accrue = 0.f, float falloff = 0.f);
+	void set_part_cycle_time(u8 part, float time, float set_time = 0.f);
 	void set_part_cycle_speed(u8 part, float speed);
 	void DumpAuthoredMotionProfile() const;
     void ResetReferenceHost();
@@ -481,8 +628,8 @@ public:
     bool EngineAdsCameraFromWeapon(unsigned zoomType,Fmatrix& result);
     void RefreshReferenceEquipment();
 
-    CActor* ReferenceActor() const { return m_reference_actor; }
-    BodycamReference::EngineCharacterHost* ReferenceHost() const { return m_reference_host; }
+    CActor* ReferenceActor() const;
+    BodycamReference::EngineCharacterHost* ReferenceHost() const;
     bool ReferenceOwnsMotion(const CHudItem* item=nullptr) const;
     void ReferenceSelectPlayedAction(std::uint64_t motion,const char* alias);
     bool ReferenceMouse(int dx,int dy);
@@ -493,6 +640,20 @@ public:
 	void detach_item(CHudItem* item);
 
 	bool allow_script_anim();
+	int script_anim_blocked_reason();
+	bool need_blend_anm(u8 part);
+
+	void StopBlendAnmFade(LPCSTR name, bool bForce, float fade_time);
+	bool BlendAnmState(LPCSTR name, bool& active, float& blend);
+
+	void SetHudOffset(u8 part, const Fvector& pos, const Fvector& rot, float fade_time);
+	void ClearHudOffset(u8 part, float fade_time);
+	void SetScriptAnimFreelook(u8 part, bool keep);
+	void SetHudSway(u8 part, float hands, float item, float own);
+	void SetHudSwaySection(u8 part, LPCSTR section);
+	void ClearHudSway(u8 part);
+	bool hud_sway_active(u8 hand) const;
+	void update_hud_sway(const Fmatrix& base, const bool* hands, Fmatrix& trans, Fmatrix& trans_2);
 
 	void detach_all_items()
 	{
@@ -502,23 +663,25 @@ public:
 		m_attached_items[SCOPE_ATTACH_IDX] = NULL;
 	};
 
-	Fmatrix m_transform;
-	Fmatrix m_transform_2;
+	Fmatrix m_transform, m_transform_prev;
+	Fmatrix m_transform_2, m_transform_2_prev;
 
 	Fmatrix m_attach_offset;
 	Fmatrix m_attach_offset_2;
 
 	void calc_transform(u16 attach_slot_idx, const Fmatrix& offset, Fmatrix& result, bool leadGun = false);
 	void tune(Ivector values);
-	u32 motion_length(const MotionID& M, const CMotionDef*& md, float speed);
+	u32 motion_length(const MotionID& M, const CMotionDef*& md, float speed, bool ignore_stop_at_end = false);
 	u32 motion_length_script(LPCSTR section, LPCSTR anm_name, float speed);
-	u32 motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md);
+	u32 motion_length(const shared_str& anim_name, const shared_str& hud_name, const CMotionDef*& md, u8 anim_idx = 0, bool ignore_stop_at_end = false);
+	bool motion_is_stop_at_end(const shared_str& anim_name, const shared_str& hud_name);
 	void OnMovementChanged(ACTOR_DEFS::EMoveCommand cmd);
 	bool inertion_allowed();
 
 private:
 	struct HudPoseFrame
 	{
+		Fmatrix camera;
 		CWeapon* weapon = nullptr;
 		Fmatrix left_item_hand_relative;
 		Fmatrix script_item_hand_relative;
@@ -531,8 +694,22 @@ private:
         u16 reference_hand_bone = u16(-1);
         Fmatrix reference_hand_grip;
 	};
+	// F8: sets this frame's HUD origin to the camera and returns the camera in the HUD frame.
+	Fmatrix begin_hud_frame(const Fmatrix& camera);
 	void prepare_hud_pose(const Fmatrix& camera, HudPoseFrame& frame);
 	void finalize_hud_pose(const HudPoseFrame& frame);
+	// Bodycam (bodycam_hud_playback.cpp)
+	static Fmatrix NativeHudLayerInfluence(const Fmatrix& transform, float weight);
+	static Fmatrix ClassicAdsLean(const Fmatrix& base, const Fmatrix& layer, const Fmatrix& camera, float ads);
+	// pip (svp_weapon.cpp)
+	void LogSvpAssembly(CWeapon* wep);
+	void ApplySvpAdsPlacement(CWeapon* wep, const Fmatrix& camera);
+	// The mode request under which the scope effects profile failed to load (svp_scope_effects.cpp).
+	std::optional<std::uint64_t> m_svp_effects_failed_request;
+	void setup_hands(const shared_str& player_hud_sect, bool b_reload);
+	void notify_hands_changed(const shared_str& prev_sect);
+	void update_bare_hands();
+	u8 bare_hands_idle_kind();
 	const Fvector attach_rot(u8 part) const;
 	const Fvector attach_pos(u8 part) const;
 	u16 left_hand_bone() const;
@@ -540,22 +717,18 @@ private:
 		Fmatrix& hand_relative) const;
 	bool compose_left_hand_attachment(const Fmatrix& hand_relative, Fmatrix& result) const;
 	shared_str m_sect_name;
+	shared_str m_bare_hands_sect;
+	player_hud_motion_container* m_bare_hands_motions;
+	u8 m_bare_hands_idle;
+	bool m_bare_hands_live;
+	bool m_bare_hands_replay;
 	xr_vector<u16> m_ancors;
 	u16 m_left_hand_bone = BI_NONE;
 	attachable_hud_item* m_attached_items[3];
 	static void _BCL FingerCallback(CBoneInstance* B);
 	Bodycam::HudArms* m_bodycam_hud_arms = nullptr;
-    BodycamReference::EngineCharacterHost* m_reference_host = nullptr;
-    CActor* m_reference_actor = nullptr;
+    std::unique_ptr<BodycamReference::HudReferenceState> m_reference;
     friend class BodycamReference::EngineFrameAdapter;
-    bool m_reference_profile_attempted = false;
-    // The mode request under which a Reference frame failed; Reference starts again on the next request.
-    std::optional<std::uint64_t> m_reference_failed_request;
-    // The mode request under which the scope effects profile failed to load.
-    std::optional<std::uint64_t> m_reference_optics_failed_request;
-    Fmatrix m_engine_ads_sample_gun;
-    std::string m_engine_ads_sample_motion,m_reference_pose_aim_motion;
-    Fmatrix m_reference_last_aim,m_reference_last_canted;
 
 public:
 	IKinematicsAnimated* m_model;
@@ -571,6 +744,29 @@ public:
 	float m_adjust_scale;
 	bool m_adjust_mode;
 	u16 m_edit_bone;
+	xr_pair<Fmatrix, bool> m_ik_transforms[8];
+
+	// Lua supplies the left-hand target; both arms are finalized after HUD layers.
+	void finalize_hands_ik();
+	void solve_hand_ik(int arm);
+	// Script hand numbering: 0 right, 1 left, 2 both (setter only).
+	void set_arm_ik_enabled(u8 hand, bool enabled);
+	u32 m_ik_frame = u32(-1);
+	struct ArmIK
+	{
+		bool enabled = false;
+		bool initialized = false;
+		Fmatrix wrist_from_forearm;
+		Fmatrix hand_from_forearm;
+		Fvector animation_pole_direction;
+		bool animation_pole_direction_valid = false;
+		u16 bones[4];
+		float lengths[3];
+		Fvector pole;
+	};
+	ArmIK m_arm_ik[2]; // Left, right.
+	Fmatrix m_ik_shoulder_reference[2]; // Camera + idle HUD offset + model attachment, left/right.
+	void update_ik_shoulder_reference(const Fmatrix& camera);
 
 	void reset_thumb(bool bForce)
 	{
@@ -604,3 +800,7 @@ public:
 };
 
 extern player_hud* g_player_hud;
+
+// -1 follows the console flag, 0 forces the movement blend off, 1 forces it on
+extern int g_blend_move_anims_override;
+bool blend_move_anims_enabled();

@@ -6,7 +6,8 @@ namespace BodycamReference
 struct AuthoredChannelData
 {
 	unsigned width = 3;
-	bool quaternion = false, step = false;
+	bool quaternion = false;
+	bool step = false;
 	std::vector<float> times, values;
 };
 // A keyframe track. Keys and results are float; interpolation and quaternion maths run in double.

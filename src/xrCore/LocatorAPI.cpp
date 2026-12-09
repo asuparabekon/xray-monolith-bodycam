@@ -9,13 +9,99 @@
 #include <direct.h>
 #include <fcntl.h>
 #include <sys\stat.h>
-#define _SILENCE_EXPERIMENTAL_FILESYSTEM_DEPRECATION_WARNING
-#include <experimental\filesystem>
+#include <filesystem>
 #pragma warning(default:4995)
 
 #include "FS_internal.h"
 #include "stream_reader.h"
 #include "file_stream_reader.h"
+#include "fs_startup_cache.h"
+#include "fs_fresh_listing.h"
+#include <fstream>
+#include "perf_slow_event.h"
+
+namespace
+{
+using startup_directory_cache = fs_startup::directory_cache<_finddata_t>;
+thread_local startup_directory_cache* startup_enumeration = nullptr;
+thread_local fs_startup::fresh_listing<_finddata_t>* startup_fresh = nullptr;
+struct fs_scan_work
+{
+	double enumeration_ms = 0;
+	unsigned directories = 0;
+	unsigned entries = 0;
+	unsigned checked_entries = 0;
+};
+thread_local fs_scan_work* active_scan_work = nullptr;
+
+// Bounded THM reads are used only under Wine, where they measurably cut THM startup
+// time and physical I/O; native Windows keeps the mapped reader. -no_thm_random_reads disables them.
+bool use_thm_random_reads()
+{
+	static const bool enabled = []
+	{
+		if (strstr(Core.Params, "-no_thm_random_reads"))
+			return false;
+		HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+		return ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+	}();
+	return enabled;
+}
+
+struct startup_cache_binding
+{
+	startup_directory_cache cache;
+	startup_directory_cache* previous;
+	fs_startup::fresh_listing<_finddata_t> fresh;
+	fs_startup::fresh_listing<_finddata_t>* previous_fresh;
+	explicit startup_cache_binding(bool enabled) : previous(startup_enumeration), previous_fresh(startup_fresh)
+	{
+		startup_enumeration = enabled ? &cache : nullptr;
+		startup_fresh = nullptr;
+		if (enabled && strstr(Core.Params, "-perf_fs_fresh"))
+		{
+			char path[4096] = {};
+			char nonce[64] = {};
+			const DWORD plen = GetEnvironmentVariableA("XR_PERF_FS_MANIFEST", path, sizeof(path));
+			const DWORD nlen = GetEnvironmentVariableA("XR_PERF_FS_NONCE", nonce, sizeof(nonce));
+			FILETIME ft;
+			GetSystemTimeAsFileTime(&ft);
+			ULARGE_INTEGER ticks;
+			ticks.LowPart = ft.dwLowDateTime;
+			ticks.HighPart = ft.dwHighDateTime;
+			const uint64_t now_ms = (ticks.QuadPart - 116444736000000000ULL) / 10000;
+			bool loaded = false;
+			try
+			{
+				if (plen && plen < sizeof(path) && nlen == 32)
+				{
+					std::ifstream input(path, std::ios::binary);
+					loaded = input && fresh.load(input, nonce, now_ms);
+					input.close();
+					char discard[4] = {};
+					if (loaded && GetEnvironmentVariableA("XR_PERF_FS_DELETE_ON_READ", discard, sizeof(discard)) == 1 && discard[0] == '1')
+						Msg("[FS-FRESH] one-use snapshot removed=%u", unsigned(DeleteFileA(path) != FALSE));
+				}
+			}
+			catch (const std::exception&)
+			{
+				loaded = false;
+			}
+			if (loaded)
+				startup_fresh = &fresh;
+			Msg("[FS-FRESH] snapshot=%s directories=%u", loaded ? "accepted" : "unavailable; normal enumeration",
+				unsigned(fresh.directories()));
+		}
+	}
+	~startup_cache_binding()
+	{
+		if (startup_fresh == &fresh)
+			Msg("[FS-FRESH] directory hits=%u", unsigned(fresh.hits));
+		startup_fresh = previous_fresh;
+		startup_enumeration = previous;
+	}
+};
+}
 
 const u32 BIG_FILE_READER_WINDOW_SIZE = 1024 * 1024;
 
@@ -35,7 +121,7 @@ CLocatorAPI* xr_FS = NULL;
 # define FSLTX "fsgame.ltx"
 #endif
 
-std::experimental::filesystem::path fsRoot;
+std::filesystem::path fsRoot;
 
 struct _open_file
 {
@@ -49,84 +135,15 @@ struct _open_file
 	u32 _used;
 };
 
-template <typename T>
-struct eq_pointer;
-
-template <>
-struct eq_pointer<IReader>
-{
-	IReader* _val;
-
-	eq_pointer(IReader* p) : _val(p)
-	{
-	}
-
-	bool operator ()(_open_file& itm)
-	{
-		return (_val == itm._reader);
-	}
-};
-
-template <>
-struct eq_pointer<CStreamReader>
-{
-	CStreamReader* _val;
-
-	eq_pointer(CStreamReader* p) : _val(p)
-	{
-	}
-
-	bool operator ()(_open_file& itm)
-	{
-		return (_val == itm._stream_reader);
-	}
-};
-
-struct eq_fname_free
-{
-	shared_str _val;
-	eq_fname_free(shared_str s) { _val = s; }
-
-	bool operator ()(_open_file& itm)
-	{
-		return (_val == itm._fn && itm._reader == NULL);
-	}
-};
-
-struct eq_fname_check
-{
-	shared_str _val;
-	eq_fname_check(shared_str s) { _val = s; }
-
-	bool operator ()(_open_file& itm)
-	{
-		return (_val == itm._fn && itm._reader != NULL);
-	}
-};
-
 XRCORE_API xr_vector<_open_file> g_open_files;
 static xrCriticalSection g_open_files_lock;
 
-void _check_open_file(const shared_str& _fname)
-{
-	xr_vector<_open_file>::iterator it = std::find_if(g_open_files.begin(), g_open_files.end(), eq_fname_check(_fname));
-	if (it != g_open_files.end())
-		Log("file opened at least twice", _fname.c_str());
-}
+// Indexes beside g_open_files (which keeps its order for _dump_open_files), so opens and closes do not scan
+// the whole list: positions per file name in vector order, and the position holding each open reader.
+static xr_unordered_map<const void*, xr_vector<u32>> g_open_files_by_name;
+static xr_unordered_map<const void*, u32> g_open_files_by_reader;
 
-_open_file& find_free_item(const shared_str& _fname)
-{
-	xr_vector<_open_file>::iterator it = std::find_if(g_open_files.begin(), g_open_files.end(), eq_fname_free(_fname));
-	if (it == g_open_files.end())
-	{
-		g_open_files.resize(g_open_files.size() + 1);
-		_open_file& _of = g_open_files.back();
-		_of._fn = _fname;
-		_of._used = 0;
-		return _of;
-	}
-	return *it;
-}
+static const void* open_file_key(const shared_str& name) { return name.c_str(); }
 
 void setup_reader(CStreamReader* _r, _open_file& _of)
 {
@@ -144,11 +161,31 @@ void _register_open_file(T* _r, LPCSTR _fname)
 	g_open_files_lock.Enter();
 
 	shared_str f = _fname;
-	_check_open_file(f);
+	xr_vector<u32>& positions = g_open_files_by_name[open_file_key(f)];
+	u32 free_position = u32(-1);
+	bool already_open = false;
+	for (u32 position : positions)
+	{
+		if (g_open_files[position]._reader != NULL)
+			already_open = true;
+		else if (free_position == u32(-1))
+			free_position = position;
+	}
+	if (already_open)
+		Log("file opened at least twice", f.c_str());
+	if (free_position == u32(-1))
+	{
+		free_position = u32(g_open_files.size());
+		g_open_files.resize(g_open_files.size() + 1);
+		g_open_files.back()._fn = f;
+		g_open_files.back()._used = 0;
+		positions.push_back(free_position);
+	}
 
-	_open_file& _of = find_free_item(_fname);
+	_open_file& _of = g_open_files[free_position];
 	setup_reader(_r, _of);
 	_of._used += 1;
+	g_open_files_by_reader[_r] = free_position;
 
 	g_open_files_lock.Leave();
 }
@@ -158,10 +195,13 @@ void _unregister_open_file(T* _r)
 {
 	g_open_files_lock.Enter();
 
-	xr_vector<_open_file>::iterator it = std::find_if(g_open_files.begin(), g_open_files.end(), eq_pointer<T>(_r));
-	VERIFY(it != g_open_files.end());
-	_open_file& _of = *it;
-	_of._reader = NULL;
+	auto it = g_open_files_by_reader.find(_r);
+	VERIFY(it != g_open_files_by_reader.end());
+	if (it != g_open_files_by_reader.end())
+	{
+		g_open_files[it->second]._reader = NULL;
+		g_open_files_by_reader.erase(it);
+	}
 	g_open_files_lock.Leave();
 }
 
@@ -239,36 +279,43 @@ void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real
 	desc.modif = modif & (~u32(0x3));
 	// Msg("registering file %s - %d", name, size_real);
 	// if file already exist - update info
-	files_it I = m_files.find(desc);
-	if (I != m_files.end())
+	check_pathes();
+	// Keep file and parent-folder registration atomic. Do not call exist()
+	// here: it would acquire this nonrecursive SRW lock again.
+	xrSRWLockGuard guard(m_files_lock);
 	{
-		//. Msg("-- file already scanned [%s]", I->name);
-		desc.name = I->name;
+		files_it I = m_files.find(desc);
+		if (I != m_files.end())
+		{
+			//. Msg("-- file already scanned [%s]", I->name);
+			desc.name = I->name;
 
-		// sad but true, performance option
-		// correct way is to erase and then insert new record:
-		const_cast<file&>(*I) = desc;
-		return;
-	}
-	else
-	{
-		desc.name = xr_strdup(desc.name);
-	}
+			// sad but true, performance option
+			// correct way is to erase and then insert new record:
+			const_cast<file&>(*I) = desc;
+			return;
+		}
+		else
+		{
+			desc.name = xr_strdup(desc.name);
+		}
 
-	// otherwise insert file
-	m_files.insert(desc);
+		// otherwise insert file
+		m_files.insert(desc);
+	}
 
 	// Try to register folder(s)
 	string_path temp;
-	xr_strcpy(temp, sizeof(temp), desc.name);
+	xr_strcpy(temp, sizeof(temp), temp_file_name);
 	string_path path;
 	string_path folder;
 	u32 vfs_id = vfs;
+	const bool init = !m_Flags.is(flReady);
 	while (temp[0] && temp[1])
 	{
 		_splitpath(temp, path, folder, 0, 0);
 		xr_strcat(path, folder);
-		if (!exist(path))
+		if (file_find_it_nolock(path) == m_files.end())
 		{
 			desc.name = xr_strdup(path);
 			desc.vfs = vfs_id;
@@ -276,10 +323,11 @@ void CLocatorAPI::Register(LPCSTR name, u32 vfs, u32 crc, u32 ptr, u32 size_real
 			desc.size_real = 0;
 			desc.size_compressed = 0;
 			desc.modif = u32(-1);
-			std::pair<files_it, bool> I = m_files.insert(desc);
-
-			R_ASSERT(I.second);
+			m_files.insert(desc);
 		}
+		// during FS init every registered folder already has its parents (later, file_rename and unloads can break that)
+		else if (init && xr_strcmp(path, temp_file_name))
+			break;
 		xr_strcpy(temp, sizeof(temp), path);
 		if (xr_strlen(temp)) temp[xr_strlen(temp) - 1] = 0;
 		vfs_id = 0xffffffff;
@@ -445,15 +493,16 @@ void CLocatorAPI::archive::open()
 	hSrcFile = CreateFile(*path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
 	R_ASSERT(hSrcFile != INVALID_HANDLE_VALUE);
 	hSrcMap = CreateFileMapping(hSrcFile, 0, PAGE_READONLY, 0, 0, 0);
-	R_ASSERT(hSrcMap != INVALID_HANDLE_VALUE);
+	R_ASSERT(hSrcMap != NULL);
+	mapping = xr_make_shared_with_deleter(hSrcMap, [](void* handle) { CloseHandle(handle); });
 	size = GetFileSize(hSrcFile, 0);
 	R_ASSERT(size > 0);
 }
 
 void CLocatorAPI::archive::close()
 {
-	CloseHandle(hSrcMap);
 	hSrcMap = NULL;
+	mapping.reset();
 	CloseHandle(hSrcFile);
 	hSrcFile = NULL;
 }
@@ -467,7 +516,10 @@ void CLocatorAPI::ProcessArchive(LPCSTR _path)
 		if (it->path == path)
 			return;
 
-	m_archives.push_back(archive());
+	{
+		xrSRWLockGuard guard(m_files_lock);
+		m_archives.push_back(archive());
+	}
 	archive& A = m_archives.back();
 	A.vfs_idx = m_archives.size() - 1;
 	A.path = path;
@@ -498,22 +550,33 @@ void CLocatorAPI::ProcessArchive(LPCSTR _path)
 
 void CLocatorAPI::unload_archive(CLocatorAPI::archive& A)
 {
-	files_it I = m_files.begin();
-	for (; I != m_files.end(); ++I)
+	xr_vector<LPSTR> removed;
 	{
-		const file& entry = *I;
-		if (entry.vfs == A.vfs_idx)
+		xrSRWLockGuard guard(m_files_lock);
+		files_it I = m_files.begin();
+		while (I != m_files.end())
 		{
-#ifndef MASTER_GOLD
-            Msg("unregistering file [%s]", I->name);
-#endif // #ifndef MASTER_GOLD
-			char* str = LPSTR(I->name);
-			xr_free(str);
-			m_files.erase(I);
-			break;
+			if (I->vfs == A.vfs_idx)
+			{
+				removed.push_back(LPSTR(I->name));
+				I = m_files.erase(I);
+			}
+			else
+			{
+				++I;
+			}
 		}
+		// In-flight opens and streams retain shared ownership of the mapping.
+		A.close();
 	}
-	A.close();
+	// Logging and freeing names need not block every file lookup.
+	for (LPSTR name : removed)
+	{
+#ifndef MASTER_GOLD
+        Msg("unregistering file [%s]", name);
+#endif // #ifndef MASTER_GOLD
+		xr_free(name);
+	}
 }
 
 bool CLocatorAPI::load_all_unloaded_archives()
@@ -595,54 +658,142 @@ bool ignore_path(const char* _path)
 		return true;
 }
 
+// the conversion _findfirst does
+static __time64_t filetime_to_time_t(const FILETIME& ft)
+{
+	if (!ft.dwLowDateTime && !ft.dwHighDateTime)
+		return -1;
+	SYSTEMTIME utc, local;
+	if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local))
+		return -1;
+	tm t = {};
+	t.tm_year = local.wYear - 1900;
+	t.tm_mon = local.wMonth - 1;
+	t.tm_mday = local.wDay;
+	t.tm_hour = local.wHour;
+	t.tm_min = local.wMinute;
+	t.tm_sec = local.wSecond;
+	t.tm_isdst = -1;
+	return _mktime64(&t);
+}
+
 bool CLocatorAPI::Recurse(const char* path)
 {
-	string_path scanPath;
-	xr_strcpy(scanPath, sizeof(scanPath), path);
-	xr_strcat(scanPath, ".xrignore");
-	struct stat buffer;
-	if (!stat(scanPath, &buffer))
-		return true;
-	xr_strcpy(scanPath, sizeof(scanPath), path);
-	xr_strcat(scanPath, "*.*");
-	_finddata_t findData;
-	intptr_t handle = _findfirst(scanPath, &findData);
-	if (handle == -1)
-		return false;
+	const size_t archives = m_archives.size();
+	CTimer enum_timer;
+	if (active_scan_work)
+		enum_timer.Start();
+	// Appdata (logs, saves, generated files) must retain live enumeration.
+	const bool cacheable = startup_enumeration && strstr(path, "\\gamedata\\");
+	const auto* cached = cacheable ? startup_enumeration->find(path) : nullptr;
 	rec_files.reserve(256);
-	size_t oldSize = rec_files.size();
-	intptr_t done = handle;
-	while (done != -1)
+	const size_t oldSize = rec_files.size();
+	if (cached)
+		rec_files.insert(rec_files.end(), cached->begin(), cached->end());
+	else
 	{
-		string1024 fullPath;
-		bool ignore = false;
-		if (m_Flags.test(flNeedCheck))
+		// Directories missing from the fresh listing and live appdata keep the original scan.
+		const char* relative = strstr(path, "\\gamedata\\");
+		const auto* fresh_entries =
+			startup_fresh && relative && !m_Flags.test(flNeedCheck) ? startup_fresh->find(relative + 1) : nullptr;
+		if (fresh_entries)
 		{
-			xr_strcpy(fullPath, sizeof(fullPath), path);
-			xr_strcat(fullPath, findData.name);
-			ignore = ignore_name(findData.name) || ignore_path(fullPath);
+			string_path scanPath;
+			xr_strcpy(scanPath, sizeof(scanPath), path);
+			xr_strcat(scanPath, ".xrignore");
+			struct stat buffer;
+			if (!stat(scanPath, &buffer))
+				return true;
+			rec_files.insert(rec_files.end(), fresh_entries->begin(), fresh_entries->end());
 		}
 		else
 		{
-			ignore = ignore_name(findData.name);
+			string_path scanPath;
+			xr_strcpy(scanPath, sizeof(scanPath), path);
+			xr_strcat(scanPath, "*.*");
+			// FindExInfoBasic (no short names) + large fetch list faster than _findfirst, mostly through a virtual file system
+			_finddata_t findData;
+			WIN32_FIND_DATAA fd;
+			HANDLE handle = FindFirstFileExA(scanPath, FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+			if (handle == INVALID_HANDLE_VALUE)
+				return false;
+			bool xrignore = false;
+			BOOL more = TRUE;
+			while (more)
+			{
+				if (0 == _stricmp(fd.cFileName, ".xrignore"))
+				{
+					xrignore = true;
+					break;
+				}
+				findData.attrib = (fd.dwFileAttributes == FILE_ATTRIBUTE_NORMAL) ? 0 : fd.dwFileAttributes;
+				findData.size = fd.nFileSizeLow;
+				findData.time_write = filetime_to_time_t(fd.ftLastWriteTime);
+				xr_strcpy(findData.name, sizeof(findData.name), fd.cFileName);
+				string1024 fullPath;
+				bool ignore = false;
+				if (m_Flags.test(flNeedCheck))
+				{
+					xr_strcpy(fullPath, sizeof(fullPath), path);
+					xr_strcat(fullPath, findData.name);
+					if (active_scan_work)
+						++active_scan_work->checked_entries;
+					ignore = ignore_name(findData.name) || ignore_path(fullPath);
+				}
+				else
+					ignore = ignore_name(findData.name);
+				if (!ignore)
+					rec_files.push_back(findData);
+				more = FindNextFileA(handle, &fd);
+			}
+			FindClose(handle);
+			if (xrignore)
+			{
+				rec_files.erase(rec_files.begin() + oldSize, rec_files.end());
+				return true;
+			}
 		}
-		if (!ignore)
-			rec_files.push_back(findData);
-		done = _findnext(handle, &findData);
+		std::sort(rec_files.begin() + oldSize, rec_files.end(), pred_str_ff);
+		if (cacheable)
+			startup_enumeration->store(path, rec_files.begin() + oldSize, rec_files.end());
 	}
-	_findclose(handle);
-	size_t newSize = rec_files.size();
+	const size_t newSize = rec_files.size();
+	if (active_scan_work)
+	{
+		active_scan_work->enumeration_ms += enum_timer.GetElapsed_ms_f();
+		++active_scan_work->directories;
+		active_scan_work->entries += unsigned(newSize - oldSize);
+	}
 	if (newSize > oldSize)
 	{
-		std::sort(rec_files.begin() + oldSize, rec_files.end(), pred_str_ff);
-		for (size_t i = oldSize; i < newSize; i++)
+		for (size_t i = oldSize; i < newSize; ++i)
 			ProcessOne(path, rec_files[i]);
 		rec_files.erase(rec_files.begin() + oldSize, rec_files.end());
 	}
 	// insert self
 	if (path && path[0] != 0)
 		Register(path, 0xffffffff, 0, 0, 0, 0, 0);
+	if (!bNoRecurse && !m_Flags.is(flReady))
+		m_init_scanned[path] = archives;
 	return true;
+}
+
+// true if an archive with index >= first_archive registered a file or folder under path (loose files then need a rescan to win again)
+bool CLocatorAPI::archives_touch(LPCSTR path, size_t first_archive)
+{
+	if (first_archive >= m_archives.size())
+		return false;
+	string_path prefix;
+	xr_strcpy(prefix, sizeof(prefix), path);
+	xr_strlwr(prefix);
+	const size_t len = xr_strlen(prefix);
+	file desc;
+	desc.name = prefix;
+	xrSRWLockGuard guard(m_files_lock, true);
+	for (files_it it = m_files.lower_bound(desc); it != m_files.end() && 0 == strncmp(it->name, prefix, len); ++it)
+		if (it->vfs != 0xffffffff && it->vfs >= first_archive)
+			return true;
+	return false;
 }
 
 bool file_handle_internal(LPCSTR file_name, u32& size, int& file_handle);
@@ -665,7 +816,6 @@ void* FileDownload(LPCSTR file_name, const int& file_handle, u32& file_size);
 
 static void searchForFsltx(const char* fs_name, string_path& fsltxPath)
 {
-	//#TODO: Update code, when std::filesystem is out (not much work, standards don't change dramatically)
 	const char* realFsltxName = nullptr;
 	if (fs_name)
 	{
@@ -677,18 +827,18 @@ static void searchForFsltx(const char* fs_name, string_path& fsltxPath)
 	}
 
 	//try in working dir
-	if (std::experimental::filesystem::exists(realFsltxName))
+	if (std::filesystem::exists(realFsltxName))
 	{
 		xr_strcpy(fsltxPath, realFsltxName);
 		return;
 	}
 
-	auto tryPathFunc = [realFsltxName](std::experimental::filesystem::path possibleLocationFsltx,
+	auto tryPathFunc = [realFsltxName](std::filesystem::path possibleLocationFsltx,
 	                                   string_path& fsltxPath) -> bool
 	{
 		possibleLocationFsltx.append(realFsltxName);
 
-		if (std::experimental::filesystem::exists(possibleLocationFsltx))
+		if (std::filesystem::exists(possibleLocationFsltx))
 		{
 			xr_strcpy(fsltxPath, possibleLocationFsltx.generic_string().c_str());
 			return true;
@@ -703,7 +853,7 @@ static void searchForFsltx(const char* fs_name, string_path& fsltxPath)
 	if (tryPathFunc(Core.ApplicationPath, fsltxPath)) return;
 
 	//parent directory again
-	std::experimental::filesystem::path test_path;
+	std::filesystem::path test_path;
 	test_path.assign(Core.ApplicationPath);
 	test_path.append("../");
 
@@ -719,7 +869,7 @@ IReader* CLocatorAPI::setup_fs_ltx(LPCSTR fs_name)
 	              make_string("Cannot find fsltx file: \"%s\"\nCheck your working directory", fs_name));
 	xr_strlwr(fs_path);
 	fsRoot = fs_path;
-	fsRoot = std::experimental::filesystem::absolute(fsRoot);
+	fsRoot = std::filesystem::absolute(fsRoot);
 	fsRoot = fsRoot.parent_path();
 
 	Msg("using fs-ltx %s", fs_path);
@@ -748,6 +898,9 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR target_folder, LPCSTR fs_name)
 {
 	char _delimiter = '|'; //','
 	if (m_Flags.is(flReady))return;
+	// Reuse immutable gamedata directory listings only during this initialization.
+	// -no_fs_startup_cache is for tools that mutate gamedata while the index is built.
+	startup_cache_binding enumeration_cache(strstr(Core.Params, "-no_fs_startup_cache") == nullptr);
 	CTimer t;
 	t.Start();
 	Log("Initializing File System...");
@@ -828,7 +981,29 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR target_folder, LPCSTR fs_name)
 
 			FS_Path* P = new FS_Path((p_it != pathes.end()) ? p_it->second->m_Path : root, lp_add, lp_def, lp_capt, fl);
 			bNoRecurse = !(fl & FS_Path::flRecurse);
-			Recurse(P->m_Path);
+			const bool trace_scan = perf_capture::enabled();
+			const size_t files_before = m_files.size();
+			const size_t archives_before = m_archives.size();
+			CTimer scan_timer;
+			if (trace_scan)
+				scan_timer.Start();
+			fs_scan_work work;
+			fs_scan_work* previous_work = active_scan_work;
+			if (trace_scan)
+				active_scan_work = &work;
+			// a folder already scanned recursively is not scanned again, unless an archive registered since its scan began has entries under it
+			auto scanned = m_init_scanned.find(P->m_Path);
+			if (scanned == m_init_scanned.end() || archives_touch(P->m_Path, scanned->second))
+				Recurse(P->m_Path);
+			active_scan_work = previous_work;
+			if (trace_scan)
+			{
+				Msg("[PERF-FS-WORK] alias=%s enumeration_ms=%.3f directories=%u entries=%u checked_entries=%u", id, work.enumeration_ms,
+					work.directories, work.entries, work.checked_entries);
+				Msg("[PERF-FS] alias=%s recursive=%d ms=%.3f files=%u->%u archives=%u->%u path=%s", id, !bNoRecurse,
+					scan_timer.GetElapsed_ms_f(), unsigned(files_before), unsigned(m_files.size()), unsigned(archives_before),
+					unsigned(m_archives.size()), P->m_Path);
+			}
 			auto I = pathes.insert(std::make_pair(xr_strdup(id), P));
 #ifndef DEBUG
 			m_Flags.set(flCacheFiles, FALSE);
@@ -839,8 +1014,12 @@ void CLocatorAPI::_initialize(u32 flags, LPCSTR target_folder, LPCSTR fs_name)
 		r_close(pFSltx);
 		R_ASSERT(path_exist("$app_data_root$"));
 	};
+	m_init_scanned.clear();
 
 
+	if (startup_enumeration)
+		Msg("[FS-STARTUP-CACHE] directories=%u hits=%u budgeted_bytes=%u", unsigned(startup_enumeration->directories()),
+			unsigned(startup_enumeration->hits), unsigned(startup_enumeration->bytes()));
 	Msg("File System Ready...");
 	size_t M2 = Memory.mem_usage();
 	Msg("FS: %d files cached %d archives, %lldKb memory used.", m_files.size(), m_archives.size(), (M2 - M1) / 1024);
@@ -878,12 +1057,15 @@ void CLocatorAPI::_destroy()
 {
 	xrLogger::CloseLog();
 
-	for (files_it I = m_files.begin(); I != m_files.end(); I++)
 	{
-		char* str = LPSTR(I->name);
-		xr_free(str);
+		xrSRWLockGuard guard(m_files_lock);
+		for (files_it I = m_files.begin(); I != m_files.end(); I++)
+		{
+			char* str = LPSTR(I->name);
+			xr_free(str);
+		}
+		m_files.clear();
 	}
-	m_files.clear();
 	for (PathPairIt p_it = pathes.begin(); p_it != pathes.end(); p_it++)
 	{
 		char* str = LPSTR(p_it->first);
@@ -901,8 +1083,22 @@ void CLocatorAPI::_destroy()
 
 const CLocatorAPI::file* CLocatorAPI::exist(const char* fn)
 {
-	files_it it = file_find_it(fn);
+	check_pathes();
+	xrSRWLockGuard guard(m_files_lock, true);
+	files_it it = file_find_it_nolock(fn);
 	return (it != m_files.end()) ? &(*it) : 0;
+}
+
+bool CLocatorAPI::file_info(LPCSTR fn, file& info)
+{
+	check_pathes();
+	xrSRWLockGuard guard(m_files_lock, true);
+	files_it it = file_find_it_nolock(fn);
+	if (it == m_files.end())
+		return false;
+	info = *it;
+	info.name = nullptr;
+	return true;
 }
 
 const CLocatorAPI::file* CLocatorAPI::exist(const char* path, const char* name)
@@ -950,6 +1146,7 @@ xr_vector<char*>* CLocatorAPI::file_list_open(const char* _path, u32 flags)
 
 	file desc;
 	desc.name = N;
+	xrSRWLockGuard guard(m_files_lock, true);
 	files_it I = m_files.find(desc);
 	if (I == m_files.end()) return 0;
 
@@ -1011,6 +1208,7 @@ int CLocatorAPI::file_list(FS_FileSet& dest, LPCSTR path, u32 flags, LPCSTR mask
 
 	file desc;
 	desc.name = N;
+	xrSRWLockGuard guard(m_files_lock, true);
 	files_it I = m_files.find(desc);
 	if (I == m_files.end()) return 0;
 
@@ -1095,11 +1293,22 @@ void CLocatorAPI::check_cached_files(LPSTR fname, const u32& fname_size, const f
 
 	string_path fname_in_cache;
 	update_path(fname_in_cache, "$cache$", path_file + len_base);
-	files_it fit = file_find_it(fname_in_cache);
-	if (fit != m_files.end())
+	file cached_desc;
+	bool cached = false;
 	{
-		// use
-		const file& fc = *fit;
+		check_pathes();
+		xrSRWLockGuard guard(m_files_lock, true);
+		files_it fit = file_find_it_nolock(fname_in_cache);
+		if (fit != m_files.end())
+		{
+			cached_desc = *fit;
+			cached_desc.name = fname_in_cache;
+			cached = true;
+		}
+	}
+	if (cached)
+	{
+		const file& fc = cached_desc;
 		if ((fc.size_real == desc.size_real) && (fc.modif == desc.modif))
 		{
 			// use
@@ -1166,21 +1375,50 @@ void CLocatorAPI::file_from_cache(T*& R, LPSTR fname, const u32& fname_size, con
 	file_from_cache_impl(R, fname, desc);
 }
 
-void CLocatorAPI::file_from_archive(IReader*& R, LPCSTR fname, const file& desc)
+void CLocatorAPI::file_from_archive(IReader*& R, LPCSTR fname, const file_open_data& data)
 {
 	// Archived one
-	archive& A = m_archives[desc.vfs];
+	const file& desc = data.desc;
+	// Small uncompressed THMs are read directly under Wine instead of mapping the archive,
+	// which avoids read-ahead amplification. A private handle keeps archive readers' file
+	// positions independent; other files and failed reads use the mapping below.
+	const char* extension = strext(fname);
+	if (extension && !stricmp(extension, ".thm") && use_thm_random_reads() && desc.size_real == desc.size_compressed &&
+		desc.size_compressed > 0 && desc.size_compressed <= 64u * 1024u)
+	{
+		HANDLE handle =
+			CreateFile(data.archive_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+		if (handle != INVALID_HANDLE_VALUE)
+		{
+			u8* packed = xr_alloc<u8>(desc.size_compressed);
+			LARGE_INTEGER position;
+			position.QuadPart = desc.ptr;
+			DWORD bytes_read = 0;
+			const bool read_ok = SetFilePointerEx(handle, position, nullptr, FILE_BEGIN) &&
+				ReadFile(handle, packed, desc.size_compressed, &bytes_read, nullptr) && bytes_read == desc.size_compressed;
+			CloseHandle(handle);
+			if (read_ok)
+			{
+				static std::atomic<bool> reported{ false };
+				if (!reported.exchange(true))
+					Msg("[THM-READFILE] bounded random-access archive reads active");
+				R = xr_new<CTempReader>(packed, desc.size_real, 0);
+				return;
+			}
+			xr_free(packed);
+		}
+	}
 	u32 start = (desc.ptr / dwAllocGranularity) * dwAllocGranularity;
 	u32 end = (desc.ptr + desc.size_compressed) / dwAllocGranularity;
 	if ((desc.ptr + desc.size_compressed) % dwAllocGranularity) end += 1;
 	end *= dwAllocGranularity;
-	if (end > A.size) end = A.size;
+	if (end > data.archive_size) end = data.archive_size;
 	u32 sz = (end - start);
-	u8* ptr = (u8*)MapViewOfFile(A.hSrcMap, FILE_MAP_READ, 0, start, sz);
+	u8* ptr = (u8*)MapViewOfFile(data.mapping.get(), FILE_MAP_READ, 0, start, sz);
 	VERIFY3(ptr, "cannot create file mapping on file", fname);
 
 	string512 temp;
-	xr_sprintf(temp, sizeof(temp), "%s:%s", *A.path, fname);
+	xr_sprintf(temp, sizeof(temp), "%s:%s", data.archive_path, fname);
 
 #ifdef FS_DEBUG
     register_file_mapping(ptr, sz, temp);
@@ -1204,9 +1442,9 @@ void CLocatorAPI::file_from_archive(IReader*& R, LPCSTR fname, const file& desc)
 #endif // DEBUG
 }
 
-void CLocatorAPI::file_from_archive(CStreamReader*& R, LPCSTR fname, const file& desc)
+void CLocatorAPI::file_from_archive(CStreamReader*& R, LPCSTR fname, const file_open_data& data)
 {
-	archive& A = m_archives[desc.vfs];
+	const file& desc = data.desc;
 	R_ASSERT2(
 		desc.size_compressed == desc.size_real,
 		make_string(
@@ -1217,11 +1455,12 @@ void CLocatorAPI::file_from_archive(CStreamReader*& R, LPCSTR fname, const file&
 
 	R = xr_new<CStreamReader>();
 	R->construct(
-		A.hSrcMap,
+		data.mapping.get(),
 		desc.ptr,
 		desc.size_compressed,
-		A.size,
-		BIG_FILE_READER_WINDOW_SIZE
+		data.archive_size,
+		BIG_FILE_READER_WINDOW_SIZE,
+		data.mapping
 	);
 }
 
@@ -1317,7 +1556,7 @@ void CLocatorAPI::copy_file_to_build(T*& r, LPCSTR source_name)
 	}
 }
 
-bool CLocatorAPI::check_for_file(LPCSTR path, LPCSTR _fname, string_path& fname, const file*& desc)
+bool CLocatorAPI::check_for_file(LPCSTR path, LPCSTR _fname, string_path& fname, file_open_data& data)
 {
 	// проверить нужно ли пересканировать пути
 	check_pathes();
@@ -1332,12 +1571,22 @@ bool CLocatorAPI::check_for_file(LPCSTR path, LPCSTR _fname, string_path& fname,
 	file desc_f;
 	desc_f.name = fname;
 
+	xrSRWLockGuard guard(m_files_lock, true);
 	files_it I = m_files.find(desc_f);
 	if (I == m_files.end())
 		return (false);
 
-	++dwOpenCounter;
-	desc = &*I;
+	data.desc = *I;
+	// Bind the name to the caller's buffer, not to storage owned by the index.
+	data.desc.name = fname;
+	if (data.desc.vfs != 0xffffffff)
+	{
+		const archive& A = m_archives[data.desc.vfs];
+		data.mapping = A.mapping;
+		data.archive_size = A.size;
+		xr_strcpy(data.archive_path, *A.path);
+	}
+	dwOpenCounter.fetch_add(1, std::memory_order_relaxed);
 	return (true);
 }
 
@@ -1346,13 +1595,14 @@ bool CLocatorAPI::check_for_file(LPCSTR path, LPCSTR _fname, string_path& fname,
 template <typename T>
 T* CLocatorAPI::r_open_impl(LPCSTR path, LPCSTR _fname)
 {
-	PROF_EVENT("r_open_impl");
+	PERF_SCOPE("file_open", _fname);
+	PROF_EVENT("r_open_impl", PROF_CAT(IO));
 	T* R = 0;
 	string_path fname;
-	const file* desc = 0;
+	file_open_data data;
 	LPCSTR source_name = &fname[0];
 
-	if (!check_for_file(path, _fname, fname, desc))
+	if (!check_for_file(path, _fname, fname, data))
 	{
 		if (m_Flags.test(flPrintLTX))
 			Log("Warning : Unable to find", _fname);
@@ -1360,10 +1610,10 @@ T* CLocatorAPI::r_open_impl(LPCSTR path, LPCSTR _fname)
 	}
 
 	// OK, analyse
-	if (0xffffffff == desc->vfs)
-		file_from_cache(R, fname, sizeof(fname), *desc, source_name);
+	if (0xffffffff == data.desc.vfs)
+		file_from_cache(R, fname, sizeof(fname), data.desc, source_name);
 	else
-		file_from_archive(R, fname, *desc);
+		file_from_archive(R, fname, data);
 
 #ifdef DEBUG
     if (R && m_Flags.is(flBuildCopy | flReady))
@@ -1447,11 +1697,8 @@ void CLocatorAPI::w_close(IWriter*& S)
 	}
 }
 
-CLocatorAPI::files_it CLocatorAPI::file_find_it(LPCSTR fname)
+CLocatorAPI::files_it CLocatorAPI::file_find_it_nolock(LPCSTR fname)
 {
-	// проверить нужно ли пересканировать пути
-	check_pathes();
-
 	file desc_f;
 	string_path file_name;
 	VERIFY(xr_strlen(fname)*sizeof(char) < sizeof(file_name));
@@ -1471,8 +1718,10 @@ BOOL CLocatorAPI::dir_delete(LPCSTR path, LPCSTR nm, BOOL remove_files)
 
 	files_set folders;
 	files_it I;
+	check_pathes();
+	xrSRWLockGuard guard(m_files_lock);
 	// remove files
-	I = file_find_it(fpath);
+	I = file_find_it_nolock(fpath);
 	if (I != m_files.end())
 	{
 		size_t base_len = xr_strlen(fpath);
@@ -1517,14 +1766,16 @@ void CLocatorAPI::file_delete(LPCSTR path, LPCSTR nm)
 	if (path && path[0]) update_path(fname, path, nm);
 	else xr_strcpy(fname, sizeof(fname), nm);
 
-	const files_it I = file_find_it(fname);
+	check_pathes();
+	xrSRWLockGuard guard(m_files_lock);
+	const files_it I = file_find_it_nolock(fname);
 	if (I != m_files.end())
 	{
 		// remove file
 		unlink(I->name);
 		char* str = LPSTR(I->name);
-		xr_free(str);
 		m_files.erase(I);
+		xr_free(str);
 	}
 }
 
@@ -1548,28 +1799,37 @@ void CLocatorAPI::file_copy(LPCSTR src, LPCSTR dest)
 
 void CLocatorAPI::file_rename(LPCSTR src, LPCSTR dest, bool bOwerwrite)
 {
-	files_it S = file_find_it(src);
-	if (S != m_files.end())
+	check_pathes();
+	bool renamed = false;
 	{
-		files_it D = file_find_it(dest);
-		if (D != m_files.end())
+		xrSRWLockGuard guard(m_files_lock);
+		files_it S = file_find_it_nolock(src);
+		if (S != m_files.end())
 		{
-			if (!bOwerwrite) return;
-			unlink(D->name);
-			char* str = LPSTR(D->name);
+			files_it D = file_find_it_nolock(dest);
+			if (D != m_files.end())
+			{
+				if (!bOwerwrite) return;
+				unlink(D->name);
+				char* str = LPSTR(D->name);
+				m_files.erase(D);
+				xr_free(str);
+			}
+
+			file new_desc = *S;
+			// remove existing item
+			char* str = LPSTR(S->name);
+			m_files.erase(S);
 			xr_free(str);
-			m_files.erase(D);
+			// insert updated item
+			new_desc.name = xr_strlwr(xr_strdup(dest));
+			m_files.insert(new_desc);
+			renamed = true;
 		}
+	}
 
-		file new_desc = *S;
-		// remove existing item
-		char* str = LPSTR(S->name);
-		xr_free(str);
-		m_files.erase(S);
-		// insert updated item
-		new_desc.name = xr_strlwr(xr_strdup(dest));
-		m_files.insert(new_desc);
-
+	if (renamed)
+	{
 		// physically rename file
 		VerifyPath(dest);
 		rename(src, dest);
@@ -1579,14 +1839,14 @@ void CLocatorAPI::file_rename(LPCSTR src, LPCSTR dest, bool bOwerwrite)
 bool CLocatorAPI::file_replace(LPCSTR src, LPCSTR dest)
 {
 	// Unlike file_rename, a failed replacement leaves the destination intact.
-	if (!MoveFileExA(src, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-		return false;
-	return true;
+	return MoveFileExA(src, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 }
 
 int CLocatorAPI::file_length(LPCSTR src)
 {
-	files_it I = file_find_it(src);
+	check_pathes();
+	xrSRWLockGuard guard(m_files_lock, true);
+	files_it I = file_find_it_nolock(src);
 	return (I != m_files.end()) ? I->size_real : -1;
 }
 
@@ -1630,7 +1890,8 @@ u32 CLocatorAPI::get_file_age(LPCSTR nm)
 	// проверить нужно ли пересканировать пути
 	check_pathes();
 
-	files_it I = file_find_it(nm);
+	xrSRWLockGuard guard(m_files_lock, true);
+	files_it I = file_find_it_nolock(nm);
 	return (I != m_files.end()) ? I->modif : u32(-1);
 }
 
@@ -1651,7 +1912,8 @@ void CLocatorAPI::set_file_age(LPCSTR nm, u32 age)
 	else
 	{
 		// update record
-		files_it I = file_find_it(nm);
+		xrSRWLockGuard guard(m_files_lock);
+		files_it I = file_find_it_nolock(nm);
 		if (I != m_files.end())
 		{
 			file& F = (file&)*I;
@@ -1664,24 +1926,28 @@ void CLocatorAPI::rescan_path(LPCSTR full_path, BOOL bRecurse)
 {
 	file desc;
 	desc.name = full_path;
-	files_it I = m_files.lower_bound(desc);
-	if (I == m_files.end()) return;
-
-	size_t base_len = xr_strlen(full_path);
-	for (; I != m_files.end();)
 	{
-		files_it cur_item = I;
-		const file& entry = *cur_item;
-		I = cur_item;
-		I++;
-		if (0 != strncmp(entry.name, full_path, base_len)) break; // end of list
-		if (entry.vfs != 0xFFFFFFFF) continue;
-		const char* entry_begin = entry.name + base_len;
-		if (!bRecurse && strstr(entry_begin, "\\")) continue;
-		// erase item
-		char* str = LPSTR(cur_item->name);
-		xr_free(str);
-		m_files.erase(cur_item);
+		// Released before Recurse(), which re-enters via Register()
+		xrSRWLockGuard guard(m_files_lock);
+		files_it I = m_files.lower_bound(desc);
+		if (I == m_files.end()) return;
+
+		size_t base_len = xr_strlen(full_path);
+		for (; I != m_files.end();)
+		{
+			files_it cur_item = I;
+			const file& entry = *cur_item;
+			I = cur_item;
+			I++;
+			if (0 != strncmp(entry.name, full_path, base_len)) break; // end of list
+			if (entry.vfs != 0xFFFFFFFF) continue;
+			const char* entry_begin = entry.name + base_len;
+			if (!bRecurse && strstr(entry_begin, "\\")) continue;
+			// erase item
+			char* str = LPSTR(cur_item->name);
+			m_files.erase(cur_item);
+			xr_free(str);
+		}
 	}
 	bNoRecurse = !bRecurse;
 	Recurse(full_path);

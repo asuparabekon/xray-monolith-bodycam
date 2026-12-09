@@ -93,9 +93,13 @@ private:
 #if defined(USE_DX10) || defined(USE_DX11)
     TextureLoadLifetime::Queue<ref_texture> pendingTextureLoads;
     xr_vector<ref_texture> prefetchedTextures;
+    xr_vector<ref_texture> transitionTextures;
 #endif
+	xr_vector<ref_shader> m_pinned_shaders;
 	// misc
 	xrCriticalSection creationGuard;
+	// serializes whole shader creation (blender/Lua compile, D3DCompile, global render state); creationGuard only guards the containers
+	xrCriticalSection compileGuard;
 
 public:
 	CTextureDescrMngr m_textures_description;
@@ -106,6 +110,14 @@ private:
 	void LS_Load();
 	void LS_Unload();
 public:
+#if defined(USE_DX11)
+	// a recorder fork: every constant buffer's recorder copy from its immediate one, under the lock that guards the list
+	// (buffers are created and destroyed on loading threads meanwhile)
+	void RecorderSeedConstantBuffers();
+	// r__shader_reloads so far: a graph that keeps its packets across frames (a lamp's static casters) holds
+	// constant tables a reload replaces, so it captures again when this changes
+	u32 shader_reload_epoch = 0;
+#endif
 	// Miscelaneous
 	void _ParseList(sh_list& dest, LPCSTR names);
 	IBlender* _GetBlender(LPCSTR Name);
@@ -133,6 +145,9 @@ public:
     void CollectTextureLoads();
     void PrefetchTexture(LPCSTR name);
     void ReleasePrefetchedTextures();
+    void RetainTransitionTexture(LPCSTR name);
+    void ValidateTransitionTextures();
+    void ReleaseTransitionTextures();
     void DrainTextureLoads(bool close=false);
 #else
     CTexture* _CreateTexture(LPCSTR Name);
@@ -158,7 +173,9 @@ public:
 #endif	//	USE_DX10
 
 #ifdef USE_DX11
-	CRT*							_CreateRT			(LPCSTR Name, u32 w, u32 h,	D3DFORMAT f, u32 SampleCount = 1, bool useUAV=false );
+	CRT*							_CreateRT			(LPCSTR Name, u32 w, u32 h,	D3DFORMAT f, u32 SampleCount = 1, bool useUAV=false, bool mips=false );
+#elif defined(USE_DX10)
+	CRT* _CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool mips = false);
 #else
 	CRT* _CreateRT(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1);
 #endif
@@ -187,6 +204,12 @@ public:
 
 	SVS* _CreateVS(LPCSTR Name);
 	void _DeleteVS(const SVS* VS);
+#if defined(USE_DX10) || defined(USE_DX11)
+	// r__shader_reload: recompiles the shaders whose name contains filter (all when empty) from
+	// their current source and swaps them in place. The console asks; the render thread does it at its next frame.
+	void RequestShaderReload(LPCSTR filter);
+	void ServiceShaderReload();
+#endif
 
 	SPass* _CreatePass(const SPass& proto);
 	void _DeletePass(const SPass* P);
@@ -232,7 +255,8 @@ public:
 	void reset_end();
 
 	// Creation/Destroying
-	Shader* Create(LPCSTR s_shader = 0, LPCSTR s_textures = 0, LPCSTR s_constants = 0, LPCSTR s_matrices = 0);
+	Shader* Create(
+		LPCSTR s_shader = 0, LPCSTR s_textures = 0, LPCSTR s_constants = 0, LPCSTR s_matrices = 0);
 	Shader* Create(IBlender* B, LPCSTR s_shader = 0, LPCSTR s_textures = 0, LPCSTR s_constants = 0,
 	               LPCSTR s_matrices = 0);
 	void Delete(const Shader* S);
@@ -253,6 +277,8 @@ public:
     void EvictStalledTextures();
 	void StoreNecessaryTextures();
 	void DestroyNecessaryTextures();
+	void PinShader(const ref_shader& S);
+	void ReleasePinnedShaders();
 	void Dump(bool bBrief);
 
 private:
@@ -272,5 +298,10 @@ private:
 
 #endif	//	USE_DX10
 };
+
+#if RENDER == R_R4
+// Whether a mesh with this shader may be drawn as scope glass (ResourceManager.cpp).
+bool scope_glass_source_shader(LPCSTR shader);
+#endif
 
 #endif //ResourceManagerH

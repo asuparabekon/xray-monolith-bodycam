@@ -3,8 +3,8 @@
 
 #include "SoundRender_CoreA.h"
 
-CNotificationClient::CNotificationClient()
-    : m_bComInitialized(false)
+CNotificationClient::CNotificationClient(CSoundRender_Core& owner)
+    : m_owner(owner), m_bComInitialized(false)
 {
     Start();
 }
@@ -29,9 +29,11 @@ inline bool CNotificationClient::Start()
         if (SUCCEEDED(hr)) {
             // Register for device change notifications
             hr = pEnumerator->RegisterEndpointNotificationCallback(this);
-            m_pEnumerator = pEnumerator;
-
-            return true;
+            if (SUCCEEDED(hr)) {
+                m_pEnumerator = pEnumerator;
+                return true;
+            }
+            pEnumerator->Release();
         }
 
         if (m_bComInitialized) {
@@ -49,6 +51,7 @@ inline void CNotificationClient::Close()
     if (m_pEnumerator) {
         m_pEnumerator->UnregisterEndpointNotificationCallback(this);
         m_pEnumerator->Release();
+        m_pEnumerator = nullptr;
     }
 
     if (m_bComInitialized) {
@@ -72,24 +75,24 @@ inline STDMETHODIMP_(HRESULT __stdcall) CNotificationClient::OnDefaultDeviceChan
     if (flow != eRender || role != eConsole)
         return S_OK;
 
-    SoundRenderA->bPendingDefaultDeviceSwitch = TRUE;
+    m_owner.bPendingDefaultDeviceSwitch = TRUE;
     return S_OK;
 }
 
 inline STDMETHODIMP_(HRESULT __stdcall) CNotificationClient::OnDeviceRemoved(LPCWSTR pwstrDeviceId)
 {
-    SoundRenderA->bPendingDeviceListRefresh = TRUE;
+    m_owner.bPendingDeviceListRefresh = TRUE;
     return S_OK;
 }
 
 inline STDMETHODIMP_(HRESULT __stdcall) CNotificationClient::OnDeviceStateChanged(LPCWSTR pwstrDeviceId, DWORD dwNewState)
 {
-    SoundRenderA->bPendingDeviceListRefresh = TRUE;
+    m_owner.bPendingDeviceListRefresh = TRUE;
     return S_OK;
 }
 
 inline STDMETHODIMP_(HRESULT __stdcall) CNotificationClient::OnPropertyValueChanged(LPCWSTR pwstrDeviceId, const PROPERTYKEY key)
 {
-    SoundRenderA->bPendingDeviceListRefresh = TRUE;
+    m_owner.bPendingDeviceListRefresh = TRUE;
     return S_OK;
 }

@@ -1,0 +1,121 @@
+-- pip_optic_api_example.script
+--
+-- Read-only reference for the typed PiP optics API: field descriptors, profile
+-- inspection, and validation. Copy it into gamedata/scripts to try it; the
+-- bundled zzz_extra_scope_features.script remains the sole optic publisher.
+--
+-- Authoritative references:
+--   svp_optic_config_script.cpp   the validator, field types, and ranges
+--   zzz_extra_scope_features.script   the canonical publisher and typed_table builder
+--   docs/PIP_OPTICS.md, "Typed Lua API"   the data routes and extension rules
+
+local TAG = "[PIP-API-EXAMPLE]"
+
+local function diag_enabled()
+    return get_console():get_integer("r__svp_diag") > 0
+end
+
+-- Read field limits from the validator's descriptor table.
+local function describe_field(name)
+    local describe_fn = rawget(_G, "svp_optic_api_describe")
+    if type(describe_fn) ~= "function" then
+        return nil
+    end
+    local ok, described = pcall(describe_fn)
+    if not ok or type(described) ~= "table" or type(described.fields) ~= "table" then
+        return nil
+    end
+    return described.fields[name]
+end
+
+-- The normalized profile includes accepted values and their sources.
+local function read_active_optic()
+    local current_fn = rawget(_G, "svp_current_optic_profile")
+    if type(current_fn) ~= "function" then
+        return nil
+    end
+    local ok, profile = pcall(current_fn)
+    if not ok or type(profile) ~= "table" or profile.valid ~= true then
+        return nil
+    end
+    return profile
+end
+
+local function log_active_optic(reason)
+    local profile = read_active_optic()
+    if not profile then
+        printf("%s no accepted optic (%s)", TAG, reason)
+        return
+    end
+    local mags = ""
+    if type(profile.magnifications) == "table" then
+        for index, value in ipairs(profile.magnifications) do
+            mags = mags .. (index > 1 and "," or "") .. tostring(value)
+        end
+    end
+    printf("%s %s weapon=%s scope=%s spec=%s profile=%s mode=%s mags=%s coupling=%s gen=%s",
+        TAG, reason,
+        tostring(profile.weapon), tostring(profile.scope or "none"),
+        tostring(profile.spec_section or "none"), tostring(profile.profile_id),
+        tostring(profile.magnification_mode), mags,
+        tostring(profile.eye_coupling),
+        tostring(profile.config_generation))
+    local sources = profile.sources
+    if type(sources) == "table" then
+        printf("%s objective_offset source=%s", TAG,
+            tostring(sources.objective_offset or "absent"))
+    end
+end
+
+-- Validate an authored fragment without publishing it.
+local function validate_example()
+    local validate_fn = rawget(_G, "svp_validate_optic_fields")
+    if type(validate_fn) ~= "function" then
+        return
+    end
+    local fragment = {
+        objective_offset = { x = 0, y = 0, z = 13.3, radius = 0.73 },
+        magnification_mode = "continuous",
+        magnifications = { 1, 6 },
+    }
+    local ok, result = pcall(validate_fn, fragment)
+    if not ok or type(result) ~= "table" then
+        return
+    end
+    if result.ok then
+        printf("%s fragment valid", TAG)
+    else
+        printf("%s fragment rejected code=%s path=%s message=%s", TAG,
+            tostring(result.code), tostring(result.path), tostring(result.message))
+    end
+end
+
+-- One-shot inspection entry point.
+function dump()
+    if type(rawget(_G, "svp_optic_api_describe")) ~= "function" then
+        printf("%s typed api unavailable on this engine", TAG)
+        return
+    end
+    local mags_field = describe_field("magnifications")
+    if mags_field then
+        printf("%s magnifications bounds: items %s-%s values %s-%s", TAG,
+            tostring(mags_field.minimum_items), tostring(mags_field.maximum_items),
+            tostring(mags_field.element_minimum), tostring(mags_field.element_maximum))
+    end
+    validate_example()
+    log_active_optic("dump")
+end
+
+-- The publisher raises pip_optic_published after each accepted profile.
+local function on_published()
+    if diag_enabled() then
+        log_active_optic("published")
+    end
+end
+
+function on_game_start()
+    -- loading the publisher adds its callback before this registers
+    if type(zzz_extra_scope_features) == "table" then
+        RegisterScriptCallback("pip_optic_published", on_published)
+    end
+end

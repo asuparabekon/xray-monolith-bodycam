@@ -6,8 +6,6 @@ namespace BodycamReference
 {
 namespace
 {
-// Reference camera local -Z forward; native camera local +Z forward.
-const Matrix cameraBasis = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 };
 EngineRowMatrix Narrow(const Matrix& matrix)
 {
 	EngineRowMatrix result;
@@ -57,15 +55,15 @@ EngineRowMatrix EngineBasis::ToEngine(const Matrix& reference) const
 }
 EngineRowMatrix EngineBasis::CameraWorldToEngine(const Matrix& reference) const
 {
-	return Narrow(Multiply(Multiply(engineFromReference_, reference), cameraBasis));
+	return Narrow(Multiply(Multiply(engineFromReference_, reference), kCameraBasis));
 }
 Matrix EngineBasis::CameraWorldToReference(const EngineRowMatrix& engine) const
 {
-	return Multiply(Multiply(referenceFromEngine_, Widen(engine)), cameraBasis);
+	return Multiply(Multiply(referenceFromEngine_, Widen(engine)), kCameraBasis);
 }
 EngineRowMatrix EngineBasis::CameraRelativeToEngine(const Matrix& reference) const
 {
-	return Narrow(Multiply(Multiply(cameraBasis, reference), referenceFromEngine_));
+	return Narrow(Multiply(Multiply(kCameraBasis, reference), referenceFromEngine_));
 }
 Vector EngineBasis::DirectionToEngine(const Vector& v) const
 {

@@ -12,13 +12,8 @@ namespace BodycamReference
 {
 namespace
 {
-// Speeds (cm/s) at which the walk, run, sprint and crouch cycles play at rate one.
-constexpr double kWalkCycleSpeed = 150, kRunCycleSpeed = 350, kSprintCycleSpeed = 600, kCrouchCycleSpeed = 150;
-constexpr double kVelocityBlendSpeed = 12, kLeanSpeed = 4;
-double F(double v)
-{
-	return static_cast<float>(v);
-}
+constexpr double kVelocityBlendSpeed = 12;
+constexpr double kLeanSpeed = 4;
 double Divide(double a, double b)
 {
 	return b == 0 || std::isnan(b) ? 0 : a / b;
@@ -47,12 +42,18 @@ double Curve(const AnimationCurves& curves, const char* name)
 }
 int NearestEven(double v)
 {
-	const double lo = std::floor(v), part = v - lo;
-	return static_cast<int>(part < .5 ? lo : part > .5 ? lo + 1 : std::fmod(lo, 2) == 0 ? lo : lo + 1);
+	const double lo = std::floor(v);
+	const double part = v - lo;
+	if (part < .5)
+		return static_cast<int>(lo);
+	if (part > .5)
+		return static_cast<int>(lo + 1);
+	return static_cast<int>(std::fmod(lo, 2) == 0 ? lo : lo + 1);
 }
 }
 LocomotionPropertyCurve::LocomotionPropertyCurve(std::vector<LocomotionCurveKey> keys, bool oscillate)
-	: keys_(std::move(keys)), oscillate_(oscillate)
+	: keys_(std::move(keys)),
+	  oscillate_(oscillate)
 {
 	if (keys_.size() < 2)
 		throw std::invalid_argument("Locomotion curve needs at least two keys");
@@ -69,12 +70,15 @@ LocomotionPropertyCurve::LocomotionPropertyCurve(std::vector<LocomotionCurveKey>
 double LocomotionPropertyCurve::Sample(double time) const
 {
 	double t = F(time);
-	const double first = keys_.front().time, last = keys_.back().time;
+	const double first = keys_.front().time;
+	const double last = keys_.back().time;
 	if (oscillate_)
 	{
 		if (t > last)
 		{
-			const double original = t, span = F(last - first), ratio = F(F(last - t) / span);
+			const double original = t;
+			const double span = F(last - first);
+			const double ratio = F(F(last - t) / span);
 			// Halving rounds towards negative infinity, odd negative counts included.
 			const int cycles = static_cast<int>(std::floor(NearestEven(F(F(ratio + ratio) - .5)) / 2.0));
 			t = F(F(F(cycles) * span) + t);
@@ -96,12 +100,14 @@ double LocomotionPropertyCurve::Sample(double time) const
 			++i;
 		const auto& a = keys_[i];
 		const auto& b = keys_[i + 1];
-		const double span = F(double(b.time) - a.time), u = F(F(t - a.time) / span);
+		const double span = F(double(b.time) - a.time);
+		const double u = F(F(t - a.time) / span);
 		if (a.linear)
 			value = F(F(F(double(b.value) - a.value) * u) + a.value);
 		else
 		{
-			const double p1 = F(a.value + F(F(span * a.leave) * F(1.0 / 3))), p2 = F(b.value - F(F(span * b.arrive) * F(1.0 / 3)));
+			const double p1 = F(a.value + F(F(span * a.leave) * F(1.0 / 3)));
+			const double p2 = F(b.value - F(F(span * b.arrive) * F(1.0 / 3)));
 			value = CubicBezier(a.value, static_cast<float>(p1), static_cast<float>(p2), b.value, static_cast<float>(u));
 		}
 	}
@@ -130,11 +136,7 @@ LocomotionEssential MakeLocomotionEssential(const GroundedState& m, Rotation con
 }
 Vector UnrotateLocomotionVector(const Vector& v, Rotation r)
 {
-	const double degree = double(kRadiansPerDegreeF), sp = std::sin(r.pitch * degree), cp = std::cos(r.pitch * degree),
-				 sy = std::sin(r.yaw * degree), cy = std::cos(r.yaw * degree), sr = std::sin(r.roll * degree),
-				 cr = std::cos(r.roll * degree);
-	const Vector rows[]{ { cy * cp, cp * sy, sp }, { ((sr * sp) * cy) - (cr * sy), ((sr * sp) * sy) + (cr * cy), -(cp * sr) },
-		{ -(((cr * sp) * cy) + (sr * sy)), (cy * sr) - ((cr * sp) * sy), cr * cp } };
+	const auto rows = RotatorRows(r);
 	Vector out;
 	for (unsigned i = 0; i < 3; ++i)
 		out[i] = ((v[1] * rows[i][1] + v[0] * rows[i][0]) + v[2] * rows[i][2]) + 0;
@@ -161,7 +163,8 @@ Vector CalculateRelativeAcceleration(const LocomotionEssential& e)
 {
 	auto a = e.actorAcceleration;
 	const auto& v = e.velocity;
-	const double dot = (a[1] * v[1] + a[0] * v[0]) + a[2] * v[2], limit = F(dot > 0 ? e.maxAcceleration : e.maxBrakingDeceleration);
+	const double dot = (a[1] * v[1] + a[0] * v[0]) + a[2] * v[2];
+	const double limit = F(dot > 0 ? e.maxAcceleration : e.maxBrakingDeceleration);
 	if (!(limit >= F(.0001)))
 		a = {};
 	else
@@ -178,7 +181,9 @@ Vector CalculateRelativeAcceleration(const LocomotionEssential& e)
 }
 GroundedLocomotionProperties::GroundedLocomotionProperties(
 	LocomotionPropertyCurve walk, LocomotionPropertyCurve run, LocomotionPropertyCurve diagonal)
-	: walk_(std::move(walk)), run_(std::move(run)), diagonal_(std::move(diagonal))
+	: walk_(std::move(walk)),
+	  run_(std::move(run)),
+	  diagonal_(std::move(diagonal))
 {
 }
 LocomotionPropertyGate GroundedLocomotionProperties::Update(

@@ -22,6 +22,11 @@ void Assign(BlendMarkerSample& sample, MarkerState state)
 	sample.next = { state.next.index, state.next.offset };
 }
 }
+const char* BlendMarkerEventName(BlendMarkerEventKind kind)
+{
+	static const char* names[] = { "leader", "follower", "tiny-initialize" };
+	return names[unsigned(kind)];
+}
 BlendMarkerResult TickLocomotionMarkers(std::vector<BlendMarkerSample> samples, const std::map<std::string, MarkerSequence>& sequences,
 	BlendMarkerNode node, CandidateContext context, double historyDelta)
 {
@@ -66,7 +71,10 @@ BlendMarkerResult TickLocomotionMarkers(std::vector<BlendMarkerSample> samples, 
 	const auto& sequence = sequences.at(selected.sequenceIdentity);
 	const auto& clock = clocks.at(selected.sequenceIdentity);
 	std::vector<BlendMarkerEvent> events;
-	const auto mapStart = [&](BlendMarkerSample& s) { Assign(s, clocks.at(s.sequenceIdentity).Map(context.markers.start.value())); };
+	const auto mapStart = [&](BlendMarkerSample& s)
+	{
+		Assign(s, clocks.at(s.sequenceIdentity).Map(context.markers.start.value()));
+	};
 	const auto follow = [&](unsigned index)
 	{
 		auto& s = samples[index];
@@ -76,7 +84,7 @@ BlendMarkerResult TickLocomotionMarkers(std::vector<BlendMarkerSample> samples, 
 		Assign(s,
 			clocks.at(s.sequenceIdentity)
 				.Follower(State(s), { context.markers.start.value(), context.markers.end.value(), context.markers.passed }));
-		events.push_back({ "follower", index });
+		events.push_back({ BlendMarkerEventKind::Follower, index });
 	};
 	if (!context.follower)
 	{
@@ -108,7 +116,7 @@ BlendMarkerResult TickLocomotionMarkers(std::vector<BlendMarkerSample> samples, 
 			Assign(selected, advanced.state);
 			context.markers.passed.insert(context.markers.passed.end(), advanced.passed.begin(), advanced.passed.end());
 			context.markers.end = clock.Position(State(selected));
-			events.push_back({ "leader", chosen });
+			events.push_back({ BlendMarkerEventKind::Leader, chosen });
 			for (unsigned i = 0; i < samples.size(); ++i)
 				if (i != chosen)
 				{
@@ -125,7 +133,7 @@ BlendMarkerResult TickLocomotionMarkers(std::vector<BlendMarkerSample> samples, 
 			Assign(selected, clock.Lookup(selected.time));
 			context.markers.start = clock.Position(State(selected));
 			context.markers.end = context.markers.start;
-			events.push_back({ "tiny-initialize", chosen });
+			events.push_back({ BlendMarkerEventKind::TinyInitialize, chosen });
 			for (unsigned i = 0; i < samples.size(); ++i)
 				if (i != chosen)
 				{

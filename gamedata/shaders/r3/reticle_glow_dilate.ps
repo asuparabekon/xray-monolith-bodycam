@@ -1,0 +1,27 @@
+// 3DSS reticle glow: one axis of the reach dilation; a tile keeps a lobe's channel when a source tile along
+// the axis lies within that lobe's reach (r tight, g mid, b wide, in tiles); x then y gives the square reach
+#include "common.h"
+
+Texture2D s_glow_tiles;
+uniform float4 reticle_glow_dilate; // xy axis
+uniform float4 reticle_glow_reach;  // rgb reach per lobe in tiles
+
+float4 main(p_screen I, float4 pos2d : SV_POSITION) : SV_TARGET
+{
+	uint w, h;
+	s_glow_tiles.GetDimensions(w, h);
+	const int2 t = int2(pos2d.xy);
+	const int2 axis = int2(reticle_glow_dilate.xy);
+	const int n = int(max(reticle_glow_reach.r, max(reticle_glow_reach.g, reticle_glow_reach.b)));
+	float3 m = 0;
+	for (int d = -n; d <= n; d++)
+	{
+		const int2 q = t + axis * d;
+		if (any(q < 0) || any(q >= int2(w, h)))
+			continue;
+		const float3 s = s_glow_tiles.Load(int3(q, 0)).rgb;
+		const float3 within = step(float(abs(d)), reticle_glow_reach.rgb);
+		m = max(m, s * within);
+	}
+	return float4(m, 1);
+}

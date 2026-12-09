@@ -8,6 +8,9 @@ constexpr unsigned kCycleRootNode = 110;
 constexpr unsigned kSprintBlendNode = 422;
 constexpr std::array<unsigned, 6> kDirectionPlayerNodes{ 421, 429, 431, 428, 430, 427 };
 constexpr std::array<unsigned, 2> kSprintPlayerNodes{ 424, 423 };
+// Each sprint sequence player's authored PlayRateBasis; the play rate is divided by it (ALS AnimBP
+// node data, see the prototype's staged/sprint-player-initialize.mjs).
+constexpr std::array<float, 2> kSprintPlayRateBasis{ 1.f, .833f };
 struct CycleTarget
 {
 	bool valid = false;
@@ -15,8 +18,11 @@ struct CycleTarget
 };
 struct CycleContext
 {
-	double weight = 1, rootMotionWeight = 1, deltaTime = 0;
-	bool activeBranch = false, primaryProxy = false;
+	double weight = 1;
+	double rootMotionWeight = 1;
+	double deltaTime = 0;
+	bool activeBranch = false;
+	bool primaryProxy = false;
 };
 enum class CycleLayerEventKind
 {

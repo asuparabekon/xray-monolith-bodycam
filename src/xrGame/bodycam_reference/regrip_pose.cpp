@@ -4,11 +4,16 @@
 namespace BodycamReference
 {
 RegripPoseLayer::RegripPoseLayer(std::vector<int> parents, unsigned head)
-	: parents_(std::move(parents)), count_(static_cast<unsigned>(parents_.size())), head_(head)
+	: parents_(std::move(parents)),
+	  count_(static_cast<unsigned>(parents_.size())),
+	  head_(head)
 {
-	parents_.insert(parents_.end(),
-		{ static_cast<int>(head_), static_cast<int>(count_), static_cast<int>(count_), static_cast<int>(count_ + 1),
-			static_cast<int>(count_ + 2) });
+	// Parent of each virtual bone, in RegripVirtualBone order.
+	parents_.resize(count_ + kRegripVirtualCount);
+	parents_[count_ + kRegripGun] = static_cast<int>(head_);
+	parents_[count_ + kRegripHandR] = parents_[count_ + kRegripHandL] = static_cast<int>(count_ + kRegripGun);
+	parents_[count_ + kRegripPoleR] = static_cast<int>(count_ + kRegripHandR);
+	parents_[count_ + kRegripPoleL] = static_cast<int>(count_ + kRegripHandL);
 }
 void RegripPoseLayer::Apply(
 	std::vector<LocalPose>& physical, RegripTargets& targets, const std::vector<RegripSample>& samples, double alpha) const
@@ -20,11 +25,12 @@ void RegripPoseLayer::Apply(
 	auto& components = components_;
 	base.assign(physical.begin(), physical.end());
 	ComponentMatrices(base, parents_, components);
-	base.push_back(Decompose(Multiply(InverseAffine(components[head_]), targets.gun)));
-	base.push_back(Decompose(targets.handR));
-	base.push_back(Decompose(targets.handL));
-	base.push_back(Decompose(Multiply(InverseAffine(targets.handR), targets.poleR)));
-	base.push_back(Decompose(targets.poleL));
+	base.resize(count_ + kRegripVirtualCount);
+	base[count_ + kRegripGun] = Decompose(Multiply(InverseAffine(components[head_]), targets.gun));
+	base[count_ + kRegripHandR] = Decompose(targets.handR);
+	base[count_ + kRegripHandL] = Decompose(targets.handL);
+	base[count_ + kRegripPoleR] = Decompose(Multiply(InverseAffine(targets.handR), targets.poleR));
+	base[count_ + kRegripPoleL] = Decompose(targets.poleL);
 	slot.assign(base.begin(), base.end());
 	for (const auto& sample : samples)
 	{
@@ -34,11 +40,11 @@ void RegripPoseLayer::Apply(
 	for (unsigned i = 0; i < slot.size(); ++i)
 		slot[i] = BlendAnimationLocal(base[i], slot[i], alpha);
 	ComponentMatrices(slot, parents_, components);
-	targets.gun = components[count_];
-	targets.handR = Compose(slot[count_ + 1]);
-	targets.handL = Compose(slot[count_ + 2]);
-	targets.poleR = Multiply(targets.handR, Compose(slot[count_ + 3]));
-	targets.poleL = Compose(slot[count_ + 4]);
+	targets.gun = components[count_ + kRegripGun];
+	targets.handR = Compose(slot[count_ + kRegripHandR]);
+	targets.handL = Compose(slot[count_ + kRegripHandL]);
+	targets.poleR = Multiply(targets.handR, Compose(slot[count_ + kRegripPoleR]));
+	targets.poleL = Compose(slot[count_ + kRegripPoleL]);
 	physical.assign(slot.begin(), slot.begin() + count_);
 }
 }

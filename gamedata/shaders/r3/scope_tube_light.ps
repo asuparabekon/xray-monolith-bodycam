@@ -1,0 +1,77 @@
+#include "common.h"
+#include "hdr10.h"
+uniform float4 shader_scope_params;
+#include "svp_hooks_shadow.h"
+Texture2D s_tube_source, s_tube_motion, s_tube_interior;
+uniform float4 tube_eye, tube_axis, tube_control, tube_hud_ray;
+uniform float4 tube_display; // rgb: a live night vision or thermal screen's light, zero when none
+uniform float4 shader_param_8;
+// Visual calibration, not physical material measurements: the kernel exports
+// attenuation, so use a dark diffuse interior reflectance. The enclosure gain
+// maps directly-viewed reticle luminance to that wall response.
+static const float TUBE_INTERIOR_REFLECTANCE = .06;
+static const float TUBE_ENCLOSURE_GAIN = 4;
+// Small tolerances include the ocular rim and imperfect authored tube meshes.
+static const float TUBE_OCULAR_MARGIN = .35;
+static const float TUBE_WALL_INNER = .45, TUBE_WALL_OUTER = 1.35;
+// tan of the half apparent field of a night vision eyepiece, as scope_glass_display.h
+static const float TUBE_DISPLAY_FIELD = .36;
+float4 main(p_screen I) : SV_TARGET
+{
+    float4 tag = s_tube_motion.Load(int3(int2(I.hpos.xy),0));
+    if (tag.z < .5) return 0;
+    gbuffer_data g = gbuffer_load_data(I.tc0, I.hpos.xy);
+    float3 hudP = float3(g.P.xy*tube_hud_ray.xy,g.P.z);
+    float3 P = mul(m_inv_V,float4(hudP,1)).xyz;
+    float3 N = normalize(mul((float3x3)m_inv_V,g.N));
+    float3 relative = P - tube_eye.xyz;
+    float z = dot(relative,tube_axis.xyz);
+    float radius = lerp(tube_eye.w,tube_control.y,saturate(z/tube_axis.w));
+    float3 radial = relative - z*tube_axis.xyz;
+    float rho = length(radial)/max(radius,1e-5);
+    float3 response = 0;
+    if (tag.w < 1.5 && z >= -tube_eye.w*TUBE_OCULAR_MARGIN && z <= tube_axis.w && rho >= TUBE_WALL_INNER && rho <= TUBE_WALL_OUTER)
+    {
+        float3 toEmitter = tube_axis.xyz*(tube_axis.w*.5)-relative;
+        float inward = saturate(dot(N,normalize(toEmitter)));
+        float wall = smoothstep(TUBE_WALL_INNER,.8,rho)*(1-smoothstep(1.1,TUBE_WALL_OUTER,rho));
+        float falloff = 1/(1+dot(toEmitter,toEmitter)/max(4*radius*radius,1e-8));
+        response = inward*wall*falloff*max(g.C,0);
+    }
+    // The optical kernel exports its existing tube coverage independently of
+    // pupil loss. Do not synthesize a cone or illuminate the blackout crescent.
+    if (tube_control.w > .5 && z >= -tube_eye.w*TUBE_OCULAR_MARGIN && z <= tube_axis.w)
+    {
+        float4 interior = s_tube_interior.Load(int3(int2(I.hpos.xy),0));
+        if (interior.w > 0)
+            response = TUBE_INTERIOR_REFLECTANCE * saturate(interior.z) * interior.w;
+    }
+    float3 source = s_tube_source.Load(int3(0,0,0)).rgb;
+    // Reticle brightness is calibrated for a directly viewed mark. This
+    // enclosure gain maps that authoring scale to the diffuse wall response;
+    // the user strength remains independent of reticle bloom and fibre.
+    // A live screen's light out of the eyepiece: each screen point leaves as a beam the width of the glass,
+    // within the apparent field. A surface on the eye's side sees the screen's luminance over the smaller of the
+    // glass's solid angle and that field's cone, where a ray inside the field reaches it at all; its own facing
+    // and the eyecup's reach stand in for shadowing.
+    float3 spill = 0;
+    float h = -z;
+    if (h > 0 && dot(tube_display.rgb, 1) > 0)
+    {
+        float d2 = dot(relative, relative);
+        float glass = 3.14159 * tube_eye.w * tube_eye.w * h / (d2 * sqrt(d2));
+        float omega = min(glass, 3.14159 * TUBE_DISPLAY_FIELD * TUBE_DISPLAY_FIELD);
+        float reach = saturate(1 - max(length(radial) - tube_eye.w, 0) / (h * TUBE_DISPLAY_FIELD));
+        spill = tube_display.rgb * max(g.C, 0) * (omega / 3.14159) * reach * saturate(dot(N, normalize(-relative)));
+    }
+    float3 light = source*(TUBE_ENCLOSURE_GAIN*tube_control.x)*response + spill;
+    float exposure = max(s_tonemap.Load(int3(0,0,0)).x,0);
+    float3 rgb = 1-exp(-light*exposure);
+    if (tube_control.z > .5)
+    {
+        float gain=floor(shader_param_8.y)/10;
+        float l=dot(light,float3(.299,.587,.114));
+        return float4(saturate(4*dot(rgb,float3(.299,.587,.114))*gain),saturate(1.3*l*l*gain),0,0);
+    }
+    return float4(HDR10_IS_ENABLED ? light*exposure : rgb,0);
+}

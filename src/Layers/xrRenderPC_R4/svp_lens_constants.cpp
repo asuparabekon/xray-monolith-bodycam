@@ -3,15 +3,12 @@
 #include "../../xrEngine/environment.h"
 #include "../../xrEngine/svp_gameplay_cvars.h"
 #include "svp_physical_optics.h"
+#include "svp_eye_adaptation.h"
 #include "svp_optics.h"
+#include "svp_target.h"
+#include "../xrRender/blenders/Blender_Recorder.h"
 
 #if defined(USE_DX11)
-// per-scope objective diameter in mm, resolved by the optics bus (spec cvar then authored w), 0 = none
-static float svp_objective_mm()
-{
-	return Device.m_SecondViewport.svp_opt_obj_mm;
-}
-
 // pip electronic overlay actually on screen, NV shows only with its overlay on (markswitch 0),
 // thermal shows until the overlay is dropped (markswitch < 2)
 static bool svp_overlay_active(float param3x, int markswitch)
@@ -27,77 +24,57 @@ static bool svp_thermal_active(float param3x, int markswitch)
 // pip the thermal overlay state for callers outside this file
 bool svp_thermal_overlay_active()
 {
-	extern Fvector4 ps_s3ds_param_3;
-	extern int ps_markswitch_current;
-	return svp_thermal_active(ps_s3ds_param_3.x, ps_markswitch_current);
+	const Svp3dssValues s3ds = svp_3dss();
+	return svp_thermal_active(s3ds.image.x, s3ds.mark_current);
 }
 
 // pip a live electronic display (NV tube or thermal sensor) shows the 3DSS image, not the optical one
 bool svp_electronic_image_active()
 {
-	extern Fvector4 ps_s3ds_param_3;
-	extern int ps_markswitch_current;
-	return svp_overlay_active(ps_s3ds_param_3.x, ps_markswitch_current);
+	const Svp3dssValues s3ds = svp_3dss();
+	return svp_overlay_active(s3ds.image.x, s3ds.mark_current);
 }
 
-// pip a fresh forward body ahead of the objective, published by the hud drain
+// A live electronic image's screen: an image intensifier's P43 phosphor green, a thermal sight's neutral display.
+// Their brightness control holds the screen at about 3 cd/m2. Within one exposure luminance ratios are linear, so
+// the screen is 3 cd/m2 against what the eye is adapted to: at night many times the scene. By day that would be
+// near black, so the adaptation law's own value for 3 cd/m2 stays as the floor and a live screen still reads.
+// A dead battery leaves it dark. The colours are linear RGB of unit luminance.
+Fvector svp_display_glow()
+{
+	if (!svp_electronic_image_active() || svp_3dss_battery_dead())
+		return { 0.f, 0.f, 0.f };
+	const float adapted = SvpEyeAdaptation::AdaptedLuminance();
+	const float law = SvpEyeAdaptation::FromCandela(3.f);
+	const float screen = adapted > 0.f ? _max(law, adapted * 3.f / SvpEyeAdaptation::ToCandela(adapted)) : law;
+	return svp_thermal_overlay_active() ? Fvector{ screen, screen, screen } : Fvector{ .33f * screen, 1.28f * screen, .06f * screen };
+}
+
+// pip a forward body ahead of the objective, measured by this frame's camera build
 bool svp_clipon_resolved()
 {
 	auto& vp = Device.m_SecondViewport;
-	return ps_r__svp_clipon && _valid(vp.svp_clipon_axial) && vp.svp_clipon_axial > 0.f && vp.svp_hud_min_frame != u32(-1) &&
-		Device.dwFrame >= vp.svp_hud_min_frame && Device.dwFrame - vp.svp_hud_min_frame <= 8 &&
-		vp.svp_hud_min_session == vp.GetSVPSession() && vp.svp_hud_min_epoch == vp.svp_optic_epoch;
+	return ps_r__svp_clipon && _valid(vp.svp_clipon_axial) && vp.svp_clipon_axial > 0.f &&
+		vp.SnapshotExact(vp.svp_hud_extent_frame, vp.svp_hud_extent_session, Device.dwFrame);
 }
 
-// pip eye coupling from the typed profile, the legacy thermal read covers an untyped route
+// pip eye coupling from the typed profile
 bool svp_optic_eye_coupled()
 {
 	// a clip-on presents through the host eyepiece so the display exemption never applies
-	if (svp_clipon_resolved())
-		return true;
-	const auto& config = Device.m_SecondViewport.RenderOpticConfig();
-	if (config.typed_route)
-		return config.eye_coupling;
-	extern Fvector4 ps_s3ds_param_3;
-	extern int ps_markswitch_current;
-	return !svp_thermal_active(ps_s3ds_param_3.x, ps_markswitch_current);
+	return svp_clipon_resolved() || Device.m_SecondViewport.RenderOpticConfig().eye_coupling;
 }
 
-// pip physical aperture cvars, registered in svp_console.cpp, drive the exit-pupil model at r__svp_aperture 1
-extern int ps_r__svp_aperture;
-extern int ps_r__svp_photo_model;
+// pip physical aperture cvars, registered in svp_console.cpp, drive the exit-pupil model
 extern int ps_r__svp_authored_optics;
 extern int ps_r__svp_diag;
-extern float ps_r__svp_eyebox;
 extern float ps_r__svp_twilight;
-extern float ps_s3ds_transmission;
-extern float ps_s3ds_twilight_strength;
-extern float ps_s3ds_eye_relief_low_mm, ps_s3ds_eye_relief_high_mm;
-extern float ps_s3ds_exit_pupil_low_mm, ps_s3ds_exit_pupil_high_mm;
-extern float ps_s3ds_pupil_field_low, ps_s3ds_pupil_field_high;
-extern float ps_s3ds_eye_tracking_speed, ps_s3ds_eye_tracking_accel_mm_s2, ps_s3ds_eye_tracking_limit_mm;
-extern float ps_s3ds_tunneling_parallax, ps_s3ds_tunneling_min, ps_s3ds_tunneling_max;
-extern float ps_s3ds_tunneling_softness;
-extern float ps_svp_exit_scale, ps_svp_exit_offset, ps_svp_tunnel_scale, ps_svp_tunnel_offset, ps_svp_dim_scale, ps_svp_dim_offset;
 extern float g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_max_mag;
-extern Fvector4 ps_s3ds_param_1;
-extern Fvector4 ps_svp_exit_curve_low, ps_svp_exit_curve_high;
-extern Fvector4 ps_svp_tunnel_curve_low, ps_svp_tunnel_curve_high;
-extern Fvector4 ps_svp_dim_curve_low, ps_svp_dim_curve_high;
 
-// pip physical optics helpers, re-housed from the aperture model, the math matches the source lib
-static SvpPhysicalOptics::MagnificationResponse svp_make_response(const Fvector4& low, const Fvector4& high)
+// A per-optic angular field, shared by capture and all reticle paths.
+float svp_lens_apparent_tangent()
 {
-	SvpPhysicalOptics::MagnificationResponse response;
-	response.value[0] = low.x;
-	response.value[1] = low.y;
-	response.value[2] = low.z;
-	response.value[3] = low.w;
-	response.value[4] = high.x;
-	response.value[5] = high.y;
-	response.value[6] = high.z;
-	response.value[7] = high.w;
-	return response;
+	return Device.m_SecondViewport.RenderOpticConfig().apparent_field_tangent;
 }
 
 // interpolate a low/high profile endpoint across the optic's zoom range
@@ -109,17 +86,13 @@ static float svp_interp_profile(float low, float high)
 float svp_eye_relief_mm()
 {
 	const auto& config = Device.m_SecondViewport.RenderOpticConfig();
-	const float low = config.typed_route ? config.eye_relief_low_mm : ps_s3ds_eye_relief_low_mm;
-	const float high = config.typed_route ? config.eye_relief_high_mm : ps_s3ds_eye_relief_high_mm;
-	return svp_interp_profile(low, high);
+	return svp_interp_profile(config.eye_relief_low_mm, config.eye_relief_high_mm);
 }
 
 static float svp_pupil_field_scale()
 {
 	const auto& config = Device.m_SecondViewport.RenderOpticConfig();
-	const float low = config.typed_route ? config.pupil_field_low : ps_s3ds_pupil_field_low;
-	const float high = config.typed_route ? config.pupil_field_high : ps_s3ds_pupil_field_high;
-	return svp_interp_profile(low, high);
+	return svp_interp_profile(config.pupil_field_low, config.pupil_field_high);
 }
 
 // exit pupil mm, authored low/high reciprocal-mag interp then objective/mag then the ocular-ratio proxy
@@ -129,8 +102,8 @@ static float svp_calc_exit_pupil_at_mag_mm(float objective_mm, float magnificati
 		return 0.f;
 
 	const auto& config = Device.m_SecondViewport.RenderOpticConfig();
-	float low = config.typed_route ? config.exit_pupil_low_mm : ps_s3ds_exit_pupil_low_mm;
-	float high = config.typed_route ? config.exit_pupil_high_mm : ps_s3ds_exit_pupil_high_mm;
+	float low = config.exit_pupil_low_mm;
+	float high = config.exit_pupil_high_mm;
 	if (objective_mm > 0.01f)
 	{
 		if (low <= 0.01f && g_pip_scope_min_mag > 0.01f)
@@ -147,67 +120,51 @@ static float svp_calc_exit_pupil_at_mag_mm(float objective_mm, float magnificati
 		return SvpPhysicalOptics::InterpolateReciprocalMagnification(low, high, magnification, g_pip_scope_min_mag, g_pip_scope_max_mag);
 	}
 
-	const float authored_exit = ps_s3ds_param_1.z > 0.01f ? ps_s3ds_param_1.z : 0.5f;
+	const float authored_exit_pupil = svp_3dss().optics.z;
+	const float authored_exit = authored_exit_pupil > 0.01f ? authored_exit_pupil : 0.5f;
 	const float minimum_mag = g_pip_scope_min_mag > 0.01f ? g_pip_scope_min_mag : magnification;
 	return authored_exit * Device.m_SecondViewport.eyepiece.radius * 2000.f * (minimum_mag / magnification);
 }
 
-static float svp_calc_exit_pupil_mm(float objective_mm)
+// at the current magnification, for this optic's objective
+static float svp_calc_exit_pupil_mm()
 {
-	return svp_calc_exit_pupil_at_mag_mm(objective_mm, g_pip_scope_magnification);
+	return svp_calc_exit_pupil_at_mag_mm(Device.m_SecondViewport.svp_opt_obj_mm, g_pip_scope_magnification);
 }
 
-// aperture twilight dimming, exit-pupil transmission scaled by the per-mag dim curve, outer gate assumed
-static float svp_calc_twilight_dim(float pupil_mm, float environment_brightness)
+// The eye's pupil (mm): the Moon-Spencer response to the luminance the main view's eye is adapted to
+// (svp_eye_adaptation.h). Until the first readback the eye reads as by day.
+float svp_eye_pupil_mm()
 {
-	const float exit_pupil_mm = svp_calc_exit_pupil_mm(svp_objective_mm());
-	const float pupil_ratio = _min(exit_pupil_mm / pupil_mm, 1.f);
-	const float relative_brightness = ps_r__svp_photo_model ? pupil_ratio * pupil_ratio : pupil_ratio;
-	const auto& config = Device.m_SecondViewport.RenderOpticConfig();
-	const float authored_twilight = config.typed_route ? config.twilight_strength : ps_s3ds_twilight_strength;
-	const float authored_transmission = config.typed_route ? config.transmission : ps_s3ds_transmission;
-	const float twilight_strength = _min(ps_r__svp_twilight, 1.f) * clampr(authored_twilight, 0.f, 1.f);
-	float dimming = clampr(authored_transmission, 0.f, 1.f) * (1.f + (_max(relative_brightness, 0.6f) - 1.f) * twilight_strength);
-	const float response = SvpPhysicalOptics::ApplyMagnificationResponse(
-		svp_make_response(ps_svp_dim_curve_low, ps_svp_dim_curve_high), g_pip_scope_magnification, ps_svp_dim_scale, ps_svp_dim_offset);
-	dimming = 1.f - clampr((1.f - dimming) * response, 0.f, 1.f);
+	const float adapted = SvpEyeAdaptation::AdaptedLuminance();
+	const float L = adapted < 0.f ? 2500.f : SvpEyeAdaptation::ToCandela(adapted);
+	return clampr(4.9f - 3.f * tanhf(0.4f * log10f(_max(L, 1e-4f))), 2.f, 8.f);
+}
 
+// Twilight dimming: in the dark the eye's pupil outgrows the exit pupil, which shrinks as the optic zooms in.
+// The zoom vignette's growth over the optic's own zoom range stands for that shrinking, so every optic gets
+// its curve from its zoom range without data of its own. Darkness is the eye pupil model's 2 to 8 mm.
+static float svp_calc_twilight_dim(float pupil_mm)
+{
+	extern float ps_svp_vignette_low, ps_svp_vignette_high;
+	const float vignette = SvpPhysicalOptics::InterpolateMagnification(
+		ps_svp_vignette_low, ps_svp_vignette_high, g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_max_mag);
+	const float zoom = ps_svp_vignette_high > EPS ? clampr(vignette / ps_svp_vignette_high, 0.f, 1.f) : 0.f;
+	const float dark = clampr((pupil_mm - 2.f) / 6.f, 0.f, 1.f);
+	const auto& config = Device.m_SecondViewport.RenderOpticConfig();
+	const float strength = _min(ps_r__svp_twilight, 1.f) * clampr(config.twilight_strength, 0.f, 1.f);
+	// at most 40% darker: the darkest a 2.5x smaller exit pupil leaves an image the eye still adapts to
+	const float dimming = clampr(config.transmission, 0.f, 1.f) * (1.f - 0.4f * strength * dark * zoom);
 	if (ps_r__svp_diag)
 	{
 		static u32 s_twl_ms = 0;
 		if (Device.dwTimeGlobal - s_twl_ms > 1000)
 		{
 			s_twl_ms = Device.dwTimeGlobal;
-			PipMsg("[SVP-TWL] ep %.1fmm pupil %.1fmm env %.2f dim %.2f", exit_pupil_mm, pupil_mm, environment_brightness, dimming);
+			PipMsg("[SVP-TWL] zoom %.2f pupil %.1fmm dim %.2f", zoom, pupil_mm, dimming);
 		}
 	}
 	return dimming;
-}
-
-// aperture eyebox half angle, exit-pupil radius plus eye pupil over the interpolated eye relief
-static void svp_update_eyebox_limit(float pupil_mm)
-{
-	const float exit_pupil_mm = svp_calc_exit_pupil_mm(svp_objective_mm());
-	if (ps_r__svp_eyebox > 0.f && ps_r__svp_authored_optics && exit_pupil_mm > 0.01f && g_pip_scope_magnification > 0.01f && pupil_mm > EPS)
-	{
-		const float exit_radius = exit_pupil_mm * 0.0005f;
-		const float pupil_radius = pupil_mm * 0.0005f;
-		const float eye_relief = _max(svp_eye_relief_mm() * 0.001f, 0.05f);
-		Device.m_SecondViewport.svp_eyebox_rad = atanf((exit_radius + pupil_radius) / eye_relief);
-		return;
-	}
-
-	Device.m_SecondViewport.svp_eyebox_rad = 0.f;
-	if (ps_r__svp_eyebox > 0.f && ps_r__svp_diag)
-	{
-		static u32 s_ebg_ms = 0;
-		if (Device.dwTimeGlobal - s_ebg_ms > 1000)
-		{
-			s_ebg_ms = Device.dwTimeGlobal;
-			PipMsg("[SVP-EYEBOX] gated off, authored %d obj_w %.3f obj_mm %.1f mag %.2f pupil %.1f", ps_r__svp_authored_optics,
-				Device.m_SecondViewport.svp_opt_offset.w, Device.m_SecondViewport.svp_opt_obj_mm, g_pip_scope_magnification, pupil_mm);
-		}
-	}
 }
 
 SSvpEyeSample svp_update_eye_sample(const Fmatrix& eye_view)
@@ -268,16 +225,16 @@ SSvpEyeSample svp_update_eye_sample(const Fmatrix& eye_view)
 	sample.eye_relief_mm = eye_relief_mm;
 	const SvpPhysicalOptics::Vec2 raw = { sample.raw_mm.x, sample.raw_mm.y };
 	const auto& config = viewport.RenderOpticConfig();
-	const float tracking_limit = config.typed_route ? config.tracking_limit_mm : ps_s3ds_eye_tracking_limit_mm;
-	const float tracking_speed = config.typed_route ? config.tracking_speed : ps_s3ds_eye_tracking_speed;
-	const float tracking_accel = config.typed_route ? config.tracking_accel_mm_s2 : ps_s3ds_eye_tracking_accel_mm_s2;
+	const float tracking_limit = config.tracking_limit_mm;
+	const float tracking_speed = config.tracking_speed;
+	const float tracking_accel = config.tracking_accel_mm_s2;
 	const SvpPhysicalOptics::Vec2 target = SvpPhysicalOptics::LimitEyeOffset(raw, tracking_limit);
 	SvpPhysicalOptics::UpdateEyeTracking(tracking, target, viewport.svp_eye_tracking_suspended.load(std::memory_order_acquire),
 		viewport.svp_camera_epoch, Device.dwFrame, Device.fTimeDelta, tracking_speed, tracking_accel);
 	sample.residual_mm.set(sample.raw_mm.x - tracking.offset.x, sample.raw_mm.y - tracking.offset.y);
 
-	const float objective_mm = svp_objective_mm();
-	const float exit_pupil_mm = svp_calc_exit_pupil_mm(objective_mm);
+	const float objective_mm = Device.m_SecondViewport.svp_opt_obj_mm;
+	const float exit_pupil_mm = svp_calc_exit_pupil_mm();
 	if (objective_mm > 0.01f && exit_pupil_mm > 0.01f)
 		sample.entrance_scale = objective_mm / exit_pupil_mm;
 	else
@@ -342,18 +299,30 @@ static LPCSTR svp_lens_alignment_status(ESvpLensAlignmentStatus status)
 {
 	switch (status)
 	{
-	case ESvpLensAlignmentStatus::disabled: return "disabled";
-	case ESvpLensAlignmentStatus::camera_stale: return "camera-stale";
-	case ESvpLensAlignmentStatus::pose_stale: return "pose-stale";
-	case ESvpLensAlignmentStatus::ray_invalid: return "ray-invalid";
-	case ESvpLensAlignmentStatus::route_mismatch: return "route-mismatch";
-	case ESvpLensAlignmentStatus::config_mismatch: return "config-mismatch";
-	case ESvpLensAlignmentStatus::projection_invalid: return "projection-invalid";
-	case ESvpLensAlignmentStatus::sight_stale: return "sight-stale";
-	case ESvpLensAlignmentStatus::sight_config_mismatch: return "sight-config-mismatch";
-	case ESvpLensAlignmentStatus::sight_invalid: return "sight-invalid";
-	case ESvpLensAlignmentStatus::sight_projection_invalid: return "sight-projection-invalid";
-	case ESvpLensAlignmentStatus::valid: return "valid-pip-projectile-and-sight";
+	case ESvpLensAlignmentStatus::disabled:
+		return "disabled";
+	case ESvpLensAlignmentStatus::camera_stale:
+		return "camera-stale";
+	case ESvpLensAlignmentStatus::pose_stale:
+		return "pose-stale";
+	case ESvpLensAlignmentStatus::ray_invalid:
+		return "ray-invalid";
+	case ESvpLensAlignmentStatus::route_mismatch:
+		return "route-mismatch";
+	case ESvpLensAlignmentStatus::config_mismatch:
+		return "config-mismatch";
+	case ESvpLensAlignmentStatus::projection_invalid:
+		return "projection-invalid";
+	case ESvpLensAlignmentStatus::sight_stale:
+		return "sight-stale";
+	case ESvpLensAlignmentStatus::sight_config_mismatch:
+		return "sight-config-mismatch";
+	case ESvpLensAlignmentStatus::sight_invalid:
+		return "sight-invalid";
+	case ESvpLensAlignmentStatus::sight_projection_invalid:
+		return "sight-projection-invalid";
+	case ESvpLensAlignmentStatus::valid:
+		return "valid-pip-projectile-and-sight";
 	}
 	return "unknown";
 }
@@ -362,8 +331,6 @@ static SSvpLensAlignment svp_project_weapon_to_lens()
 {
 	SSvpLensAlignment result;
 	auto& viewport = Device.m_SecondViewport;
-	if (!ps_r__svp_aperture)
-		return result;
 	if (viewport.svp_camera_frame != Device.dwFrame || viewport.svp_camera_session != viewport.GetSVPSession())
 	{
 		result.status = ESvpLensAlignmentStatus::camera_stale;
@@ -385,13 +352,13 @@ static SSvpLensAlignment svp_project_weapon_to_lens()
 		return result;
 	}
 
-	const auto& config = viewport.RenderOpticConfig();
-	if (pose.optic_typed != config.typed_route)
+	const CSecondVPParams::OpticStamp optic = CSecondVPParams::StampOf(viewport.RenderOpticConfig());
+	if (pose.optic.typed != optic.typed)
 	{
 		result.status = ESvpLensAlignmentStatus::route_mismatch;
 		return result;
 	}
-	if (!CSecondVPParams::MatchesOpticConfig(pose, config))
+	if (!pose.optic.Matches(optic))
 	{
 		result.status = ESvpLensAlignmentStatus::config_mismatch;
 		return result;
@@ -416,13 +383,12 @@ static SSvpLensAlignment svp_project_weapon_to_lens()
 
 	// Use the sight published by deriveScopeLens() for this render frame.
 	CSecondVPParams::SightSnapshot sight;
-	if (!viewport.ReadSight(sight) || !viewport.SnapshotExact(sight.frame, sight.session, Device.dwFrame) ||
-		sight.optic_epoch != viewport.svp_optic_epoch)
+	if (!viewport.ReadSight(sight) || !viewport.SnapshotExact(sight.frame, sight.session, Device.dwFrame))
 	{
 		result.status = ESvpLensAlignmentStatus::sight_stale;
 		return result;
 	}
-	if (!CSecondVPParams::MatchesOpticConfig(sight, config))
+	if (!sight.optic.Matches(optic))
 	{
 		result.status = ESvpLensAlignmentStatus::sight_config_mismatch;
 		return result;
@@ -459,8 +425,8 @@ static void svp_log_aperture_state(
 	s_apert_ms = Device.dwTimeGlobal;
 
 	const float magnification = _max(g_pip_scope_magnification, 1.f);
-	PipMsg(
-		"[SVP-APERT] raw %.2f,%.2fmm applied %.2f,%.2fmm exit_r %.2fmm pupil_r %.2fmm mag %.2f projectile_uv %.4f,%.4f scope_uv %.4f,%.4f tube_uv %.4f,%.4f valid %u status %s",
+	PipMsg("[SVP-APERT] raw %.2f,%.2fmm applied %.2f,%.2fmm exit_r %.2fmm pupil_r %.2fmm mag %.2f "
+		   "projectile_uv %.4f,%.4f scope_uv %.4f,%.4f tube_uv %.4f,%.4f valid %u status %s",
 		eye.raw_mm.x, eye.raw_mm.y, applied_eye.x, applied_eye.y, exit_pupil_mm * 0.5f, pupil_mm * 0.5f, g_pip_scope_magnification,
 		alignment.projectile.x, alignment.projectile.y, alignment.scope.x, alignment.scope.y, alignment.scope.x / magnification,
 		alignment.scope.y / magnification, alignment.projectile.z > 0.5f ? 1u : 0u, svp_lens_alignment_status(alignment.status));
@@ -476,16 +442,15 @@ static void svp_log_reticle_fit(float slope, float scale, float eyepiece_radius,
 		return;
 	s_reticle_ms = Device.dwTimeGlobal;
 
-	PipMsg("[SVP-RETZ] z=%.4f kg=%.4f R=%.4fcm L=%.4fcm fit=%d", slope, scale, eyepiece_radius * 100.f, axial_distance * 100.f,
-		ps_r__svp_reticle_fit);
+	PipMsg("[SVP-RETZ] z=%.4f kg=%.4f R=%.4fcm L=%.4fcm", slope, scale, eyepiece_radius * 100.f, axial_distance * 100.f);
 }
 
-// physical aperture bind, always binds the aperture constants, x = 0 when the cvar is off
+// physical aperture bind, x = 1 marks the lens constants as bound
 static void svp_bind_aperture(float pupil_mm)
 {
 	const float minimum_mag = g_pip_scope_min_mag > 0.01f ? g_pip_scope_min_mag : g_pip_scope_magnification;
 	const float maximum_mag = g_pip_scope_max_mag > minimum_mag ? g_pip_scope_max_mag : minimum_mag;
-	const float exit_pupil_mm = svp_calc_exit_pupil_mm(svp_objective_mm());
+	const float exit_pupil_mm = svp_calc_exit_pupil_mm();
 	auto& viewport = Device.m_SecondViewport;
 	const auto& eyepiece = viewport.eyepiece;
 	Fvector lens_right = eyepiece.m_W.i;
@@ -493,7 +458,8 @@ static void svp_bind_aperture(float pupil_mm)
 	lens_right.normalize_safe();
 	lens_up.normalize_safe();
 
-	const SSvpEyeSample eye = svp_update_eye_sample(Device.matrices[0].mView);
+	// F8: the eyepiece is in the HUD frame, so the main eye view is too
+	const SSvpEyeSample eye = svp_update_eye_sample(Device.mViewHud);
 	const Fvector2 raw_eye_offset_mm = eye.raw_mm;
 	// Objective projection uses the raw offset in svp_camera. Aperture loss follows
 	// the tracked eye so it can recenter independently of the render-camera domain.
@@ -502,12 +468,12 @@ static void svp_bind_aperture(float pupil_mm)
 
 	// a rigid display panel carries no eyepiece, its image ignores where the eye sits
 	const bool digital_display = !svp_optic_eye_coupled();
-	RCache.set_c("svp_aperture", ps_r__svp_aperture ? 1.f : 0.f, g_pip_scope_magnification, minimum_mag, maximum_mag);
+	RCache.set_c("svp_aperture", 1.f, g_pip_scope_magnification, minimum_mag, maximum_mag);
 	RCache.set_c("svp_eyebox", digital_display ? 0.f : aperture_eye_offset_mm.x, digital_display ? 0.f : aperture_eye_offset_mm.y,
 		exit_pupil_mm * 0.5f, pupil_mm * 0.5f);
 	// The Reference shader scales the eye offset by how far the exit pupil has
 	// shrunk from its size at the lowest zoom.
-	const float low_exit_mm = svp_calc_exit_pupil_at_mag_mm(svp_objective_mm(), minimum_mag);
+	const float low_exit_mm = svp_calc_exit_pupil_at_mag_mm(Device.m_SecondViewport.svp_opt_obj_mm, minimum_mag);
 	const float relief_mm = svp_eye_relief_mm();
 	float source_zoom_gain = 1.f;
 	const float max_zoom_gain = 10.f;
@@ -515,17 +481,13 @@ static void svp_bind_aperture(float pupil_mm)
 		pupil_mm > 0.f && _valid(relief_mm) && relief_mm > 0.f)
 		source_zoom_gain = std::clamp((low_exit_mm + pupil_mm) / (exit_pupil_mm + pupil_mm), 1.f, max_zoom_gain);
 	RCache.set_c("reference_source_zoom", source_zoom_gain, 0.f, 0.f, 0.f);
-	const float exit_response = SvpPhysicalOptics::ApplyMagnificationResponse(
-		svp_make_response(ps_svp_exit_curve_low, ps_svp_exit_curve_high), g_pip_scope_magnification, ps_svp_exit_scale, ps_svp_exit_offset);
-	const float tunnel_response = SvpPhysicalOptics::ApplyMagnificationResponse(
-		svp_make_response(ps_svp_tunnel_curve_low, ps_svp_tunnel_curve_high), g_pip_scope_magnification, ps_svp_tunnel_scale, 0.f);
 	const auto& config = viewport.RenderOpticConfig();
-	const float tunnel_parallax = digital_display ? 0.f : (config.typed_route ? config.tunneling_parallax : ps_s3ds_tunneling_parallax);
-	const float tunnel_min = digital_display ? 0.f : (config.typed_route ? config.tunneling_min : ps_s3ds_tunneling_min);
-	const float tunnel_max = digital_display ? 0.f : (config.typed_route ? config.tunneling_max : ps_s3ds_tunneling_max);
-	const float tunnel_softness = digital_display ? 0.f : (config.typed_route ? config.tunneling_softness : ps_s3ds_tunneling_softness);
-	RCache.set_c("svp_optic_profile", tunnel_parallax, tunnel_min, tunnel_max, tunnel_response);
-	RCache.set_c("svp_pupil_model", svp_pupil_field_scale(), exit_response, digital_display ? 0.f : ps_svp_tunnel_offset, tunnel_softness);
+	const float tunnel_parallax = digital_display ? 0.f : config.tunneling_parallax;
+	const float tunnel_min = digital_display ? 0.f : config.tunneling_min;
+	const float tunnel_max = digital_display ? 0.f : config.tunneling_max;
+	const float tunnel_softness = digital_display ? 0.f : config.tunneling_softness;
+	RCache.set_c("svp_optic_profile", tunnel_parallax, tunnel_min, tunnel_max, 1.f);
+	RCache.set_c("svp_pupil_model", svp_pupil_field_scale(), 1.f, 0.f, tunnel_softness);
 	RCache.set_c("svp_lens_center", eyepiece.m_W.c.x, eyepiece.m_W.c.y, eyepiece.m_W.c.z, inverse_lens_diameter);
 	RCache.set_c("svp_lens_right", lens_right.x, lens_right.y, lens_right.z, 0.f);
 	RCache.set_c("svp_lens_up", lens_up.x, lens_up.y, lens_up.z, 0.f);
@@ -539,13 +501,19 @@ static void svp_bind_aperture(float pupil_mm)
 
 void svp_bind_lens_constants()
 {
+	extern float ps_svp_vignette_strength, ps_svp_vignette_low, ps_svp_vignette_high;
+	const float vignetteWidth = SvpPhysicalOptics::InterpolateMagnification(
+		ps_svp_vignette_low, ps_svp_vignette_high, g_pip_scope_magnification, g_pip_scope_min_mag, g_pip_scope_max_mag);
+	RCache.set_c("scope_zoom_vignette", ps_svp_vignette_strength, vignetteWidth, 0.f, 0.f);
 	RCache.set_c("scope_svp", (int)Device.m_SecondViewport.IsSVPActive());
 	RCache.set_c("scope_debug", (int)scope_debug);
-	// the projection that placed the PiP image, atlas reticles map lens UV to world angle through it
+	// atlas reticles map lens UV to world angle through the projection that placed the PiP image, at the authored
+	// lens chart's field: the reticle stays the same part of the glass while the image keeps its magnification
 	if (Device.m_SecondViewport.IsSVPActive())
 	{
 		const Fmatrix& P = Device.matrices[1].mProject;
-		RCache.set_c("svp_reticle_projection", 1.f / P._11, 1.f / P._22, P._31, P._32);
+		const float chart = Device.m_SecondViewport.svp_reticle_scale;
+		RCache.set_c("svp_reticle_projection", chart / P._11, chart / P._22, P._31, P._32);
 	}
 	else
 		RCache.set_c("svp_reticle_projection", 0.f, 0.f, 0.f, 0.f);
@@ -556,13 +524,11 @@ void svp_bind_lens_constants()
 	const Fvector& w_sfp = Device.m_SecondViewport.w_sfp;
 	RCache.set_c("scope_w_ffp", w_ffp.x, w_ffp.y, w_ffp.z, 1.0f);
 	RCache.set_c("scope_w_sfp", w_sfp.x, w_sfp.y, w_sfp.z, 1.0f);
-	// pip reticle collimator geometry 2*ocular_radius/eye_distance, the shader rebuilds the
-	// authored reticle magnification as a centered field under true PiP
+	// Bitmap artwork retains its authored collimator calibration separately from the scene.
+	// Live eye distance changes pupil visibility, not optical scale.
 	{
-		Fvector ed;
-		ed.sub(Device.m_SecondViewport.eyepiece.m_W.c, Device.vCameraPosition);
-		const float dist = _max(ed.magnitude(), 0.02f);
-		float kg = 2.f * Device.m_SecondViewport.eyepiece.radius / dist;
+		const float apparentTangent = Device.m_SecondViewport.RenderOpticConfig().bitmap_field_tangent;
+		float kg = 2.f * apparentTangent;
 		clamp(kg, 0.02f, 3.f);
 		// y = true-scale parallax, the real reticle shift is ~0.15 mrad at full eye deflection
 		extern float g_pip_scope_ratio;
@@ -575,118 +541,39 @@ void svp_bind_lens_constants()
 		}
 		// z is the sine exact rim slope 2R/sqrt(RR+LL) on the axial depth, the stock
 		// per pixel tangent saturates at the rim where kg in x stays the linear tan
-		float zslope = 0.f;
-		const float axial_distance = _max(ed.dotproduct(Device.vCameraDirection), 0.02f);
-		if (ps_r__svp_reticle_fit)
-		{
-			const float R = Device.m_SecondViewport.eyepiece.radius;
-			zslope = 2.f * R / sqrtf(R * R + axial_distance * axial_distance);
-			clamp(zslope, 0.02f, 3.f);
-		}
+		const float R = Device.m_SecondViewport.eyepiece.radius;
+		const float axial_distance = R / _max(apparentTangent, EPS);
+		float zslope = 2.f * R / sqrtf(R * R + axial_distance * axial_distance);
+		clamp(zslope, 0.02f, 3.f);
 		svp_log_reticle_fit(zslope, kg, Device.m_SecondViewport.eyepiece.radius, axial_distance);
 		RCache.set_c("svp_optics", kg, par, zslope, _max(g_pip_scope_ratio, 1.f));
 	}
 	// pip scope-local exposure, x = 0 off else 2^bias
 	{
-		// y = exit-pupil twilight dimming, exit pupil (ocular*ratio shrunk by zoom) vs the
-		// env-adapted eye pupil squared, electronic sights exempt
-		extern Fvector4 ps_s3ds_param_3;
+		// y = twilight dimming (svp_calc_twilight_dim), electronic sights exempt
+		const Svp3dssValues s3ds = svp_3dss();
 		// nvg on = the tube gain owns the scope brightness, our exposure lifts stand down
 		extern Fvector4 ps_dev_param_8;
 		const bool nvg_on = ps_dev_param_8.x >= 1.f;
-		// env-adapted eye pupil (mm), shared by the twilight dimming and the eyebox
-		float envb = 0.f, pupil_mm = 0.f;
-		if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
+		// The eye's pupil (mm), shared by the twilight dimming and the eyebox.
+		const float pupil_mm = svp_eye_pupil_mm();
+		if (ps_r__svp_diag)
 		{
-			CEnvDescriptor& E = *g_pGamePersistent->Environment().CurrentEnv;
-			envb = 0.299f * E.sun_color.x + 0.587f * E.sun_color.y + 0.114f * E.sun_color.z +
-				0.5f * (0.299f * E.hemi_color.x + 0.587f * E.hemi_color.y + 0.114f * E.hemi_color.z);
-			if (ps_r__svp_photo_model)
+			static u32 s_eye_ms = 0;
+			if (Device.dwTimeGlobal - s_eye_ms > 1000)
 			{
-				// Moon-Spencer pupil response, luminance anchored so envb 1 reads as an
-				// overcast day (~2500 cd/m2) and envb 0.01 as moonlight (~0.25)
-				const float L = 2500.f * envb * envb;
-				pupil_mm = 4.9f - 3.f * tanhf(0.4f * log10f(_max(L, 1e-4f)));
-				clamp(pupil_mm, 2.f, 8.f);
+				s_eye_ms = Device.dwTimeGlobal;
+				const float adapted = SvpEyeAdaptation::AdaptedLuminance();
+				PipMsg("[SVP-EYE] adapted %.5f luminance %.3g cd/m2 pupil %.2fmm", adapted,
+					adapted < 0.f ? 2500.f : SvpEyeAdaptation::ToCandela(adapted), pupil_mm);
 			}
-			else
-				pupil_mm = 6.f - 3.5f * _min(envb / 0.25f, 1.f);
 		}
 		float dim = 0.f;
-		extern int ps_markswitch_current;
 		// twilight dims passive optics, NV/thermal are exempt only while their overlay is actually
 		// active (markswitch 0 for NV, < 2 for thermal), else the scope shows a plain image
-		const bool overlay_active = svp_overlay_active(ps_s3ds_param_3.x, ps_markswitch_current);
+		const bool overlay_active = svp_overlay_active(s3ds.image.x, s3ds.mark_current);
 		if (ps_r__svp_twilight > 0.f && !overlay_active && g_pip_scope_magnification > 0.01f && pupil_mm > EPS)
-		{
-			// aperture uses the exit-pupil transmission + dim curve, else our current twilight
-			if (ps_r__svp_aperture)
-				dim = svp_calc_twilight_dim(pupil_mm, envb);
-			else
-			{
-				const float mn = (g_pip_scope_min_mag > 0.01f) ? g_pip_scope_min_mag : g_pip_scope_magnification;
-				// exit pupil = objective diameter / magnification, real per-scope objective when
-				// known, else the ocular-ratio proxy
-				const float omm = svp_objective_mm();
-				float ep_mm;
-				if (omm > 0.01f)
-					ep_mm = omm / g_pip_scope_magnification;
-				else
-				{
-					const float xp = (ps_s3ds_param_1.z > 0.01f) ? ps_s3ds_param_1.z : 0.5f;
-					ep_mm = xp * Device.m_SecondViewport.eyepiece.radius * 2000.f * (mn / g_pip_scope_magnification);
-				}
-				// relative brightness is the pupil ratio squared, the legacy model used it linearly
-				const float dr = _min(ep_mm / pupil_mm, 1.f);
-				const float d = ps_r__svp_photo_model ? dr * dr : dr;
-				dim = 1.f + (_max(d, 0.6f) - 1.f) * _min(ps_r__svp_twilight, 1.f);
-				if (ps_r__svp_diag)
-				{
-					static u32 s_twl_ms = 0;
-					if (Device.dwTimeGlobal - s_twl_ms > 1000)
-					{
-						s_twl_ms = Device.dwTimeGlobal;
-						PipMsg("[SVP-TWL] ep %.1fmm pupil %.1fmm env %.2f dim %.2f", ep_mm, pupil_mm, envb, dim);
-					}
-				}
-			}
-		}
-		// pip eyebox half angle from the real exit pupil, the sight anchor bound reads it
-		{
-			// aperture uses the exit-pupil radius + interpolated eye relief, else our current eyebox
-			if (ps_r__svp_aperture)
-				svp_update_eyebox_limit(pupil_mm);
-			else
-			{
-				const float eb_omm = svp_objective_mm();
-				if (ps_r__svp_eyebox > 0.f && ps_r__svp_authored_optics && eb_omm > 0.01f && g_pip_scope_magnification > 0.01f &&
-					pupil_mm > EPS)
-				{
-					const float ep_r = eb_omm * 0.0005f / g_pip_scope_magnification;
-					const float p_r = pupil_mm * 0.0005f;
-					// full-blackout half angle for the sight anchor bound, arm = authored eye relief
-					const float eb_arm = _max(svp_eye_relief_mm() * 0.001f, 0.05f);
-					Device.m_SecondViewport.svp_eyebox_rad = atanf((ep_r + p_r) / eb_arm);
-				}
-				else
-				{
-					// no authored bound on this optic, drop the previous scope's so the anchor
-					// falls back to its own default instead of a stale narrow eyebox
-					Device.m_SecondViewport.svp_eyebox_rad = 0.f;
-					if (ps_r__svp_eyebox > 0.f && ps_r__svp_diag)
-					{
-						static u32 s_ebg_ms = 0;
-						if (Device.dwTimeGlobal - s_ebg_ms > 1000)
-						{
-							s_ebg_ms = Device.dwTimeGlobal;
-							PipMsg("[SVP-EYEBOX] gated off, authored %d obj_w %.3f obj_mm %.1f mag %.2f pupil %.1f",
-								ps_r__svp_authored_optics, Device.m_SecondViewport.svp_opt_offset.w, Device.m_SecondViewport.svp_opt_obj_mm,
-								g_pip_scope_magnification, pupil_mm);
-						}
-					}
-				}
-			}
-		}
+			dim = svp_calc_twilight_dim(pupil_mm);
 		// crescent drive, exposure zw carries the latched swing side, the tangent offset is
 		// scaled by pupil over eye relief so the bite depth reads the same on every scope
 		float st = 0.f;
@@ -695,54 +582,28 @@ void svp_bind_lens_constants()
 		{
 			st = (g_pip_scope_magnification > 0.01f) ? (g_pip_scope_magnification - 1.f) / 7.f : 0.f;
 			clamp(st, 0.f, 1.f);
-			Device.m_SecondViewport.svp_mag = _max(g_pip_scope_magnification, 0.f);
 			const float snug = 1.3f + (0.55f - 1.3f) * st;
 			float gp = shadow_g * 4.f;
 			clamp(gp, 0.f, 1.f);
-			float z_eff = ps_s3ds_param_1.z * (3.0f + (snug - 3.0f) * gp);
+			float z_eff = s3ds.optics.z * (3.0f + (snug - 3.0f) * gp);
 			if (z_eff < 0.08f)
 				z_eff = 0.08f;
 			sw_k = 0.4f * z_eff / _max(svp_eye_relief_mm() * 0.1f, 0.05f);
 		}
-		RCache.set_c("svp_exposure", (ps_r__svp_local_exposure && !nvg_on) ? powf(2.f, ps_r__svp_exposure_bias) : 0.f, nvg_on ? 0.f : dim,
+		RCache.set_c("svp_exposure", (ps_r__svp_local_exposure && !nvg_on) ? 1.f : 0.f, nvg_on ? 0.f : dim,
 			Device.m_SecondViewport.svp_swing_x * shadow_g * sw_k, Device.m_SecondViewport.svp_swing_y * shadow_g * sw_k);
-		// pip physical aperture, exit-pupil transmission + virtual-eye eyebox, x = 0 when disabled
+		// pip physical aperture, exit-pupil transmission + virtual-eye eyebox
 		svp_bind_aperture(pupil_mm);
-		// pip glass2: x = lens coating strength, y = heat mirage (sun elevation + magnification)
+		// pip glass2: x = lens coating (retired, 0), y = heat mirage (retired, 0)
 		{
-			float mirage = 0.f;
-			if (ps_r__svp_mirage > 0.f && g_pip_scope_magnification > 0.01f && g_pGamePersistent &&
-				g_pGamePersistent->Environment().CurrentEnv)
-			{
-				CEnvDescriptor& Em = *g_pGamePersistent->Environment().CurrentEnv;
-				const float heat = _max(-Em.sun_dir.y, 0.f); // high overhead sun heats the ground
-				const float clear = 1.f - _min(Em.rain_density, 1.f);
-				const float magf = _min(_max((g_pip_scope_magnification - 2.f) / 6.f, 0.f), 1.f);
-				mirage = ps_r__svp_mirage * heat * clear * magf;
-				if (ps_r__svp_diag)
-				{
-					static u32 s_mir_ms = 0;
-					if (Device.dwTimeGlobal - s_mir_ms > 1000)
-					{
-						s_mir_ms = Device.dwTimeGlobal;
-						PipMsg("[SVP-MIRAGE] heat %.2f clear %.2f magf %.2f -> %.3f", heat, clear, magf, mirage);
-					}
-				}
-			}
-			// w = flat-panel V-crop: (svp W/H) / panel aspect. 1 when the SVP already matches the
-			// panel (non-square path, no crop needed); 1/aspect when the SVP is square (fallback)
-			float vcrop = 1.f;
-			if (RImplementation.TargetSVP && RImplementation.TargetSVP->Height > 0 && Device.m_SecondViewport.svp_panel_aspect > 0.01f)
-				vcrop = ((float)RImplementation.TargetSVP->Width / (float)RImplementation.TargetSVP->Height) /
-					Device.m_SecondViewport.svp_panel_aspect;
-			RCache.set_c("svp_glass2", ps_r__svp_coating, mirage, 0.f, vcrop);
-			Device.m_SecondViewport.svp_panel_vcrop = vcrop; // pip binocular bracket mapping reads it
-			// pip glass3: x = sharpen amount, y = field-stop onset, z = sharpen radial falloff, w = sharpen inner crisp radius
+			// w = flat-panel V-crop
+			RCache.set_c("svp_glass2", 0.f, 0.f, 0.f, svp_panel_vcrop());
+			// pip glass3: x = sharpen amount, y = field-stop onset, z w = sharpen radial falloff and inner radius (fixed 0, uniform)
 			// pip field-stop onset, a stop at the field edge blurred by the viewing aperture
 			// which is the exit pupil capped by the eye pupil, 1 = off
 			float fs_onset = 1.f;
 			{
-				const float fs_omm = svp_objective_mm();
+				const float fs_omm = Device.m_SecondViewport.svp_opt_obj_mm;
 				const float fs_fov = Device.m_SecondViewport.svp_fov;
 				if (ps_r__svp_field_stop && fs_omm > 0.01f && g_pip_scope_magnification > 0.01f && fs_fov > 0.01f && pupil_mm > EPS)
 				{
@@ -763,10 +624,29 @@ void svp_bind_lens_constants()
 					}
 				}
 			}
-			RCache.set_c("svp_glass3", ps_r__svp_sharpen, fs_onset, ps_r__svp_sharpen_falloff, ps_r__svp_sharpen_inner);
-			// pip glass4: x = nvg bleach roll-off, y = nvg auto-gain, w = shadow swing envelope
-			RCache.set_c("svp_glass4", ps_r__svp_nvg_bleach, ps_r__svp_nvg_sensitivity, 0.f, shadow_g);
+			RCache.set_c("svp_glass3", ps_r__svp_sharpen, fs_onset, 0.f, 0.f);
+			// pip glass4: x = nvg bleach roll-off (off), y = nvg bleach sensitivity, w = shadow swing envelope
+			RCache.set_c("svp_glass4", 0.f, 1.f, 0.f, shadow_g);
 		}
 	}
+}
+
+// scope_lens_chart: x the lens's apparent field tangent, y the optical magnification, z the bitmap field tangent
+static class scope_lens_chart_binder : public R_constant_setup
+{
+	void setup(R_constant* C) override
+	{
+		const Fvector4& fov = g_pGamePersistent->m_pGShaderConstants->hud_fov_params;
+		extern int scope_svp_enabled;
+		const float magnification = Device.m_SecondViewport.IsSVPActive() && scope_svp_enabled >= 2 ? g_pip_scope_magnification
+																									: (fov.z > EPS ? fov.w / fov.z : 1.f);
+		RCache.set_c(C, svp_lens_apparent_tangent(), _max(magnification, 0.01f),
+			Device.m_SecondViewport.RenderOpticConfig().bitmap_field_tangent, 1.f);
+	}
+} binder_scope_lens_chart;
+
+void RegisterSvpLensConstants(CBlender_Compile& dst)
+{
+	dst.r_Constant("scope_lens_chart", &binder_scope_lens_chart);
 }
 #endif

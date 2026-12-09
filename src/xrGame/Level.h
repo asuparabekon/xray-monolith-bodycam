@@ -57,6 +57,7 @@ struct prefetch_event
 {  
     NET_Packet p;  
 	models_set models;
+	models_set hud_models; // first-person models of items spawned into the actor's inventory (hud_model_prefetch.h)
     u16 id;
     bool hasAlifeObject;
 };
@@ -209,6 +210,7 @@ public:
 	bool IsChecksumsEqual(u32 check_sum) const;
 	// sounds
 	xr_vector<ref_sound*> static_Sounds;
+	void SkipMusicTrack();
 	// startup options
 	shared_str m_caServerOptions;
 	shared_str m_caClientOptions;
@@ -237,7 +239,9 @@ public:
 
 	Flags32 m_debug_render_flags;
 	xr_map<shared_str, DBG_ScriptObject*> m_debug_render_queue;
+	xr_vector<DBG_ScriptObject*> m_debug_render_queue_immediate;
 	xr_map<shared_str, DBG_ScriptObject*>* getScriptRenderQueue() { return &m_debug_render_queue; }
+    xr_vector<DBG_ScriptObject*>* getImmediateScriptRenderQueue() { return &m_debug_render_queue_immediate; }
 	void ScriptDebugRender();
 
 	virtual shared_str OpenDemoFile(const char* demo_file_name);
@@ -270,7 +274,8 @@ private:
 	int GetSpawnEventPriority(const NET_Event& e) const;
 	bool PostponedSpawnFind(u16 id, const NET_Event& E) const;
 	bool PostponedSpawnFind(u16 id, NET_Packet& P) const;
-	bool SpawnEventCompare(const NET_Event& a, const NET_Event& b) const;
+	// objects whose spawn ProcessSpawnEvents deferred to a later frame (sorted); their M_EVENTs wait too
+	xr_vector<u16> deferred_spawn_ids;
 #endif	
 
 public:

@@ -149,6 +149,7 @@ void xrLogger::Msg(LPCSTR Msg, va_list argList)
 
 	formattedMessage[MsgSize] = 0;
 
+	if (IsDebuggerPresent())
 	{
 		OutputDebugStringA(formattedMessage);
 		OutputDebugStringA("\n");
@@ -237,14 +238,14 @@ void xrLogger::InitLog()
 	{
 		theLogger = new xrLogger;
 		xrLogger::logData = new xr_queue <xrLogger::LogRecord>;
-		thread_spawn(LogThreadEntryStartup, "X-Ray Log Thread", 0, nullptr);
+		theLogger->hLogWorker = thread_spawn_ex(LogThreadEntryStartup, "X-Ray Log Thread", 0, nullptr);
 	}	
 }
 
 void xrLogger::InternalFlushLog()
 {
 	xrCriticalSectionGuard g(logFlushGuard);
-	PROF_EVENT("Log Flush")
+	PROF_EVENT("Log Flush", PROF_CAT(IO))
 	if (logFile != nullptr)
 	{
 		IWriter* mutableWritter = (IWriter*)logFile;
@@ -291,6 +292,16 @@ void xrLogger::InternalCloseLog()
 	SimpleMessage("[xrLogger] InternalCloseLog called, terminating thread");
 	bIsAlive = false;
 
+	// Stop the log thread before draining and closing the file here: two threads draining at once popped the last
+	// record twice, and the log thread then spun forever on the broken queue, so the process never exited.
+	if (hLogWorker != nullptr && GetThreadId(hLogWorker) != GetCurrentThreadId())
+	{
+		SetEvent(hLogThread);
+		WaitForSingleObject(hLogWorker, INFINITE);
+		CloseHandle(hLogWorker);
+		hLogWorker = nullptr;
+	}
+
 	InternalPrintAllRecords();
 	InternalFlushLog();
 
@@ -299,12 +310,10 @@ void xrLogger::InternalCloseLog()
 
 	if (tempCopy != nullptr)
 		FS.w_close(tempCopy);
-
-	UnpauseLogging();
 }
 
 xrLogger::xrLogger()
-	: logFile(nullptr), bFastDebugLog(false), 
+	: logFile(nullptr), hLogWorker(nullptr), bFastDebugLog(false), 
 	bIsAlive(true),
 	bFlushRequested(false),
 	bImmediateMode(false)
@@ -343,13 +352,16 @@ void xrLogger::InternalOpenLogFile()
 	CHECK_OR_EXIT(logFile, "Can't create log file");
 }
 
-void xrLogger::InternalPrintRecord()
+bool xrLogger::InternalPrintRecord()
 {
 	LogRecord theRecord;
 
 	{
+		// Checked and taken under one lock: a producer in immediate mode can drain at the same time.
 		xrCriticalSectionGuard g(&logDataGuard);
-		theRecord = logData->front();
+		if (logData->empty())
+			return false;
+		theRecord = std::move(logData->front());
 		logData->pop();
 	}
 
@@ -357,7 +369,7 @@ void xrLogger::InternalPrintRecord()
 
 	string256 TimeOfDay = {};
 
-	PROF_EVENT("Log: Apply Messages")
+	PROF_EVENT("Log: Apply Messages", PROF_CAT(IO))
 		int TimeOfDaySize = 0;
 	for (const xr_string& line : LogLines)
 	{
@@ -404,18 +416,13 @@ void xrLogger::InternalPrintRecord()
 			FnCallback(finalLine);
 		}
 	}
+	return true;
 }
 
 void xrLogger::InternalPrintAllRecords()
 {
-	while (true)
+	while (InternalPrintRecord())
 	{
-		{
-			xrCriticalSectionGuard g(&logDataGuard);
-			if (logData->empty())
-				break;
-		}
-		InternalPrintRecord();
 	}
 }
 
@@ -433,14 +440,11 @@ void xrLogger::LogThreadEntry()
 	while (true)
 	{
 		if (!bIsAlive)
-		{
-			CloseHandle(hLogThread);
-			return;
-		}
+			return; // InternalCloseLog waits for this and then drains what is left
 		
 		WaitForSingleObject(hLogThread, INFINITE);
 		{
-			PROF_EVENT("Log Frame");
+			PROF_EVENT("Log Frame", PROF_CAT(IO));
 			InternalPrintAllRecords();
 			PauseLogging();
 			FlushLogIfRequestedLambda();

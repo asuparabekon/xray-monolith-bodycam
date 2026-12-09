@@ -15,7 +15,6 @@
 #include "../xrEngine/xr_input.h"
 #include "../xrEngine/CameraBase.h"
 #include "actoreffector.h"
-#include "../xrEngine/CameraBase.h"
 #include "level.h"
 #include "xr_level_controller.h"
 #include "game_cl_base.h"
@@ -29,12 +28,11 @@
 #include "debug_renderer.h"
 #include "static_cast_checked.hpp"
 #include "clsid_game.h"
-#include "weaponBinocularsVision.h"
+#include "ui/UIBinocularsVision.h"
 #include "ui/UIWindow.h"
 #include "ui/UIXmlInit.h"
 #include "Torch.h"
 #include "../xrCore/vector.h"
-#include "ActorNightVision.h"
 #include "HUDManager.h"
 #include "WeaponMagazinedWGrenade.h"
 #include "../xrEngine/GameMtlLib.h"
@@ -44,6 +42,7 @@
 #include "pch_script.h"
 #include "script_game_object.h"
 #include "ai/stalker/ai_stalker.h"
+#include "bodycam_camera_stop.h"
 
 #define WEAPON_REMOVE_TIME		60000
 #define ROTATION_TIME			0.25f
@@ -107,6 +106,10 @@ float CWeapon::SDS_Radius(bool alt) {
 
 CWeapon::CWeapon()
 {
+	m_hud_offset[0].set(0.f, 0.f, 0.f);
+	m_hud_offset[1].set(0.f, 0.f, 0.f);
+	m_hud_rotation.identity();
+	m_hud_aim_rotation.identity();
 	SetState(eHidden);
 	SetNextState(eHidden);
 	m_sub_state = eSubstateReloadBegin;
@@ -170,6 +173,9 @@ CWeapon::CWeapon()
 	m_bCanBeLowered = false;
 	m_fSafeModeRotateTime = 0.f;
 	bClearJamOnly = false;
+	m_bHandleCustomHudOffset = false;
+	m_bHandleZoomParameters = true;
+	m_bUseEngineAttachments = true;
 
 	bHasBulletsToHide = false;
 	bullet_cnt = 0;
@@ -234,8 +240,8 @@ void CWeapon::UpdateXForm()
 	V->CalculateBones_Invalidate();
 	// V->CalculateBones(TRUE);
 
-	Fmatrix& mL = V->LL_GetTransform_safed(u16(boneL));
-	Fmatrix& mR = V->LL_GetTransform_safed(u16(boneR));
+	const Fmatrix mL = V->LL_GetTransform_safed(u16(boneL));
+	const Fmatrix mR = V->LL_GetTransform_safed(u16(boneR));
 	// Calculate
 	Fmatrix mRes;
 	Fvector R, D, N;
@@ -372,6 +378,10 @@ bool CWeapon::ValidateModularScopeState(LPCSTR source, bool rebuild_item)
 }
 
 void CWeapon::UpdateZoomParams() {
+	if (!m_bHandleZoomParameters) {
+		return;
+	}
+
 	//////////
 	m_zoom_params.m_fMinBaseZoomFactor = READ_IF_EXISTS(pSettings, r_float, cNameSect(), "min_scope_zoom_factor", 200.0f);
 
@@ -380,7 +390,6 @@ void CWeapon::UpdateZoomParams() {
 	if (zoomFlags.test(SDS_ZOOM) && (SDS_Radius(m_zoomtype == 1) > 0.0)) {
 		zoom_multiple = scope_scrollpower;
 	}
-	float typed_zoom_multiple = zoom_multiple;
 
 	//////////
 
@@ -394,26 +403,21 @@ void CWeapon::UpdateZoomParams() {
 	// update zoom factor
 	if (m_zoomtype == 2) //GL
 	{
-		const BOOL mode_dynamic = scope_svp_enabled >= 2
-			? m_zoom_params.m_bSvpDynamicZoom_GL
-			: m_zoom_params.m_bUseDynamicZoom_GL;
-		m_zoom_params.m_bUseDynamicZoom = mode_dynamic || READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom_gl", false);
+		m_zoom_params.m_bUseDynamicZoom = SvpDynamicZoom(m_zoom_params.m_bUseDynamicZoom_GL, m_zoom_params.m_bSvpDynamicZoom_GL) ||
+			READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom_gl", false);
 		m_zoom_params.m_fScopeZoomFactor = g_player_hud->m_adjust_mode ? g_player_hud->m_adjust_zoom_factor[1] : READ_IF_EXISTS(pSettings, r_float, cNameSect(), "gl_zoom_factor", 0);
 		m_zoom_params.m_fZoomStepCount = 0;
 	} else if (m_zoomtype == 1) //Alt
 	{
-		const BOOL mode_dynamic = scope_svp_enabled >= 2
-			? m_zoom_params.m_bSvpDynamicZoom_Alt
-			: m_zoom_params.m_bUseDynamicZoom_Alt;
-		m_zoom_params.m_bUseDynamicZoom = mode_dynamic || READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom_alt", false);
+		m_zoom_params.m_bUseDynamicZoom = SvpDynamicZoom(m_zoom_params.m_bUseDynamicZoom_Alt, m_zoom_params.m_bSvpDynamicZoom_Alt) ||
+			READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom_alt", false);
 		m_zoom_params.m_fScopeZoomFactor = (g_player_hud->m_adjust_mode ? g_player_hud->m_adjust_zoom_factor[2] : READ_IF_EXISTS(pSettings, r_float, cNameSect(), "scope_zoom_factor_alt", 0)) / (READ_IF_EXISTS(pSettings, r_string, cNameSect(), "scope_texture_alt", NULL) && zoomFlags.test(SDS_ZOOM) && (SDS_Radius(true) > 0.0) ? zoom_multiple : 1);
 		m_zoom_params.m_fZoomStepCount = 0;
 	} else //Main Sight
 	{
-		const BOOL mode_dynamic = scope_svp_enabled >= 2
-			? m_zoom_params.m_bSvpDynamicZoom_Primary
-			: m_zoom_params.m_bUseDynamicZoom_Primary;
-		m_zoom_params.m_bUseDynamicZoom = mode_dynamic || READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom", false);
+		m_zoom_params.m_bUseDynamicZoom =
+			SvpDynamicZoom(m_zoom_params.m_bUseDynamicZoom_Primary, m_zoom_params.m_bSvpDynamicZoom_Primary) ||
+			READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom", false);
 		u32 stepCount = 0;
 		if (g_player_hud->m_adjust_mode)
 		{
@@ -427,11 +431,15 @@ void CWeapon::UpdateZoomParams() {
 				m_zoom_params.m_bUseDynamicZoom = READ_IF_EXISTS(pSettings, r_bool, GetScopeName(), "scope_dynamic_zoom", false);
 				m_zoom_params.m_fMinBaseZoomFactor = READ_IF_EXISTS(pSettings, r_float, GetScopeName(), "min_scope_zoom_factor", 200.0f);
 				stepCount = READ_IF_EXISTS(pSettings, r_float, GetScopeName(), "zoom_step_count", 0);
-			} else {
+			}
+			else
+			{
 				// pip honor the scope's own zoom config on non-modular hosts too, OR in scope_dynamic_zoom
 				// (never disable what the weapon/upgrade enabled) and adopt the scope's min/step when present
-				m_zoom_params.m_bUseDynamicZoom = m_zoom_params.m_bUseDynamicZoom || READ_IF_EXISTS(pSettings, r_bool, GetScopeName(), "scope_dynamic_zoom", false);
-				m_zoom_params.m_fMinBaseZoomFactor = READ_IF_EXISTS(pSettings, r_float, GetScopeName(), "min_scope_zoom_factor", m_zoom_params.m_fMinBaseZoomFactor);
+				m_zoom_params.m_bUseDynamicZoom =
+					m_zoom_params.m_bUseDynamicZoom || READ_IF_EXISTS(pSettings, r_bool, GetScopeName(), "scope_dynamic_zoom", false);
+				m_zoom_params.m_fMinBaseZoomFactor =
+					READ_IF_EXISTS(pSettings, r_float, GetScopeName(), "min_scope_zoom_factor", m_zoom_params.m_fMinBaseZoomFactor);
 				stepCount = READ_IF_EXISTS(pSettings, r_float, GetScopeName(), "zoom_step_count", stepCount);
 			}
 		} else
@@ -443,77 +451,7 @@ void CWeapon::UpdateZoomParams() {
 		m_zoom_params.m_fZoomStepCount = stepCount;
 	}
 
-	const bool indexed_scope_attached = m_eScopeStatus == ALife::eAddonAttachable
-		&& 0 != (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonScope)
-		&& HasValidScopeIndex();
-	if (m_zoomtype == 0 && scope_svp_enabled >= 2 && SvpMagsEligible()
-		&& m_zoom_params.m_bUseDynamicZoom && m_zoom_params.m_fScopeZoomFactor < 1.0f)
-	{
-		float recovered = 0.0f;
-		if (indexed_scope_attached)
-		{
-			const float value = READ_IF_EXISTS(pSettings, r_float, GetScopeName(), "scope_zoom_factor", 0.0f);
-			if (value >= 1.0f)
-				recovered = value;
-		}
-		if (const RStringVec* parents = pSettings->get_section_parents(cNameSect()))
-			for (const shared_str& p : *parents)
-			{
-				float v = READ_IF_EXISTS(pSettings, r_float, p.c_str(), "scope_zoom_factor", 0.0f);
-				if (v >= 1.0f)
-					recovered = v;
-			}
-		if (recovered >= 1.0f)
-			m_zoom_params.m_fScopeZoomFactor = recovered / zoom_multiple;
-		else if (ps_r__svp_diag)
-			PipMsg("[SVP-ZOOM-CONFIG] section=%s scope=%s factor=%.2f action=legacy_retained",
-				cNameSect_str(), indexed_scope_attached ? GetScopeName().c_str() : "none",
-				m_zoom_params.m_fScopeZoomFactor);
-	}
-
-	m_zoom_params.m_bSvpAuthoredMin = false;
-	m_zoom_params.m_iSvpMagnificationMode = svp_mag_none;
-	m_zoom_params.m_uSvpMagnificationCount = 0;
-	if (SyncSvpTypedMagnifications())
-	{
-		const u32 last = m_zoom_params.m_uSvpMagnificationCount - 1;
-		const float power = SDS_Radius(false) > 0.f
-			? svp_magnification_scroll_multiplier(scope_scrollpower) : 1.f;
-		typed_zoom_multiple = power;
-		m_zoom_params.m_fScopeZoomFactor = svp_magnification_to_weapon_factor(
-			m_zoom_params.m_fSvpMagnifications[last], power);
-		m_zoom_params.m_fMinBaseZoomFactor = svp_magnification_to_runtime_factor(
-			m_zoom_params.m_fSvpMagnifications[0]);
-		m_zoom_params.m_bSvpAuthoredMin = true;
-		m_zoom_params.m_bUseDynamicZoom =
-			m_zoom_params.m_iSvpMagnificationMode != svp_mag_fixed;
-
-		float target = m_zoom_params.m_fSvpMagnifications[0];
-		const auto saved = m_svpTypedMagnifications.find(m_svpTypedMagnificationIdentity);
-		if (saved != m_svpTypedMagnifications.end())
-		{
-			const float candidate = saved->second;
-			if (m_zoom_params.m_iSvpMagnificationMode == svp_mag_continuous &&
-				candidate >= m_zoom_params.m_fSvpMagnifications[0] &&
-				candidate <= m_zoom_params.m_fSvpMagnifications[last])
-				target = candidate;
-			else if (m_zoom_params.m_iSvpMagnificationMode == svp_mag_detent)
-			{
-				svp_mags_data ladder;
-				ladder.mode = svp_mag_detent;
-				ladder.count = m_zoom_params.m_uSvpMagnificationCount;
-				CopyMemory(ladder.values, m_zoom_params.m_fSvpMagnifications,
-					sizeof(ladder.values));
-				const int index = svp_magnification_exact_index(ladder, candidate);
-				if (index >= 0)
-					target = ladder.values[index];
-			}
-		}
-		if (m_zoom_params.m_iSvpMagnificationMode == svp_mag_fixed)
-			target = m_zoom_params.m_fSvpMagnifications[0];
-		m_svpTypedMagnifications[m_svpTypedMagnificationIdentity] = target;
-		m_fRTZoomFactor = svp_magnification_to_runtime_factor(target);
-	}
+	const float typed_zoom_multiple = ApplySvpZoomConfig(zoom_multiple); // pip
 
 	if (IsZoomed()) {
 		scope_radius = SDS_Radius(m_zoomtype == 1);
@@ -536,6 +474,10 @@ void CWeapon::UpdateZoomParams() {
 
 void CWeapon::UpdateUIScope()
 {
+	if (!m_bHandleZoomParameters) {
+		return;
+	}
+
 	// Change or remove scope texture
 	shared_str scope_tex_name;
 	if (m_zoomtype == 0)
@@ -585,19 +527,38 @@ void CWeapon::UpdateUIScope()
 	UpdateZoomParams();
 }
 
-void CWeapon::SetUIScope(LPCSTR scope_texture)
+void CWeapon::ResetUIScope()
 {
 	xr_delete(m_UIScope);
 	scope_2dtexactive = 0; //crookr
+}
+
+void CWeapon::SetUIScope(LPCSTR scope_texture)
+{
+	ResetUIScope();
+
+	if (!pWpnScopeXml) {
+		pWpnScopeXml = xr_new<CUIXml>();
+		pWpnScopeXml->Load(CONFIG_PATH, UI_PATH, "scopes.xml");
+	}
 
 	m_scope_tex_name = scope_texture;
 	m_UIScope = xr_new<CUIWindow>();
 	CUIXmlInit::InitWindow(*pWpnScopeXml, scope_texture, 0, m_UIScope);
 }
 
+void CWeapon::SetHandleCustomHudOffset(bool value)
+{
+	m_bHandleCustomHudOffset = value;
+}
+
 BOOL useSeparateUBGLKeybind = TRUE;
 void CWeapon::SwitchZoomType()
 {
+	if (!m_bHandleZoomParameters) {
+		return;
+	}
+
 	if (!useSeparateUBGLKeybind)
     {
 		if (m_zoomtype == 0 && (m_altAimPos || g_player_hud->m_adjust_mode || (m_modular_attachments
@@ -655,19 +616,16 @@ void CWeapon::SetZoomTypeAndParams(u8 zoomType)
 	if (zoomType == 1)
 	{
 		SetZoomType(1);
-		const BOOL mode_dynamic = scope_svp_enabled >= 2
-			? m_zoom_params.m_bSvpDynamicZoom_Alt
-			: m_zoom_params.m_bUseDynamicZoom_Alt;
-		m_zoom_params.m_bUseDynamicZoom = mode_dynamic || READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom_alt", false);
+		m_zoom_params.m_bUseDynamicZoom = SvpDynamicZoom(m_zoom_params.m_bUseDynamicZoom_Alt, m_zoom_params.m_bSvpDynamicZoom_Alt) ||
+			READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom_alt", false);
 	}
 
 	if (zoomType == 0)
 	{
 		SetZoomType(0);
-		const BOOL mode_dynamic = scope_svp_enabled >= 2
-			? m_zoom_params.m_bSvpDynamicZoom_Primary
-			: m_zoom_params.m_bUseDynamicZoom_Primary;
-		m_zoom_params.m_bUseDynamicZoom = mode_dynamic || READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom", false);
+		m_zoom_params.m_bUseDynamicZoom =
+			SvpDynamicZoom(m_zoom_params.m_bUseDynamicZoom_Primary, m_zoom_params.m_bSvpDynamicZoom_Primary) ||
+			READ_IF_EXISTS(pSettings, r_bool, cNameSect(), "scope_dynamic_zoom", false);
 	}
 }
 
@@ -677,18 +635,7 @@ void CWeapon::SetZoomType(u8 new_zoom_type)
 		CaptureSvpZoomSeed();
     int previous_zoom_type = m_zoomtype;
     m_zoomtype = new_zoom_type;
-	if (scope_svp_enabled >= 2 && m_zoomtype == 0)
-	{
-		const shared_str identity = SvpZoomIdentity();
-		const float power = SDS_Radius(false) > 0.f ? scope_scrollpower : 1.f;
-		const auto saved = m_svpZoomFactors.find(identity);
-		if (saved != m_svpZoomFactors.end())
-		{
-			m_fRTZoomFactor = saved->second * power;
-			m_svpZoomSeedIdentity = identity;
-			m_svpZoomSeedValid = true;
-		}
-	}
+	RestoreSvpZoomSeed();
 
     ::luabind::functor<void> funct;
     if (ai().script_engine().functor("_G.CWeapon_OnSwitchZoomType", funct))
@@ -696,7 +643,6 @@ void CWeapon::SetZoomType(u8 new_zoom_type)
         funct(this->lua_game_object(), previous_zoom_type, m_zoomtype);
     }
 
-	Device.m_SecondViewport.dlss_reset_next = true; // pip DLSS history reset on magnification change (logic thread)
 	UpdateSecondVP(); // pip re-evaluate SVP activation when the zoom type changes
 }
 
@@ -705,18 +651,7 @@ void CWeapon::ForceSetZoomType(float val)
 	if (scope_svp_enabled >= 2 && m_zoomtype == 0)
 		CaptureSvpZoomSeed();
 	m_zoomtype = (u8)val;
-	if (scope_svp_enabled >= 2 && m_zoomtype == 0)
-	{
-		const shared_str identity = SvpZoomIdentity();
-		const float power = SDS_Radius(false) > 0.f ? scope_scrollpower : 1.f;
-		const auto saved = m_svpZoomFactors.find(identity);
-		if (saved != m_svpZoomFactors.end())
-		{
-			m_fRTZoomFactor = saved->second * power;
-			m_svpZoomSeedIdentity = identity;
-			m_svpZoomSeedValid = true;
-		}
-	}
+	RestoreSvpZoomSeed();
 	if (scope_svp_enabled >= 2)
 		UpdateZoomParams();
 }
@@ -978,6 +913,8 @@ void CWeapon::Load(LPCSTR section)
 	m_eScopeStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "scope_status");
 	m_eSilencerStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "silencer_status");
 	m_eGrenadeLauncherStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "grenade_launcher_status");
+	m_bUseEngineAttachments = READ_IF_EXISTS(pSettings, r_bool, section, "use_engine_attachments", true);
+	m_bHandleZoomParameters = READ_IF_EXISTS(pSettings, r_bool, section, "handle_zoom_parameters", true);
 
 	m_altAimPos = READ_IF_EXISTS(pSettings, r_bool, section, "use_alt_aim_hud", false);
 
@@ -1123,6 +1060,11 @@ void CWeapon::Load(LPCSTR section)
 	m_shoot_shake_mat.identity();
 
 	m_playFullShotAnim = READ_IF_EXISTS(pSettings, r_bool, *hud_sect, "rpm_anim_fix", true);
+	m_nearwall_zoomed_range = READ_IF_EXISTS(pSettings, r_float, section, "nearwall_zoomed_range", 0.04f);
+
+	m_firepos = READ_IF_EXISTS(pSettings, r_bool, section, "firepos", true);
+	m_aimpos = READ_IF_EXISTS(pSettings, r_bool, section, "aimpos", true);
+
 	//--DSR-- SilencerOverheat_start
 	if (m_eSilencerStatus == ALife::eAddonAttachable)
 	{
@@ -1135,11 +1077,6 @@ void CWeapon::Load(LPCSTR section)
 		}
 	}
 	//--DSR-- SilencerOverheat_end
-
-	m_nearwall_zoomed_range = READ_IF_EXISTS(pSettings, r_float, section, "nearwall_zoomed_range", 0.04f);
-
-	m_firepos = READ_IF_EXISTS(pSettings, r_bool, section, "firepos", true);
-	m_aimpos = READ_IF_EXISTS(pSettings, r_bool, section, "aimpos", true);
 }
 
 // demonized: World model on stalkers adjustments
@@ -1153,6 +1090,107 @@ void CWeapon::set_mFirePoint2(Fvector &fire_point) {
 
 void CWeapon::set_mShellPoint(Fvector &fire_point) {
 	vLoadedShellPoint = fire_point;
+}
+
+void CWeapon::set_mFirePointSilencer(Fvector &fire_point) {
+	vLoadedFirePointSilencer = fire_point;
+}
+
+// Private_Pirate:
+// Control weapon inertia on mouse movement
+// Getters
+Fvector4 CWeapon::GetInertionOffsetLRUD() {
+	return HudItemData()->m_measures.m_inertion_params.m_offset_LRUD;
+}
+
+Fvector4 CWeapon::GetInertionOffsetLRUDAim() {
+	return HudItemData()->m_measures.m_inertion_params.m_offset_LRUD_aim;
+}
+
+float CWeapon::GetInertionTendtoSpeed() {
+	return HudItemData()->m_measures.m_inertion_params.m_tendto_speed;
+}
+
+float CWeapon::GetInertionTendtoAimSpeed() {
+	return HudItemData()->m_measures.m_inertion_params.m_tendto_speed_aim;
+}
+
+float CWeapon::GetInertionTendtoRetSpeed() {
+	return HudItemData()->m_measures.m_inertion_params.m_tendto_ret_speed;
+}
+
+float CWeapon::GetInertionTendtoRetAimSpeed() {
+	return HudItemData()->m_measures.m_inertion_params.m_tendto_ret_speed_aim;
+}
+
+float CWeapon::GetInertionMinAngle() {
+	return HudItemData()->m_measures.m_inertion_params.m_min_angle;
+}
+
+float CWeapon::GetInertionMinAngleAim() {
+	return HudItemData()->m_measures.m_inertion_params.m_min_angle_aim;
+}
+
+// Setters
+void CWeapon::SetInertionOffsetLRUD(Fvector4 LRUD) {
+	HudItemData()->m_measures.m_inertion_params.m_offset_LRUD = LRUD;
+}
+
+void CWeapon::SetInertionOffsetLRUDAim(Fvector4 LRUD) {
+	HudItemData()->m_measures.m_inertion_params.m_offset_LRUD_aim = LRUD;
+}
+
+void CWeapon::SetInertionTendtoSpeed(float val) {
+	HudItemData()->m_measures.m_inertion_params.m_tendto_speed = val;
+}
+
+void CWeapon::SetInertionTendtoAimSpeed(float val) {
+	HudItemData()->m_measures.m_inertion_params.m_tendto_speed_aim = val;
+}
+
+void CWeapon::SetInertionTendtoRetSpeed(float val) {
+	HudItemData()->m_measures.m_inertion_params.m_tendto_ret_speed = val;
+}
+
+void CWeapon::SetInertionTendtoRetAimSpeed(float val) {
+	HudItemData()->m_measures.m_inertion_params.m_tendto_ret_speed_aim = val;
+}
+
+void CWeapon::SetInertionMinAngle(float angle) {
+	HudItemData()->m_measures.m_inertion_params.m_min_angle = angle;
+}
+
+void CWeapon::SetInertionMinAngleAim(float angle) {
+	HudItemData()->m_measures.m_inertion_params.m_min_angle_aim = angle;
+}
+// Private_pirate end
+
+// An attached suppressor is renamed only from the net spawn hook, where InitAddons follows
+bool CWeapon::SetSilencerName(LPCSTR section)
+{
+	if (m_eSilencerStatus != ALife::eAddonAttachable || !section || !pSettings->section_exist(section))
+		return false;
+	// Detach spawns this section, so it must share the class of the current suppressor
+	if (!pSettings->line_exist(section, "class") || !pSettings->line_exist(m_sSilencerName.c_str(), "class")
+		|| pSettings->r_clsid(section, "class") != pSettings->r_clsid(m_sSilencerName.c_str(), "class"))
+		return false;
+	if (IsSilencerAttached() && !m_bNetSpawnHook)
+		return false;
+
+	m_sSilencerName = section;
+	CWeaponMagazined* wm = smart_cast<CWeaponMagazined*>(this);
+	if (wm)
+		wm->LoadSilencerKoeffs();
+	return true;
+}
+
+void CWeapon::SetSilencerBoneHidden(bool hidden)
+{
+	if (m_bSilencerBoneHidden == hidden)
+		return;
+
+	m_bSilencerBoneHidden = hidden;
+	UpdateAddonsVisibility();
 }
 
 void CWeapon::LoadFireParams(LPCSTR section)
@@ -1180,16 +1218,16 @@ void CWeapon::LoadFireParams(LPCSTR section)
 	CShootingObject::LoadFireParams(section);
 };
 
-void GetZoomData(const float scope_factor, const float zoom_step_count, const float min_zoom_setting, float& delta, float& min_zoom_factor);
+void GetZoomData(const float scope_factor, const float zoom_step_count, const float min_zoom_setting, float& delta, float& min_zoom_factor,
+	float reference_fov);
 void newGetZoomDelta(const float scope_factor, float& delta, const float min_zoom_factor, float steps);
 extern BOOL useNewZoomDeltaAlgorithm;
 
-void NewGetZoomData(const float scope_factor, const float zoom_step_count, float& delta, float& min_zoom_factor, float zoom, float min_zoom, bool svp_base, bool authored_min = false)
+void NewGetZoomData(const float scope_factor, const float zoom_step_count, float& delta, float& min_zoom_factor, float zoom, float min_zoom,
+	float reference_fov, bool authored_min = false)
 {
-	// pip a true svp scope derives its floor in the authored 75 base, factor 100 renders 1x at any fov
-	float def_fov = svp_base ? SVP_ZOOM_BASE_FOV : float(g_fov);
-	float delta_factor_total = def_fov - scope_factor;
-	VERIFY(delta_factor_total > 0);
+	// The zoom floor shares the factor's optical reference, never the display FOV.
+	const float def_fov = reference_fov;
 	float loc_min_zoom_factor = ((atan(tan(def_fov * (0.5 * PI / 180)) / g_ironsights_factor) / (0.5 * PI / 180)) / 0.75f) * (scope_radius > 0.0 ? scope_scrollpower : 1);
 
 	// pip authored magnifications carry their own floor, bypass the optical-model cap
@@ -1210,14 +1248,17 @@ void NewGetZoomData(const float scope_factor, const float zoom_step_count, float
 
 BOOL CWeapon::net_Spawn(CSE_Abstract* DC)
 {
-	if (m_zoom_params.m_bUseDynamicZoom)
+	if (m_bHandleZoomParameters && m_zoom_params.m_bUseDynamicZoom)
 	{
 		float delta, min_zoom_factor;
 		float power = scope_radius > 0.0 ? scope_scrollpower : 1;
 		if (zoomFlags.test(NEW_ZOOM)) {
-			NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor, GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor, SvpDetentBase(), m_zoom_params.m_bSvpAuthoredMin);
+			NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor,
+				GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor,
+				(SvpDetentBase() ? SVP_ZOOM_BASE_FOV : OpticalZoomReferenceFov()), m_zoom_params.m_bSvpAuthoredMin);
 		} else {
-			GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor);
+			GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta,
+				min_zoom_factor, OpticalZoomReferenceFov());
 		}
 		m_fRTZoomFactor = min_zoom_factor;
 	}
@@ -1259,6 +1300,14 @@ BOOL CWeapon::net_Spawn(CSE_Abstract* DC)
 		m_fCurrentCartirdgeDisp = m_DefaultCartridge.param_s.kDisp;
 		for (int i = 0; i < iAmmoElapsed; ++i)
 			m_magazine.push_back(m_DefaultCartridge);
+	}
+
+	::luabind::functor<void> funct;
+	if (ai().script_engine().functor("_G.CWeapon_NetSpawn", funct))
+	{
+		m_bNetSpawnHook = true;
+		funct(this->lua_game_object());
+		m_bNetSpawnHook = false;
 	}
 
 	UpdateAddonsVisibility();
@@ -1435,7 +1484,7 @@ void CWeapon::OnEvent(NET_Packet& P, u16 type)
 
 void CWeapon::shedule_Update(u32 dT)
 {
-	PROF_EVENT("CWeapon::shedule_Update");
+	PROF_EVENT("CWeapon::shedule_Update", PROF_CAT(GameLogic));
 	// Queue shrink
 	//	u32	dwTimeCL		= Level().timeServer()-NET_Latency;
 	//	while ((NET.size()>2) && (NET[1].dwTimeStamp<dwTimeCL)) NET.pop_front();
@@ -1451,6 +1500,9 @@ void CWeapon::shedule_Update(u32 dT)
 
 void CWeapon::OnH_B_Independent(bool just_before_destroy)
 {
+	m_svpAdsDepthFraction = 0.f;
+	m_svpAdsDepthFrame = u32(-1);
+	m_svpAdsAnchorRoot = 0;
     m_referenceActionAimGate.Release();
 	RemoveShotEffector();
 
@@ -1543,7 +1595,7 @@ bool CWeapon::NeedBlendAnm()
 	if (IsZoomed() && psDeviceFlags2.test(rsAimSway))
 		return true;
 
-	if (psDeviceFlags2.test(rsBlendMoveAnims))
+	if (blend_move_anims_enabled())
 		return true;
 	
 	return inherited::NeedBlendAnm();
@@ -1568,27 +1620,8 @@ bool CWeapon::AllowBore()
 void CWeapon::UpdateCL()
 {
 	inherited::UpdateCL();
-	BodycamResumeReferenceAim();
 
-	// pip ease the dynamic zoom toward its scroll target, g_zoom_smooth 0 = instant
-	if (g_zoom_smooth > 0.f && m_zoom_params.m_bUseDynamicZoom && IsZoomed())
-	{
-		float& cur = m_zoom_params.m_fCurrentZoomFactor;
-		const float tgt = m_zoom_params.m_fZoomTargetFactor;
-		if (fsimilar(cur, tgt, 0.001f))
-			cur = tgt;
-		else
-		{
-			float a = g_zoom_smooth * Device.fTimeDelta;
-			if (a > 1.f) a = 1.f;
-			// geometric step, zoom feel is multiplicative so every doubling takes equal time
-			if (cur > EPS && tgt > EPS)
-				cur *= powf(tgt / cur, a);
-			else
-				cur += (tgt - cur) * a;
-		}
-	}
-
+	UpdateSvpZoomSmoothing(); // pip
 	UpdateHUDAddonsVisibility();
 	//ïîäñâåòêà îò âûñòðåëà
 	UpdateLight();
@@ -1641,7 +1674,19 @@ void CWeapon::UpdateCL()
 	}
 
 	if (m_zoom_params.m_pVision)
+	{
+		SetVisionScreenZoom(m_zoom_params.m_pVision);
 		m_zoom_params.m_pVision->Update();
+	}
+}
+
+void CWeapon::SetVisionScreenZoom(CUIBinocularsVision* vision)
+{
+	// Shader based 2D scopes widen the camera by scope_scrollpower, then fakescope.ps magnifies the scope circle back
+	if (scope_fake_enabled && scope_radius > 0.f)
+		vision->SetScreenZoom(1.f / scope_scrollpower, scope_radius);
+	else
+		vision->SetScreenZoom(1.f, 0.f);
 }
 
 void CWeapon::EnableActorNVisnAfterZoom()
@@ -1989,6 +2034,8 @@ int CWeapon::GetAmmoCount(u8 ammo_type) const
 
 int CWeapon::GetAmmoCount_forType(shared_str const& ammo_type) const
 {
+    // PrivatePirate: prevent crash when calling this from Lua while m_pInventory is nullptr
+    if (!m_pInventory) return 0;
 	int res = 0;
 
 	TIItemContainer::iterator itb = m_pInventory->m_belt.begin();
@@ -2154,6 +2201,9 @@ bool CWeapon::SilencerAttachable()
 
 void CWeapon::UpdateHUDAddonsVisibility()
 {
+	if (!m_bUseEngineAttachments)
+		return;
+
 	//actor only
 	if (!GetHUDmode()) return;
 
@@ -2189,7 +2239,7 @@ void CWeapon::UpdateHUDAddonsVisibility()
 
 	if (SilencerAttachable())
 	{
-		HudItemData()->set_bone_visible(wpn_silencer, IsSilencerAttached());
+		HudItemData()->set_bone_visible(wpn_silencer, IsSilencerAttached() && !m_bSilencerBoneHidden);
 	}
 	if (m_eSilencerStatus == ALife::eAddonDisabled)
 	{
@@ -2212,6 +2262,9 @@ void CWeapon::UpdateHUDAddonsVisibility()
 
 void CWeapon::UpdateAddonsVisibility()
 {
+	if (!m_bUseEngineAttachments)
+		return;
+
 	static shared_str wpn_scope = WPN_SCOPE;
 	static shared_str wpn_silencer = WPN_SILENCER;
 	static shared_str wpn_grenade_launcher = WPN_GRENADE_LAUNCHER;
@@ -2247,7 +2300,7 @@ void CWeapon::UpdateAddonsVisibility()
 	bone_id = pWeaponVisual->LL_BoneID(wpn_silencer);
 	if (SilencerAttachable())
 	{
-		if (IsSilencerAttached())
+		if (IsSilencerAttached() && !m_bSilencerBoneHidden)
 		{
 			if (!pWeaponVisual->LL_GetBoneVisible(bone_id))
 				pWeaponVisual->LL_SetBoneVisible(bone_id, TRUE, TRUE);
@@ -2293,6 +2346,9 @@ void CWeapon::UpdateAddonsVisibility()
 
 void CWeapon::InitAddons()
 {
+	if (!m_bUseEngineAttachments)
+		return;
+
 	UpdateUIScope();
 }
 
@@ -2304,218 +2360,41 @@ bool CWeapon::ZoomHideCrosshair()
 	return m_zoom_params.m_bHideCrosshairInZoom || ZoomTexture();
 }
 
+void CWeapon::ResetCurrentZoomFactor() {
+	if (!m_bHandleZoomParameters) return;
+
+	if (m_zoom_params.m_bUseDynamicZoom) {
+		float delta, min_zoom_factor;
+		GetZoomData(m_zoom_params.m_fScopeZoomFactor, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta,
+			min_zoom_factor, OpticalZoomReferenceFov());
+		SetZoomFactor(min_zoom_factor);
+	} else {
+		SetZoomFactor(m_zoom_params.m_fScopeZoomFactor);
+	}
+}
+
 float CWeapon::CurrentZoomFactor()
 {
 	return m_zoom_params.m_fScopeZoomFactor;
 };
 
-shared_str CWeapon::SvpZoomIdentity() const
+bool CWeapon::IsRotatingToZoom()
 {
-	if (m_eScopeStatus == ALife::eAddonAttachable && IsScopeAttached() && HasValidScopeIndex())
-	{
-		const shared_str scope = GetScopeName();
-		if (scope.size())
-			return scope;
-	}
-	return cNameSect();
-}
+	if (interpolation_based_scope_zoom) {
+		CActor* pActor = smart_cast<CActor*>(H_Parent());
+		if (!pActor)
+			return false;
 
-bool CWeapon::SyncSvpTypedMagnifications()
-{
-	auto clear = [this]()
-	{
-		m_zoom_params.m_iSvpMagnificationMode = svp_mag_none;
-		m_zoom_params.m_uSvpMagnificationCount = 0;
-		m_zoom_params.m_uSvpMagnificationFingerprint = 0;
-		m_zoom_params.m_uSvpMagnificationToken = 0;
-		m_zoom_params.m_uSvpMagnificationGeneration = 0;
-		m_zoom_params.m_uSvpMagnificationRouteEpoch = 0;
-		m_zoom_params.m_uSvpMagnificationSession = 0;
-		m_svpTypedMagnificationIdentity = nullptr;
-	};
+		attachable_hud_item* hi = HudItemData();
+		if (!hi) return false;
 
-	CSecondVPParams::OpticConfig config;
-	auto& viewport = Device.m_SecondViewport;
-	if (scope_svp_enabled < 2 || m_zoomtype != 0 || !g_svp_authored_mags ||
-		!SvpMagsEligible() || !svp_optic_api_active() ||
-		!viewport.ReadOpticConfig(config) ||
-		!config.typed_route || !config.context_token || !config.generation ||
-		config.session != viewport.GetSVPSession() ||
-		config.route_epoch != viewport.GetOpticRouteEpoch() ||
-		config.weapon_id != ID() || config.zoom_type != m_zoomtype ||
-		xr_strcmp(config.weapon, cNameSect_str()) ||
-		!config.magnifications.count)
-	{
-		clear();
-		return false;
-	}
-
-	shared_str scope;
-	if (IsScopeAttached())
-		scope = GetScopeName();
-	const LPCSTR scope_name = scope.c_str() ? scope.c_str() : "";
-	if (xr_strcmp(config.scope, scope_name))
-	{
-		clear();
-		return false;
-	}
-
-	extern Fvector4 ps_s3ds_param_3;
-	const bool number_ring = (int)ps_s3ds_param_3.y == 5;
-	// The published configuration is immutable within its generation. Reuse the
-	// derived ladder unless publication or the live number-ring mode changed.
-	if (m_zoom_params.m_iSvpMagnificationMode != svp_mag_none &&
-		m_zoom_params.m_uSvpMagnificationToken == config.context_token &&
-		m_zoom_params.m_uSvpMagnificationGeneration == config.generation &&
-		m_zoom_params.m_uSvpMagnificationRouteEpoch == config.route_epoch &&
-		m_zoom_params.m_uSvpMagnificationSession == config.session &&
-		m_zoom_params.m_bSvpMagnificationRing == number_ring)
-		return true;
-
-	svp_mags_data ladder;
-	switch (config.magnifications.mode)
-	{
-	case CSecondVPParams::optic_magnification_fixed:
-		ladder.mode = svp_mag_fixed;
-		break;
-	case CSecondVPParams::optic_magnification_continuous:
-		ladder.mode = svp_mag_continuous;
-		break;
-	case CSecondVPParams::optic_magnification_detent:
-		ladder.mode = svp_mag_detent;
-		break;
-	default:
-		ladder.mode = svp_mag_none;
-		break;
-	}
-	ladder.count = config.magnifications.count;
-	CopyMemory(ladder.values, config.magnifications.values, sizeof(ladder.values));
-	// a rotating number ring reads true only on its engraved stops, a continuous
-	// range becomes integer detents so every stop parks the mark on a glyph
-	if (ladder.mode == svp_mag_continuous && number_ring)
-	{
-		const float lo = ladder.values[0];
-		const float hi = ladder.values[1];
-		const float first = ceilf(lo - EPS);
-		const float last = floorf(hi + EPS);
-		const u32 need = (last >= first ? u32(last - first) + 1 : 0)
-			+ (lo + EPS < first ? 1 : 0) + (hi - EPS > last ? 1 : 0);
-		if (need >= 2 && need <= _countof(ladder.values))
-		{
-			float stops[_countof(ladder.values)] = {};
-			u32 n = 0;
-			if (lo + EPS < first)
-				stops[n++] = lo;
-			for (float m = first; m <= last + EPS; m += 1.f)
-				stops[n++] = m;
-			if (hi - EPS > last)
-				stops[n++] = hi;
-			ladder.mode = svp_mag_detent;
-			ladder.count = n;
-			CopyMemory(ladder.values, stops, sizeof(stops));
+		u8 idx = GetCurrentHudOffsetIdx();
+		if (idx == 0) {
+			return !hi->m_measures.m_hands_offset[0][5].similar(m_hud_offset[0], .02f);
 		}
+		return !hi->m_measures.m_hands_offset[0][idx].similar(m_hud_offset[0], .02f);
 	}
-	if (!svp_magnification_ladder_valid(ladder))
-	{
-		clear();
-		return false;
-	}
-	ladder.fingerprint = svp_magnification_fingerprint(ladder);
-
-	string2048 identity = {};
-	xr_sprintf(identity, "%s|%s|%u|%s|%s|%s|%u|%s|%s|%s|%s|%s|%016llx",
-		config.context, config.weapon, config.weapon_id, config.scope,
-		config.diagnostic_scope, config.identity_source, config.zoom_type,
-		config.profile_id, config.spec_section, config.model, config.binding,
-		config.binding_section, ladder.fingerprint);
-	m_svpTypedMagnificationIdentity = identity;
-	m_zoom_params.m_iSvpMagnificationMode = ladder.mode;
-	m_zoom_params.m_uSvpMagnificationCount = ladder.count;
-	CopyMemory(m_zoom_params.m_fSvpMagnifications, ladder.values,
-		sizeof(m_zoom_params.m_fSvpMagnifications));
-	m_zoom_params.m_uSvpMagnificationFingerprint = ladder.fingerprint;
-	m_zoom_params.m_uSvpMagnificationToken = config.context_token;
-	m_zoom_params.m_uSvpMagnificationGeneration = config.generation;
-	m_zoom_params.m_uSvpMagnificationRouteEpoch = config.route_epoch;
-	m_zoom_params.m_uSvpMagnificationSession = config.session;
-	m_zoom_params.m_bSvpMagnificationRing = number_ring;
-	return true;
-}
-
-bool CWeapon::RefreshSvpTypedMagnifications()
-{
-	const u64 previous_fingerprint =
-		m_zoom_params.m_uSvpMagnificationFingerprint;
-	const u32 previous_token = m_zoom_params.m_uSvpMagnificationToken;
-	const u32 previous_generation = m_zoom_params.m_uSvpMagnificationGeneration;
-	const u32 previous_route = m_zoom_params.m_uSvpMagnificationRouteEpoch;
-	const u32 previous_session = m_zoom_params.m_uSvpMagnificationSession;
-	const shared_str previous_identity = m_svpTypedMagnificationIdentity;
-	const bool typed = SyncSvpTypedMagnifications();
-	if (m_zoom_params.m_uSvpMagnificationFingerprint != previous_fingerprint ||
-		m_zoom_params.m_uSvpMagnificationToken != previous_token ||
-		m_zoom_params.m_uSvpMagnificationGeneration != previous_generation ||
-		m_zoom_params.m_uSvpMagnificationRouteEpoch != previous_route ||
-		m_zoom_params.m_uSvpMagnificationSession != previous_session ||
-		m_svpTypedMagnificationIdentity != previous_identity)
-		UpdateZoomParams();
-	return typed;
-}
-
-float CWeapon::SvpTypedMagnification() const
-{
-	if (m_zoom_params.m_iSvpMagnificationMode == svp_mag_none)
-		return 0.f;
-	const float power = scope_radius > 0.f
-		? svp_magnification_scroll_multiplier(scope_scrollpower) : 1.f;
-	const float factor = g_zoom_smooth > 0.f
-		? m_zoom_params.m_fZoomTargetFactor : GetZoomFactor();
-	return svp_weapon_factor_to_magnification(factor, power);
-}
-
-void CWeapon::InvalidateSvpZoomSeed()
-{
-	m_svpZoomSeedValid = false;
-	m_svpZoomSeedIdentity = nullptr;
-}
-
-void CWeapon::CaptureSvpZoomSeed()
-{
-	if (m_zoom_params.m_iSvpMagnificationMode != svp_mag_none &&
-		m_svpTypedMagnificationIdentity.size())
-	{
-		float magnification = SvpTypedMagnification();
-		if (m_zoom_params.m_iSvpMagnificationMode == svp_mag_fixed)
-			magnification = m_zoom_params.m_fSvpMagnifications[0];
-		else if (m_zoom_params.m_iSvpMagnificationMode == svp_mag_detent)
-		{
-			svp_mags_data ladder;
-			ladder.mode = svp_mag_detent;
-			ladder.count = m_zoom_params.m_uSvpMagnificationCount;
-			CopyMemory(ladder.values, m_zoom_params.m_fSvpMagnifications,
-				sizeof(ladder.values));
-			const int index = svp_magnification_nearest_index(ladder, magnification);
-			if (index >= 0)
-				magnification = ladder.values[index];
-		}
-		if (_valid(magnification) && magnification > EPS)
-			m_svpTypedMagnifications[m_svpTypedMagnificationIdentity] = magnification;
-		return;
-	}
-	if (scope_svp_enabled < 2 || m_zoomtype != 0 || !m_svpZoomSeedValid)
-		return;
-	if (SvpZoomIdentity() != m_svpZoomSeedIdentity)
-		return;
-	const float power = SDS_Radius(false) > 0.f ? scope_scrollpower : 1.f;
-	m_svpZoomFactors[m_svpZoomSeedIdentity] = m_fRTZoomFactor / power;
-}
-
-void CWeapon::SyncSvpZoomSeedMode()
-{
-	if (m_svpZoomSeedMode == scope_svp_enabled)
-		return;
-	m_svpZoomSeedMode = scope_svp_enabled;
-	InvalidateSvpZoomSeed();
+	return (m_zoom_params.m_fZoomRotationFactor < 1.f);
 }
 
 void CWeapon::OnZoomIn()
@@ -2537,83 +2416,47 @@ void CWeapon::OnZoomIn()
     
 	m_zoom_params.m_bIsZoomModeNow = true;
 
-	if (!firstZoomDone) {
-		firstZoomDone = true;
+	if (m_bHandleZoomParameters) {
+		if (!firstZoomDone) {
+			firstZoomDone = true;
 
-		if (m_zoom_params.m_bUseDynamicZoom) {
-			float delta, min_zoom_factor;
-			float power = scope_radius > 0.0
-				? (m_zoom_params.m_iSvpMagnificationMode != svp_mag_none
-					? svp_magnification_scroll_multiplier(scope_scrollpower)
-					: scope_scrollpower)
-				: 1.f;
-			
-			if (zoomFlags.test(NEW_ZOOM)) {
-				NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor, GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor, SvpDetentBase(), m_zoom_params.m_bSvpAuthoredMin);
-			} else {
-				GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor);
-			}
-			
+			if (m_zoom_params.m_bUseDynamicZoom)
+			{
+				float delta, min_zoom_factor;
+				float power = ScopeZoomScrollPower();
+
+				if (zoomFlags.test(NEW_ZOOM))
+				{
+					NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor,
+						GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor,
+						(SvpDetentBase() ? SVP_ZOOM_BASE_FOV : OpticalZoomReferenceFov()), m_zoom_params.m_bSvpAuthoredMin);
+				}
+				else
+				{
+					GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount,
+						m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor, OpticalZoomReferenceFov());
+				}
 			m_fRTZoomFactor = min_zoom_factor;
+			}
 		}
+
 	}
 
+	if (m_bHandleZoomParameters)
+	{
 	//Msg("m_fRTZoomFactor %f, scope_scrollpower %f", m_fRTZoomFactor, scope_scrollpower);
 
-	if (m_zoomtype == 0 && !m_zoom_params.m_bScriptedZoom &&
-		m_zoom_params.m_iSvpMagnificationMode != svp_mag_none)
-	{
-		float target = m_zoom_params.m_fSvpMagnifications[0];
-		const auto saved = m_svpTypedMagnifications.find(m_svpTypedMagnificationIdentity);
-		if (saved != m_svpTypedMagnifications.end())
-			target = saved->second;
-		m_fRTZoomFactor = svp_magnification_to_runtime_factor(target);
-		m_zoom_params.m_fZoomTargetFactor = svp_magnification_to_weapon_factor(target,
-			scope_radius > 0.f
-				? svp_magnification_scroll_multiplier(scope_scrollpower) : 1.f);
-	}
-	else if (m_zoomtype == 0 && !m_zoom_params.m_bScriptedZoom && SvpDetentBase())
-	{
-		float delta, min_zoom_factor;
-		float power = scope_radius > 0.0 ? scope_scrollpower : 1;
-		if (zoomFlags.test(NEW_ZOOM)) {
-			NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor, GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor, SvpDetentBase(), m_zoom_params.m_bSvpAuthoredMin);
-		} else {
-			GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor);
-		}
-		const float full = m_zoom_params.m_fScopeZoomFactor * power;
-		const shared_str identity = SvpZoomIdentity();
-		const auto saved = m_svpZoomFactors.find(identity);
-		const bool seed = saved == m_svpZoomFactors.end();
-		const float before = seed ? min_zoom_factor : saved->second * power;
-		if (seed)
-			m_fRTZoomFactor = min_zoom_factor;
-		else
-			m_fRTZoomFactor = saved->second * power;
-		if (!seed && g_zoom_clicks && m_zoom_params.m_fZoomStepCount == 1.f)
-			m_fRTZoomFactor = (m_fRTZoomFactor - full < min_zoom_factor - m_fRTZoomFactor) ? full : min_zoom_factor;
-		else if (!seed)
-			clamp(m_fRTZoomFactor, full, min_zoom_factor);
-		m_svpZoomSeedIdentity = identity;
-		m_svpZoomSeedValid = true;
-		m_svpZoomFactors[identity] = m_fRTZoomFactor / power;
-		if (seed || ps_r__svp_diag)
-			PipMsg("[SVP-ZOOM] identity=%s source=%s before=%.2f factor=%.2f range=[%.2f..%.2f]",
-				identity.c_str(), seed ? "seed" : "restore", before, m_fRTZoomFactor,
-				full, min_zoom_factor);
-	}
+	SeedSvpZoomOnAim(); // pip
 
 	if (m_zoom_params.m_bUseDynamicZoom)
 	{
-		const float power = scope_radius > 0.f &&
-			m_zoom_params.m_iSvpMagnificationMode != svp_mag_none
-			? svp_magnification_scroll_multiplier(scope_scrollpower)
-			: (scope_radius > 0.f ? scope_scrollpower : 1.f);
+		const float power = ScopeZoomScrollPower();
 		SetZoomFactor(m_fRTZoomFactor / power);
 	}
 	else
 		SetZoomFactor(CurrentZoomFactor());
 
+	}
 	if (m_zoom_params.m_bZoomDofEnabled && !IsScopeAttached())
 		GamePersistent().SetEffectorDOF(m_zoom_params.m_ZoomDof);
 
@@ -2621,7 +2464,7 @@ void CWeapon::OnZoomIn()
 		GamePersistent().SetPickableEffectorDOF(true);
 
 	if (m_zoom_params.m_sUseBinocularVision.size() && IsScopeAttached() && NULL == m_zoom_params.m_pVision)
-		m_zoom_params.m_pVision = xr_new<CBinocularsVision>(m_zoom_params.m_sUseBinocularVision);
+		m_zoom_params.m_pVision = xr_new<CUIBinocularsVision>(m_zoom_params.m_sUseBinocularVision);
 
 	if (m_zoom_params.m_sUseZoomPostprocess.size() && IsScopeAttached())
 	{
@@ -2644,20 +2487,20 @@ void CWeapon::OnZoomIn()
 void CWeapon::OnZoomOut()
 {
 	m_zoom_params.m_bIsZoomModeNow = false;
+	if (m_bHandleZoomParameters)
+	{
     if (m_zoom_params.m_bUseDynamicZoom)
     {
         // store the dialed zoom, under smoothing the target (the current factor can be mid-glide)
         const float dialed = (g_zoom_smooth > 0.f) ? m_zoom_params.m_fZoomTargetFactor : GetZoomFactor();
-		const float power = scope_radius > 0.f &&
-			m_zoom_params.m_iSvpMagnificationMode != svp_mag_none
-			? svp_magnification_scroll_multiplier(scope_scrollpower)
-			: (scope_radius > 0.f ? scope_scrollpower : 1.f);
+		const float power = ScopeZoomScrollPower();
         m_fRTZoomFactor = dialed * power;
 		CaptureSvpZoomSeed();
     }
     
 	m_zoom_params.m_fCurrentZoomFactor = g_fov;
 	m_zoom_params.m_fZoomTargetFactor = g_fov; // pip snap the smooth-zoom target on ADS-out
+	}
 
 	GamePersistent().RestoreEffectorDOF();
 
@@ -2824,6 +2667,7 @@ void CWeapon::set_mStrapOffset(Fvector position, Fvector orientation) {
 
 void CWeapon::create_physic_shell()
 {
+	UpdateAddonsVisibility();
 	CPhysicsShellHolder::create_physic_shell();
 }
 
@@ -2974,9 +2818,45 @@ void CWeapon::InterpolateOffset(Fvector& current, const Fvector& target, const f
 		Fvector diff;
 		diff.set(target);
 		diff.sub(current);
-		diff.mul(factor * 2.5f);
+		diff.mul(clampr(factor * 2.5f, 0.f, 1.f));
 		current.add(diff);
 	}
+}
+
+// Returns whether the main HUD rotation is within the transition completion tolerance.
+bool CWeapon::InterpolateHudRotation(const Fvector& rotation, const Fvector& aim_rotation, float factor, float aim_factor)
+{
+	// Preserve the configured X/Y/Z composition; interpolate orientations, not Euler angles.
+	Fmatrix target_rotation, axis_rotation;
+	target_rotation.rotateX(rotation.x);
+	axis_rotation.rotateY(rotation.y);
+	target_rotation.mulA_43(axis_rotation);
+	axis_rotation.rotateZ(rotation.z);
+	target_rotation.mulA_43(axis_rotation);
+	Fquaternion target_quaternion, target_aim_quaternion;
+	target_quaternion.set(target_rotation).normalize();
+	target_rotation.setHPB(aim_rotation);
+	target_aim_quaternion.set(target_rotation).normalize();
+	auto interpolate_rotation = [](Fquaternion& current, const Fquaternion& target, float step)
+	{
+		Fquaternion blended;
+		blended.slerp(current, target, clampr(step * 2.5f, 0.f, 1.f)).normalize();
+		current = blended.cmp(target, EPS) ? target : blended;
+	};
+	interpolate_rotation(m_hud_rotation, target_quaternion, factor);
+	interpolate_rotation(m_hud_aim_rotation, target_aim_quaternion, aim_factor);
+
+	// Compare orientations so equivalent Euler representations do not delay completion.
+	const float rotation_dot = _abs(m_hud_rotation.x * target_quaternion.x
+		+ m_hud_rotation.y * target_quaternion.y + m_hud_rotation.z * target_quaternion.z
+		+ m_hud_rotation.w * target_quaternion.w);
+
+	Fmatrix hud_rotation;
+	hud_rotation.rotation(m_hud_rotation);
+	// Inertia compensation only needs the projected screen-plane roll.
+	if (hud_rotation.i.x * hud_rotation.i.x + hud_rotation.i.y * hud_rotation.i.y > EPS_S * EPS_S)
+		m_hud_offset[1].z = atan2f(hud_rotation.i.y, hud_rotation.i.x);
+	return rotation_dot >= cosf(.02f * .5f);
 }
 
 // Обновление координат текущего худа
@@ -3003,15 +2883,14 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 		ResolveHudOffsetTarget(idx, curr_offs, curr_rot, curr_aim_rot, true);
 		
 		float factor;
-		// At most a 30 fps frame per step: a 100 ms hitch frame would snap the aim transition.
-		const float step_time = _min(Device.fTimeDelta, 1.f / 30.f);
+		const float step_time = Device.fTimeDelta;
 		
-		if (idx == 4 || last_idx == 4)
+		if (idx == 4 || last_idx == 4 || idx == 8 || last_idx == 8)
 			factor = step_time / m_fSafeModeRotateTime;
 		else
-			factor = step_time /
-			(m_zoom_params.m_fZoomRotateTime * cur_silencer_koef.zoom_rotate_time * cur_scope_koef.zoom_rotate_time
-					* cur_launcher_koef.zoom_rotate_time);
+			factor = step_time / GetAimBlendTime();
+
+		StepSvpAdsDepth(factor); // pip
 
 		// Classic sprint start: while the sprint lowering is held, the weapon
 		// travels toward its authored lowered pose with sprint progress, so the
@@ -3024,37 +2903,24 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 			ResolveHudOffsetTarget(4, lowered_offs, lowered_rot, lowered_aim, true);
 			curr_offs.lerp(Fvector(curr_offs), lowered_offs, lower);
 			curr_rot.lerp(Fvector(curr_rot), lowered_rot, lower);
-			// InterpolateOffset applies 2.5x the factor: about an 80 ms follow.
-			offset_factor = std::min(Device.fTimeDelta / 0.2f, 0.4f);
+			// An 80 ms exponential follow, exact for any frame time; the
+			// interpolators apply 2.5x the factor.
+			offset_factor = (1.f - expf(-Device.fTimeDelta / 0.08f)) / 2.5f;
 		}
 
 		InterpolateOffset(m_hud_offset[0], curr_offs, offset_factor);
-		InterpolateOffset(m_hud_offset[1], curr_rot, offset_factor);
-		InterpolateOffset(m_hud_aim_rot, curr_aim_rot, factor);
 
-		// Remove pending state before weapon has fully moved to the new position to remove some delay
-		if (curr_offs.similar(m_hud_offset[0], .02f) && curr_rot.similar(m_hud_offset[1], .02f))
+		const bool rotation_reached = InterpolateHudRotation(curr_rot, curr_aim_rot, offset_factor, factor);
+		if (curr_offs.similar(m_hud_offset[0], .02f) && rotation_reached)
 		{
 			if ((idx == 4 || last_idx == 4) && IsPending()) SetPending(FALSE);
 			last_idx = idx;
 		}
 
 		Fmatrix hud_rotation;
-		hud_rotation.identity();
-		hud_rotation.setHPB(m_hud_aim_rot);
+		hud_rotation.rotation(m_hud_aim_rotation);
 		trans.mulB_43(hud_rotation);
-
-		hud_rotation.identity();
-		hud_rotation.rotateX(m_hud_offset[1].x);
-
-		Fmatrix hud_rotation_y;
-		hud_rotation_y.identity();
-		hud_rotation_y.rotateY(m_hud_offset[1].y);
-		hud_rotation.mulA_43(hud_rotation_y);
-
-		hud_rotation_y.identity();
-		hud_rotation_y.rotateZ(m_hud_offset[1].z);
-		hud_rotation.mulA_43(hud_rotation_y);
+		hud_rotation.rotation(m_hud_rotation);
 		hud_rotation.translate_over(m_hud_offset[0]);
 		trans.mulB_43(hud_rotation);
 
@@ -3169,6 +3035,8 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 
 	float fYMag = pActor->fFPCamYawMagnitude;
 	float fPMag = pActor->fFPCamPitchMagnitude;
+	// Bodycam: the stop returns below wait for a real stop, not one unchanged frame (bodycam_camera_stop.h).
+	const Bodycam::CameraStops stops = Bodycam::UpdateCameraStops(fYMag, fPMag, Device.dwFrame, Device.fTimeGlobal);
 
 	//============= Боковой стрейф с оружием =============//
 	// Рассчитываем фактор боковой ходьбы
@@ -3202,7 +3070,7 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 		m_fLR_CameraFactor -= (fYMag * fAvgTimeDelta * 0.75f);
 		clamp(m_fLR_CameraFactor, -fCamLimitBlend, fCamLimitBlend);
 	}
-	else
+	else if (stops.yaw)
 	{
 		//--> Камера не поворачивается - убираем наклон
 		if (m_fLR_CameraFactor < 0.0f)
@@ -3389,7 +3257,7 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 	m_fUD_InertiaFactor *= clampr(1.f - fAvgTimeDelta * fInertiaReturnSpeedMod, 0.0f, 1.0f);
 
 	// Минимальное линейное затухание инерции при покое (горизонталь)
-	if (fYMag == 0.0f)
+	if (stops.yaw)
 	{
 		float fRetSpeedMod = (fYMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
 		if (m_fLR_InertiaFactor < 0.0f)
@@ -3419,7 +3287,7 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 	}
 
 	// Минимальное линейное затухание инерции при покое (вертикаль)
-	if (fPMag == 0.0f)
+	if (stops.pitch)
 	{
 		float fRetSpeedMod = (fPMag == 0.0f ? 1.0f : 0.75f) * (fInertiaReturnSpeedMod * 0.075f);
 		if (m_fUD_InertiaFactor < 0.0f)
@@ -3465,7 +3333,6 @@ void CWeapon::UpdateHudAdditional(Fmatrix& trans)
 	hud_rotation.translate_over(curr_offs);
 	trans.mulB_43(hud_rotation);
 
-	UpdateSvpSwingEnvelope(pActor);
 }
 
 // Добавить эффект сдвига оружия от выстрела
@@ -3499,7 +3366,7 @@ void CWeapon::AddHUDShootingEffect()
 
 void CWeapon::SetAmmoElapsed(int ammo_count)
 {
-	iAmmoElapsed = ammo_count;
+	iAmmoElapsed = ammo_count > 0 ? ammo_count : 0;
 
 	u32 uAmmo = u32(iAmmoElapsed);
 
@@ -3806,7 +3673,9 @@ u8 CWeapon::GetCurrentHudOffsetIdx()
 	CActor* pActor = smart_cast<CActor*>(H_Parent());
 	if (!pActor) return 0;
 
-	if (m_bCanBeLowered && Actor()->is_safemode())
+	if (m_bHandleCustomHudOffset)
+		return 8;
+	else if (m_bCanBeLowered && Actor()->is_safemode())
 		return 4;
 	else if (!IsZoomed())
 		return 0;
@@ -3814,7 +3683,7 @@ u8 CWeapon::GetCurrentHudOffsetIdx()
 		return 3;
 	else
 		return 1;
-	}
+}
 
 void CWeapon::render_hud_mode()
 {
@@ -3823,7 +3692,7 @@ void CWeapon::render_hud_mode()
 
 bool CWeapon::MovingAnimAllowedNow()
 {
-	return !IsZoomed() && !psDeviceFlags2.test(rsBlendMoveAnims);
+	return !IsZoomed() && !blend_move_anims_enabled();
 }
 
 bool CWeapon::IsHudModeNow()
@@ -3831,19 +3700,20 @@ bool CWeapon::IsHudModeNow()
 	return GetHUDmode();
 }
 
-float CWeapon::GetMinScopeZoomFactor() const
+float CWeapon::GetEffectiveMinScopeZoomFactor() const
 {
+	if (!m_bHandleZoomParameters) return m_zoom_params.m_fMinBaseZoomFactor;
+
 	float delta, min_zoom_factor;
-	float power = scope_radius > 0.0
-		? (m_zoom_params.m_iSvpMagnificationMode != svp_mag_none
-			? svp_magnification_scroll_multiplier(scope_scrollpower)
-			: scope_scrollpower)
-		: 1.f;
+	float power = ScopeZoomScrollPower();
 	if (zoomFlags.test(NEW_ZOOM)) {
-		NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor, GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor, SvpDetentBase(), m_zoom_params.m_bSvpAuthoredMin);
+		NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor,
+			GetZoomFactor() * power, m_zoom_params.m_fMinBaseZoomFactor, (SvpDetentBase() ? SVP_ZOOM_BASE_FOV : OpticalZoomReferenceFov()),
+			m_zoom_params.m_bSvpAuthoredMin);
 	}
 	else {
-		GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor);
+		GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta,
+			min_zoom_factor, OpticalZoomReferenceFov());
 	}
 	return min_zoom_factor;
 }
@@ -3857,217 +3727,22 @@ float CWeapon::GetZoomFactorScript() const
 
 void CWeapon::SetZoomFactorScript(float f)
 {
-	// script authored factors already carry the user fov, the svp scale passes them through
-	SetZoomFactor(f);
-	m_zoom_params.m_bScriptedZoom = true;
+    // A script factor is calibrated when commanded. Later camera FOV changes
+    // cannot silently change that selected optical power.
+    if (!IsScriptedZoom() || !fsimilar(m_zoom_params.m_fZoomTargetFactor, f))
+        m_zoom_params.m_fScriptedZoomReferenceFov = g_fov;
+    SetZoomFactor(f);
+    m_zoom_params.m_bScriptedZoom = true;
 }
 
 void CWeapon::ZoomInc()
 {
-	if (m_zoomtype == 0)
-		RefreshSvpTypedMagnifications();
-	// pip no IsScopeAttached gate, integrated scopes report none, dynamic zoom is the real gate
-	if (!m_zoom_params.m_bUseDynamicZoom)
-	{
-		if (scope_svp_enabled >= 2 && ps_r__svp_diag)
-			PipMsg("[SVP-ZOOM-AUTH] weapon=%s type=%u wheel=inc accepted=0",
-				cNameSect_str(), m_zoomtype);
-		return;
-	}
-	// pip typed detents own wheel topology
-	const bool typed_detent =
-		m_zoom_params.m_iSvpMagnificationMode == svp_mag_detent;
-	const bool typed_magnifications =
-		m_zoom_params.m_iSvpMagnificationMode != svp_mag_none;
-	const bool click = m_zoom_params.m_iSvpMagnificationMode == svp_mag_none &&
-		g_zoom_clicks && m_zoom_params.m_fZoomStepCount == 1.f;
-	const bool smooth = g_zoom_smooth > 0.f && !click;
-	float delta = 0.f;
-	float min_zoom_factor = 0.f;
-	float power = scope_radius > 0.0
-		? (typed_magnifications
-			? svp_magnification_scroll_multiplier(scope_scrollpower)
-			: scope_scrollpower)
-		: 1.f;
-	// pip when smoothing, advance from the TARGET (the current factor is mid-glide) so rapid scrolls accumulate
-	float base = smooth ? m_zoom_params.m_fZoomTargetFactor : GetZoomFactor();
-
-	if (typed_detent) {
-		min_zoom_factor = svp_magnification_to_runtime_factor(
-			m_zoom_params.m_fSvpMagnifications[0]);
-	} else if (zoomFlags.test(NEW_ZOOM)) {
-		NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor, base * power, m_zoom_params.m_fMinBaseZoomFactor, SvpDetentBase(), m_zoom_params.m_bSvpAuthoredMin);
-	} else {
-		GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor);
-	}
-
-	float f;
-	if (typed_detent)
-	{
-		svp_mags_data ladder;
-		ladder.mode = svp_mag_detent;
-		ladder.count = m_zoom_params.m_uSvpMagnificationCount;
-		CopyMemory(ladder.values, m_zoom_params.m_fSvpMagnifications,
-			sizeof(ladder.values));
-		const float current = svp_runtime_factor_to_magnification(base * power);
-		f = svp_magnification_to_runtime_factor(
-			svp_magnification_adjacent(ladder, current, 1));
-	}
-	else if (click)
-		// pip a lever optic wheel event lands the top detent absolutely, no relative step
-		f = m_zoom_params.m_fScopeZoomFactor * power;
-	else if (g_zoom_analog > 0.f)
-	{
-		// pip continuous/analog, each notch multiplies by a fixed ratio so the
-		// magnification steps uniformly across the range
-		const float top = m_zoom_params.m_fScopeZoomFactor * power;
-		if (top > EPS && min_zoom_factor > top)
-			f = base * power / powf(min_zoom_factor / top, 1.f / g_zoom_analog);
-		else
-			f = base * power - (min_zoom_factor - top) / g_zoom_analog;
-	}
-	else
-	{
-		f = base * power - delta;
-		if (useNewZoomDeltaAlgorithm)
-			f = base * power * delta;
-	}
-
-	clamp(f, m_zoom_params.m_fScopeZoomFactor * power, min_zoom_factor);
-	if (ps_r__svp_diag && scope_svp_enabled >= 2)
-		PipMsg("[SVP-WHEEL] %s dir=%s base=%.2f f=%.2f range=[%.2f..%.2f] path=%s",
-			cNameSect().c_str(), "inc", base * power, f,
-			m_zoom_params.m_fScopeZoomFactor * power, min_zoom_factor,
-			typed_detent ? "typed_detent" : (click ? "click" :
-				(g_zoom_analog > 0.f ? "analog" : "delta")));
-
-	if (smooth)
-		m_zoom_params.m_fZoomTargetFactor = f / power; // pip target, UpdateCL eases the current toward it, the step inherits the base factor's author
-	else
-		SetZoomFactor(f / power);
-
-	// pip capture the commanded zoom (the smooth target, not the mid-glide current) so a later
-	// alt-aim / UpdateZoomParams restore lands on the dialed magnification, not a stale snapshot
-	m_fRTZoomFactor = (smooth ? m_zoom_params.m_fZoomTargetFactor : GetZoomFactor()) * power;
-	CaptureSvpZoomSeed();
-
-	// pip the lever throw sweeps the transition shadow while the prism seats
-	if (click && scope_svp_enabled >= 2 && Device.m_SecondViewport.IsSVPActive() && !fsimilar(base, f / power))
-	{
-		auto& vp = Device.m_SecondViewport;
-		vp.svp_lever_ms = Device.dwTimeGlobal;
-		vp.svp_swing_x = 1.f; // the lever throws across the tube, the side flips with the throw
-		vp.svp_swing_y = 0.f;
-	}
-
-	// pip click flip proof, one line per wheel event on a lever optic
-	if (click && !fsimilar(base, f / power))
-		PipMsg("[SVP-CLICK] %s steps=1 path=click f=%.1f->%.1f (mag %.1f)",
-			cNameSect().c_str(), base, f / power, min_zoom_factor / f);
+	ZoomStep(1);
 }
 
 void CWeapon::ZoomDec()
 {
-	if (m_zoomtype == 0)
-		RefreshSvpTypedMagnifications();
-	// pip no IsScopeAttached gate, integrated scopes report none, dynamic zoom is the real gate
-	if (!m_zoom_params.m_bUseDynamicZoom)
-	{
-		if (scope_svp_enabled >= 2 && ps_r__svp_diag)
-			PipMsg("[SVP-ZOOM-AUTH] weapon=%s type=%u wheel=dec accepted=0",
-				cNameSect_str(), m_zoomtype);
-		return;
-	}
-	// pip typed detents own wheel topology
-	const bool typed_detent =
-		m_zoom_params.m_iSvpMagnificationMode == svp_mag_detent;
-	const bool typed_magnifications =
-		m_zoom_params.m_iSvpMagnificationMode != svp_mag_none;
-	const bool click = m_zoom_params.m_iSvpMagnificationMode == svp_mag_none &&
-		g_zoom_clicks && m_zoom_params.m_fZoomStepCount == 1.f;
-	const bool smooth = g_zoom_smooth > 0.f && !click;
-	float delta = 0.f;
-	float min_zoom_factor = 0.f;
-	float power = scope_radius > 0.0
-		? (typed_magnifications
-			? svp_magnification_scroll_multiplier(scope_scrollpower)
-			: scope_scrollpower)
-		: 1.f;
-	// pip when smoothing, advance from the TARGET (the current factor is mid-glide) so rapid scrolls accumulate
-	float base = smooth ? m_zoom_params.m_fZoomTargetFactor : GetZoomFactor();
-
-	if (typed_detent) {
-		min_zoom_factor = svp_magnification_to_runtime_factor(
-			m_zoom_params.m_fSvpMagnifications[0]);
-	} else if (zoomFlags.test(NEW_ZOOM)) {
-		NewGetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, delta, min_zoom_factor, base * power, m_zoom_params.m_fMinBaseZoomFactor, SvpDetentBase(), m_zoom_params.m_bSvpAuthoredMin);
-	} else {
-		GetZoomData(m_zoom_params.m_fScopeZoomFactor * power, m_zoom_params.m_fZoomStepCount, m_zoom_params.m_fMinBaseZoomFactor, delta, min_zoom_factor);
-	}
-
-	float f;
-	if (typed_detent)
-	{
-		svp_mags_data ladder;
-		ladder.mode = svp_mag_detent;
-		ladder.count = m_zoom_params.m_uSvpMagnificationCount;
-		CopyMemory(ladder.values, m_zoom_params.m_fSvpMagnifications,
-			sizeof(ladder.values));
-		const float current = svp_runtime_factor_to_magnification(base * power);
-		f = svp_magnification_to_runtime_factor(
-			svp_magnification_adjacent(ladder, current, -1));
-	}
-	else if (click)
-		// pip a lever optic wheel event lands the bottom detent absolutely, no relative step
-		f = min_zoom_factor;
-	else if (g_zoom_analog > 0.f)
-	{
-		// pip continuous/analog, each notch multiplies by a fixed ratio so the
-		// magnification steps uniformly across the range
-		const float top = m_zoom_params.m_fScopeZoomFactor * power;
-		if (top > EPS && min_zoom_factor > top)
-			f = base * power * powf(min_zoom_factor / top, 1.f / g_zoom_analog);
-		else
-			f = base * power + (min_zoom_factor - top) / g_zoom_analog;
-	}
-	else
-	{
-		f = base * power + delta;
-		if (useNewZoomDeltaAlgorithm)
-			f = base * power / std::max(delta, 0.001f);
-	}
-
-	clamp(f, m_zoom_params.m_fScopeZoomFactor * power, min_zoom_factor);
-	if (ps_r__svp_diag && scope_svp_enabled >= 2)
-		PipMsg("[SVP-WHEEL] %s dir=%s base=%.2f f=%.2f range=[%.2f..%.2f] path=%s",
-			cNameSect().c_str(), "dec", base * power, f,
-			m_zoom_params.m_fScopeZoomFactor * power, min_zoom_factor,
-			typed_detent ? "typed_detent" : (click ? "click" :
-				(g_zoom_analog > 0.f ? "analog" : "delta")));
-
-	if (smooth)
-		m_zoom_params.m_fZoomTargetFactor = f / power; // pip target, UpdateCL eases the current toward it, the step inherits the base factor's author
-	else
-		SetZoomFactor(f / power);
-
-	// pip capture the commanded zoom (the smooth target, not the mid-glide current) so a later
-	// alt-aim / UpdateZoomParams restore lands on the dialed magnification, not a stale snapshot
-	m_fRTZoomFactor = (smooth ? m_zoom_params.m_fZoomTargetFactor : GetZoomFactor()) * power;
-	CaptureSvpZoomSeed();
-
-	// pip the lever throw sweeps the transition shadow while the prism seats
-	if (click && scope_svp_enabled >= 2 && Device.m_SecondViewport.IsSVPActive() && !fsimilar(base, f / power))
-	{
-		auto& vp = Device.m_SecondViewport;
-		vp.svp_lever_ms = Device.dwTimeGlobal;
-		vp.svp_swing_x = -1.f; // the lever throws across the tube, the side flips with the throw
-		vp.svp_swing_y = 0.f;
-	}
-
-	// pip click flip proof, one line per wheel event on a lever optic
-	if (click && !fsimilar(base, f / power))
-		PipMsg("[SVP-CLICK] %s steps=1 path=click f=%.1f->%.1f (mag %.1f)",
-			cNameSect().c_str(), base, f / power, min_zoom_factor / f);
+	ZoomStep(-1);
 }
 
 u32 CWeapon::Cost() const
@@ -4096,6 +3771,20 @@ u32 CWeapon::Cost() const
 	return res;
 }
 
+bool CWeapon::RayTransformHud(Fmatrix& matrix)
+{
+	if (!GetHUDmode())
+		return false;
+	attachable_hud_item* hi = HudItemData();
+	if (!hi || !hi->m_model)
+		return false;
+	const hud_item_measures& measures = hi->m_measures;
+	matrix = hi->m_item_transform;
+	matrix.mulB_43(hi->m_model->LL_GetTransform(measures.m_fire_bone));
+	matrix.mulB_43(Fmatrix().translate(measures.m_fire_point_offset));
+	return true;
+}
+
 Fmatrix CWeapon::RayTransform()
 {
 	attachable_hud_item* hi = HudItemData();
@@ -4106,7 +3795,7 @@ Fmatrix CWeapon::RayTransform()
 	if (GetHUDmode())
 	{
 		// If we're in first-person, use the HUD item transform
-		matrix = hi->m_item_transform;
+		matrix = Device.hud_frame_to_world(hi->m_item_transform);
 		matrix.mulB_43(hi->m_model->LL_GetTransform(measures.m_fire_bone));
 		matrix.mulB_43(Fmatrix().translate(measures.m_fire_point_offset));
 	}
@@ -4148,13 +3837,18 @@ Fmatrix CWeapon::RayTransform()
 	return matrix;
 }
 
-// v2v3v4: fix ctd when zooming into about to be destroyed object with detector scopes
 void CWeapon::net_Relcase(CObject* object)
 {
 	CHudItem::net_Relcase(object);
+}
 
-	if (!m_zoom_params.m_pVision)
-		return;
+void CWeapon::SetAmmoType(shared_str const& ammo_type)
+{
+    auto it = std::find(m_ammoTypes.begin(), m_ammoTypes.end(), ammo_type);
 
-	m_zoom_params.m_pVision->remove_links(object);
+    if (it != m_ammoTypes.end())
+    {
+        u8 ammo_idx = std::distance(m_ammoTypes.begin(), it);
+        SetAmmoType(ammo_idx);
+    }
 }

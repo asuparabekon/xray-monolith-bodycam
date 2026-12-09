@@ -30,5 +30,4 @@ private:
 };
 // The factor each slot weight is multiplied by when the slot weights add up to totalNodeWeight.
 float AdditiveSlotScale(double totalNodeWeight);
-std::vector<float> AdditiveSlotWeights(const std::vector<float>& weights, double totalNodeWeight);
 }

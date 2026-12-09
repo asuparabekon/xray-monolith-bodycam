@@ -1,7 +1,7 @@
 #include "pch_script.h"
+#include "../xrCore/perf_slow_event.h"
 #include "Actor_Flags.h"
 #include "hudmanager.h"
-#include "../xrCore/svp_log.h"
 #ifdef DEBUG
 
 #	include "PHDebug.h"
@@ -92,6 +92,7 @@
 #include "xrEngine\x_ray.h"
 #include "ui/UIHudStatesWnd.h"
 #include "script_attachment_manager.h"
+#include "../xrEngine/shader_bus.h"
 
 #ifdef STATIONARYMGUN_NEW
 #include "WeaponStatMgun.h"
@@ -358,10 +359,23 @@ void set_box_y_offset(LPCSTR section, CPHMovementControl& mc, u32 box_num, float
 
 void CActor::Load(LPCSTR section)
 {
-	inherited::Load(section);
-	material().Load(section);
-	CInventoryOwner::Load(section);
-	m_location_manager->Load(section);
+	PERF_SCOPE("actor_load", section, Device.dwFrame);
+	{
+		PERF_SCOPE("actor_load_part", "entity load", Device.dwFrame);
+		inherited::Load(section);
+	}
+	{
+		PERF_SCOPE("actor_load_part", "material load", Device.dwFrame);
+		material().Load(section);
+	}
+	{
+		PERF_SCOPE("actor_load_part", "inventory owner load", Device.dwFrame);
+		CInventoryOwner::Load(section);
+	}
+	{
+		PERF_SCOPE("actor_load_part", "location manager load", Device.dwFrame);
+		m_location_manager->Load(section);
+	}
 
 	if (GameID() == eGameIDSingle)
 		OnDifficultyChanged();
@@ -421,7 +435,10 @@ void CActor::Load(LPCSTR section)
 		character_physics_support()->movement()->SetActorRestrictorRadius(
 			rtMonsterMedium,
 			pSettings->r_float(section, "medium_monster_restrictor_radius"));
-	character_physics_support()->movement()->Load(section);
+	{
+		PERF_SCOPE("actor_load_part", "movement load", Device.dwFrame);
+		character_physics_support()->movement()->Load(section);
+	}
 
 	set_box(section, *character_physics_support()->movement(), 2);
 	set_box(section, *character_physics_support()->movement(), 1);
@@ -451,11 +468,15 @@ void CActor::Load(LPCSTR section)
     m_fFeelGrenadeTime = pSettings->r_float(section, "feel_grenade_time");
     m_fFeelGrenadeTime *= 1000.0f;
 
-	character_physics_support()->in_Load(section);
+	{
+		PERF_SCOPE("actor_load_part", "physics load", Device.dwFrame);
+		character_physics_support()->in_Load(section);
+	}
 
 
 	if (!g_dedicated_server)
 	{
+		PERF_SCOPE("actor_load_part", "actor sound creation", Device.dwFrame);
 		LPCSTR hit_snd_sect = pSettings->r_string(section, "hit_sounds");
 		for (int hit_type = 0; hit_type < (int)ALife::eHitTypeMax; ++hit_type)
 		{
@@ -1137,8 +1158,7 @@ float CActor::currentFOV(bool wantSVPFov)
 
 void CActor::UpdateCL()
 {
-	PROF_EVENT("CActor UpdateCL");
-
+	PROF_EVENT("CActor UpdateCL", PROF_CAT(GameLogic));
 	if (g_Alive() && Level().CurrentViewEntity() == this)
 	{
 		if (CurrentGameUI() && (!CurrentGameUI()->TopInputReceiver() || (CurrentGameUI()->TopInputReceiver() && !CurrentGameUI()->TopInputReceiver()->StopAnyMove())) && !m_holder)
@@ -1252,28 +1272,12 @@ void CActor::UpdateCL()
 			g_pGamePersistent->m_pGShaderConstants->hud_params.w = Device.m_SecondViewport.IsSVPFrame();
 
 			g_pGamePersistent->m_pGShaderConstants->hud_fov_params.x = pWeapon->CurrentZoomFactor();
-			g_pGamePersistent->m_pGShaderConstants->hud_fov_params.y = pWeapon->GetMinScopeZoomFactor();
+			g_pGamePersistent->m_pGShaderConstants->hud_fov_params.y = pWeapon->GetEffectiveMinScopeZoomFactor();
+			// Native reticles need optical zoom before Inspect changes the camera projection.
+			g_pGamePersistent->m_pGShaderConstants->hud_fov_params.z = pWeapon->GetZoomFactor() * 0.75f;
+			g_pGamePersistent->m_pGShaderConstants->hud_fov_params.w = pWeapon->OpticalZoomReferenceFov();
 
-			// dial telemetry, the three inputs the scope zoom mapping divides, prints in any mode
-			{
-				extern int ps_r__svp_diag;
-				extern int scope_svp_enabled;
-				if (ps_r__svp_diag && pWeapon->IsZoomed())
-				{
-					static u32 s_dial_ms = 0;
-					if (Device.dwTimeGlobal - s_dial_ms > 1000)
-					{
-						s_dial_ms = Device.dwTimeGlobal;
-						const float F = pWeapon->GetZoomFactor();
-						const float Fmin = pWeapon->GetMinScopeZoomFactor();
-						const float Ftop = pWeapon->CurrentZoomFactor();
-						const float part = (_abs(Ftop - Fmin) > EPS) ? (F - Fmin) / (Ftop - Fmin) : 0.f;
-						PipMsg("[SVP-DIAL] %s scope=%s F=%.3f Fmin=%.3f Ftop=%.3f part=%.4f svp=%d",
-							pWeapon->cNameSect().c_str(), pWeapon->GetScopeName().c_str(),
-							F, Fmin, Ftop, part, scope_svp_enabled);
-					}
-				}
-			}
+			pWeapon->LogSvpDial(); // pip
 		}
 	}
 #ifdef STATIONARYMGUN_NEW
@@ -1327,6 +1331,7 @@ void CActor::UpdateCL()
 	}
 	Fmatrix trans;
 	Cameras().hud_camera_Matrix(trans);
+	const Fvector hud_camera = trans.c;
 	// The HUD camera is the effector camera; carry the footstep head motion
 	// so the weapon rides with the eye instead of staying behind.
 	Fvector footstep_offset;
@@ -1340,7 +1345,20 @@ void CActor::UpdateCL()
 	if (IsFocused() && !reference_frame)
 	{
 		g_player_hud->update(trans);
+		cam_BodycamPublishHudEye(hud_camera);
 		cam_BodycamApplyRegrip();
+	}
+
+	if (this == g_actor && cam_active == eacFirstEye && !m_script_attachments.empty())
+	{
+		Fmatrix cam;
+		Cameras().camera_Matrix(cam);
+		for (auto& pair : m_script_attachments)
+		{
+			script_attachment* att = pair.second;
+			if (att->GetType() == eSA_CamAttached)
+				att->UpdateXFORM(nullptr, &cam);
+		}
 	}
 
 	if (psActorFlags.test(AF_MULTI_ITEM_PICKUP))
@@ -1823,7 +1841,7 @@ void CActor::set_state_box(u32 mstate)
 
 void CActor::shedule_Update(u32 DT)
 {
-	PROF_EVENT("CActor shedule_Update");
+	PROF_EVENT("CActor shedule_Update", PROF_CAT(GameLogic));
 	setSVU(OnServer());
 	//.	UpdateInventoryOwner			(DT);
 
@@ -2240,16 +2258,14 @@ void CActor::RenderCamAttached(IDSGraphManager* DM)
 			DM->set_HUD(TRUE);
 			DM->set_CamAttached(TRUE);
 			DM->set_Object(this);
-
-			Fmatrix cam = Fidentity;
-			Cameras().camera_Matrix(cam);
+			DM->set_BusTag(ShaderBus::hud_cam);
 
 			for (auto& pair : m_script_attachments)
 			{
 				script_attachment* att = pair.second;
 
 				if (att->GetType() == eSA_CamAttached)
-					att->Render(nullptr, &cam, DM);
+					att->renderable_Render(DM);
 			}
 
 			DM->set_CamAttached(FALSE);
@@ -2438,6 +2454,23 @@ bool CActor::use_default_throw_force()
 	return true;
 }
 
+float CActor::default_missile_throw_force(CMissile* missile)
+{
+	float force = CInventoryOwner::default_missile_throw_force(missile);
+
+	::luabind::functor<float> funct;
+	if (ai().script_engine().functor("_G.CActor__GetMissileThrowForce", funct))
+	{
+		float result = funct(missile->lua_game_object(), force);
+		if (_valid(result) && result > 0.f)
+			force = result;
+		else
+			ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CActor: _G.CActor__GetMissileThrowForce returned invalid value %f (must be > 0), ignoring", result);
+	}
+
+	return force;
+}
+
 float CActor::missile_throw_force()
 {
 	return 0.f;
@@ -2610,6 +2643,7 @@ void CActor::ForceTransform(const Fmatrix& m)
 	//character_physics_support()->movement()->SetVelocity( 0, 0, 0 );
 
 	character_physics_support()->ForceTransform(m);
+	Device.CameraCut();
 	const float block_damage_time_seconds = 2.f;
 	if (!IsGameTypeSingle())
 		character_physics_support()->movement()->BlockDamageSet(u64(block_damage_time_seconds / fixed_step));
@@ -2721,21 +2755,15 @@ void CActor::OnItemBelt(CInventoryItem* inventory_item, const SInvItemPlace& pre
 
 void CActor::UpdateArtefactsOnBeltAndOutfit()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(GameLogic));
 	static float update_time = 0;
 
-	float f_update_time = 0;
-
+	update_time += conditions().fdelta_time();
 	if (update_time < ARTEFACTS_UPDATE_TIME)
-	{
-		update_time += conditions().fdelta_time();
 		return;
-	}
-	else
-	{
-		f_update_time = update_time;
-		update_time = 0.0f;
-	}
+
+	const float f_update_time = update_time;
+	update_time = 0.0f;
 
 	for (TIItemContainer::iterator it = inventory().m_belt.begin();
 	     inventory().m_belt.end() != it; ++it)

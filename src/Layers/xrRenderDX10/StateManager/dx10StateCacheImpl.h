@@ -46,6 +46,7 @@ dx10StateCache<IDeviceState, StateDecs>
 
 	u32 crc = dx10StateUtils::GetHash(desc);
 
+	xrCriticalSectionGuard guard(m_lock);
 	pResult = FindState(desc, crc);
 
 	if (!pResult)

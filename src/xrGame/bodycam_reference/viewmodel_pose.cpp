@@ -16,18 +16,22 @@ Matrix SourceTransform(const Vector& position, const Quaternion& q)
 	pose.rotation = NormalizeQuaternion(SourceToReference(q));
 	return Compose(pose);
 }
-Matrix M4ActionOffset(const Vector& action)
+Matrix ReferenceActionOffset(const Vector& action)
 {
 	return SourceTransform({ 4 + action[0], 3.3179722 + action[1], -8.230048 + action[2] }, { .13052619, 0, 0, .9914449 });
 }
 }
-Matrix M4PoseOffset()
+Matrix ReferencePoseOffset()
 {
 	return SourceTransform({ 8, 0, -5 }, { -.00057096017, .04361565, .013077137, .99896264 });
 }
-Matrix ApplyMovementAdditives(const Matrix& current, const AnimationCurves& curves)
+Matrix ApplyMovementAdditives(const Matrix& current, const NamedCurves& curves)
 {
-	const auto value = [&](const char* name) { return CurveValue(curves, name); };
+	const auto value = [&](const char* name)
+	{
+		const auto last = std::find_if(curves.rbegin(), curves.rend(), [&](const NamedCurveEntry& c) { return c.name == name; });
+		return last == curves.rend() ? 0.f : last->value;
+	};
 	const auto q = RecoilQuaternion({ value("IK_Pitch"), value("IK_Yaw"), value("IK_Roll") });
 	auto pose = Decompose(current);
 	pose.position[0] += value("IK_X") * kMetresPerCentimetre;
@@ -37,7 +41,9 @@ Matrix ApplyMovementAdditives(const Matrix& current, const AnimationCurves& curv
 	return Compose(pose);
 }
 ViewmodelPoseGraph::ViewmodelPoseGraph(std::vector<int> parents, std::vector<LocalPose> initial, ViewmodelBinding binding)
-	: skeleton_(parents, std::move(initial)), regrip_(std::move(parents), binding.spine.head), binding_(binding)
+	: skeleton_(parents, std::move(initial)),
+	  regrip_(std::move(parents), binding.spine.head),
+	  binding_(binding)
 {
 	ValidateArmChain(skeleton_, binding_.right);
 	ValidateArmChain(skeleton_, binding_.left);
@@ -63,7 +69,7 @@ SwayIkResult ViewmodelPoseGraph::Evaluate(
 		: Multiply(inverseGun, skeleton_.Component(right.hand));
 	targets.poleR = Multiply(inverseGun, skeleton_.Component(right.lower));
 	const auto gates = MovementProceduralGates(input.disableIkOffset, input.enableSpineRotation);
-	const Matrix offset = BlendTransform(M4PoseOffset(), M4ActionOffset(input.actionPositionCm),
+	const Matrix offset = BlendTransform(ReferencePoseOffset(), ReferenceActionOffset(input.actionPositionCm),
 		std::clamp(input.actionWeight, 0., 1.) * (1. - std::clamp(input.engineActionPlacementWeight, 0., 1.)));
 	const Matrix offsetTarget = ApplyComponentAdditive(targets.gun, offset);
 	const Matrix head = skeleton_.Component(binding_.spine.head);

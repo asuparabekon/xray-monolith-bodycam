@@ -18,7 +18,8 @@ void AddComponentRotation(SkeletonPose& skeleton, unsigned bone, const Vector& a
 	const auto original = skeleton.Local(bone);
 	auto component = Decompose(skeleton.Component(bone));
 	const auto parent = Decompose(skeleton.ParentComponent(bone));
-	const double half = -(degrees * kRadiansPerDegree) * .5, sine = std::sin(half);
+	const double half = -(degrees * kRadiansPerDegree) * .5;
+	const double sine = std::sin(half);
 	const Quaternion delta{ axis[0] * sine, axis[1] * sine, axis[2] * sine, std::cos(half) };
 	component.rotation = NormalizeQuaternion(QuaternionProduct(delta, component.rotation));
 	auto target = original;

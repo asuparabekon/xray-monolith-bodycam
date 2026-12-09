@@ -1,54 +1,5 @@
-[pip_hybrid_optics]
-schema_version = 2
-compat_patch_version = 1.7
-magnifier_reticle_type = 12
+; PiP hybrid sight registry: svp_hybrid_reflex per sight section, read by zzz_extra_scope_features when the
+; sight's own section carries no svp_hybrid_reflex field (direct runtime fields win). See docs/PIP_OPTICS.md.
 
-[e0t2_magd]
-s3ds_reticle_type = 12
-svp_magnifications = 3
-svp_hybrid_reflex = true
-
-[e0t2_magd_off]
-svp_hybrid_reflex = false
-
-[e0t2_magd_flipped]
-svp_hybrid_reflex = false
-
-[uh1_magd]
-svp_hybrid_reflex = true
-
-[uh1_magd_off]
-svp_hybrid_reflex = false
-
-[uh1_magd_flipped]
-svp_hybrid_reflex = false
-
-[exps3_mag]
-svp_hybrid_reflex = true
-
-[exps3_mag_flipped]
-svp_hybrid_reflex = false
-
-[romeo8_magd]
-svp_hybrid_reflex = true
-
-[romeo8_magd_off]
-svp_hybrid_reflex = false
-
-[romeo4_magd]
-svp_hybrid_reflex = true
-
-[romeo4_magd_off]
-svp_hybrid_reflex = false
-
-[he510_magd]
-svp_hybrid_reflex = true
-
-[he510_magd_off]
-svp_hybrid_reflex = false
-
-[exps3_magd]
-svp_hybrid_reflex = true
-
-[exps3_magd_off]
-svp_hybrid_reflex = false
+; Sections for weapon and scope packs ship with the mod that adds them, as a DLTX file next to this one:
+; mod_pip_hybrid_optics_<name>.ltx (the GAMMA Patch carries the 3DSS for GAMMA magnifiers).

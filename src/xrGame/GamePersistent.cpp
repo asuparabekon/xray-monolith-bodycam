@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "../xrCore/perf_slow_event.h"
 #include "gamepersistent.h"
 #include "../xrEngine/fmesh.h"
 #include "../xrEngine/xr_ioconsole.h"
@@ -30,6 +31,7 @@
 #include "UI/UIGameTutorial.h"
 
 #include "../xrEngine/xr_input.h"
+#include "../xrEngine/shader_bus.h"
 
 #ifndef MASTER_GOLD
 #	include "custommonster.h"
@@ -308,7 +310,7 @@ float CGamePersistent::OnRainSound(LPCSTR file)
 
 void CGamePersistent::WeathersUpdate()
 {
-	PROF_EVENT("CGamePersistent WeathersUpdate");
+	PROF_EVENT("CGamePersistent WeathersUpdate", PROF_CAT(Scene));
 	if (g_pGameLevel && !g_dedicated_server)
 	{
 		CActor* actor = smart_cast<CActor*>(Level().CurrentViewEntity());
@@ -561,8 +563,11 @@ namespace crash_saving {
 
 void CGamePersistent::game_loaded()
 {
+    PERF_SCOPE("load_tail","game_loaded",Device.dwFrame);
 	if (Device.dwPrecacheFrame <= 2)
 	{
+		if (perf_capture::enabled())
+			Msg("[LOAD-READY] event=game_loaded_callbacks_begin async=%u frame=%u", Device.TimerAsync_MMT(), Device.dwFrame);
 		if (g_pGameLevel &&
 			g_pGameLevel->bReady &&
 			(allow_intro() && psDeviceFlags2.test(rsKeypress)) &&
@@ -593,6 +598,7 @@ void CGamePersistent::game_loaded()
 				 )
 		{
 			Msg("intro_start game_loaded");
+			CUISequencer::PreloadXml();
 
             // demonized: Reset mouse state on loading the game
             pInput->resetMouseState();
@@ -620,6 +626,7 @@ void CGamePersistent::game_loaded()
 
 void CGamePersistent::update_game_loaded()
 {
+    PERF_SCOPE("load_tail","loading_screen_dismissed",Device.dwFrame);
 	xr_delete(m_intro);
 	load_screen_renderer.stop();
 	start_game_intro();
@@ -676,7 +683,9 @@ extern CUISequencer* g_tutorial2;
 
 void CGamePersistent::OnFrame()
 {
-	PROF_EVENT("CGamePersistent OnFrame");
+	PROF_EVENT("CGamePersistent OnFrame", PROF_CAT(GameLogic));
+	PERF_SCOPE("main_persistent_frame", "CGamePersistent::OnFrame", Device.dwFrame);
+	ShowModelLoadFatal();
 	if (Device.dwPrecacheFrame == 5 && m_intro_event.empty())
 	{
 		m_intro_event.bind(this, &CGamePersistent::game_loaded);
@@ -795,14 +804,14 @@ void CGamePersistent::OnFrame()
 	{
 		if (!mt_Scheduler)
 		{
-			PROF_EVENT("Sheduler");
+			PROF_EVENT("Sheduler", PROF_CAT(GameLogic));
 			::Engine.Sheduler.Update();
 		}
 		else
 		{
             if (!mt_SchedulerRT)
             {
-                PROF_EVENT("Sheduler RT");
+                PROF_EVENT("Sheduler RT", PROF_CAT(GameLogic));
                 ::Engine.Sheduler.UpdateInit();
                 ::Engine.Sheduler.UpdateRT();
             }
@@ -858,10 +867,35 @@ bool CGamePersistent::OnModelLoadFatal(LPCSTR message)
 	if (!g_pGameLevel || !g_pGameLevel->bReady)
 		return false;
 
+	// Models load on worker threads too; the prompt is a script's and is shown from the next frame.
+	xrCriticalSectionGuard guard(m_model_load_fatal_lock);
+	m_model_load_fatal = message;
+	return true;
+}
+
+void CGamePersistent::ShowModelLoadFatal()
+{
+	xr_string message;
+	{
+		xrCriticalSectionGuard guard(m_model_load_fatal_lock);
+		message.swap(m_model_load_fatal);
+	}
+	if (message.empty())
+		return;
 	::luabind::functor<bool> prompt;
-	if (!ai().script_engine().functor("_G.COnModelLoadFatalError", prompt))
-		return false;
-	return prompt(message) == true;
+	const bool shown = ai().script_engine().functor("_G.COnModelLoadFatalError", prompt) && prompt(message.c_str());
+	R_ASSERT2(shown, message.c_str());
+}
+
+void CGamePersistent::ImGui_OnShow(bool show)
+{
+	if (!g_pGameLevel || !g_pGameLevel->bReady) return;
+
+	::luabind::functor<void> imgui_show;
+	if (ai().script_engine().functor("callbacks_gameobject.on_imgui_show", imgui_show))
+	{
+        imgui_show(show);
+	}
 }
 
 #include "game_sv_single.h"
@@ -874,7 +908,7 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 {
 	if (E == eQuickLoad)
 	{
-		PROF_EVENT("eQuickLoad");
+		PROF_EVENT("eQuickLoad", PROF_CAT(Scene));
 		if (Device.Paused())
 			Device.Pause(FALSE, TRUE, TRUE, "eQuickLoad");
 
@@ -897,6 +931,7 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 		game_sv_Single* game = smart_cast<game_sv_Single*>(Level().Server->game);
 		R_ASSERT(game);
 		game->restart_simulator(saved_name);
+		ShaderBus::level_loaded();
 		xr_free(saved_name);
 		return;
 	}
@@ -1069,7 +1104,7 @@ void CGamePersistent::RestoreEffectorDOF()
 //	m_dof		[4];	// 0-dest 1-current 2-from 3-original
 void CGamePersistent::UpdateDof()
 {
-	PROF_EVENT("CGamePersistent UpdateDof");
+	PROF_EVENT("CGamePersistent UpdateDof", PROF_CAT(Camera));
 
 	static float diff_far = pSettings->r_float("zone_pick_dof", "far"); //70.0f;
 	static float diff_near = pSettings->r_float("zone_pick_dof", "near"); //-70.0f;

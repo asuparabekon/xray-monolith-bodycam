@@ -73,7 +73,8 @@ unsigned StepKeyIndex(double relative, unsigned count)
 	return unsigned(std::floor(float(count - 1) * value));
 }
 MovingRifleStepPose::MovingRifleStepPose(double duration, std::vector<StepPoseTrack> tracks)
-	: duration_(duration), tracks_(std::move(tracks))
+	: duration_(duration),
+	  tracks_(std::move(tracks))
 {
 	SequenceFrameContext(0, duration_, 30, 1);
 	for (const auto& track : tracks_)

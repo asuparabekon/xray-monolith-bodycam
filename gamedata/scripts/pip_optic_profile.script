@@ -28,25 +28,13 @@ local keys = {
     "s3ds_pupil_field_high",
     "s3ds_transmission",
     "s3ds_twilight_strength",
-}
-
-local defaults = {
-    s3ds_tunneling_parallax = 0.035,
-    s3ds_tunneling_min = 0.04,
-    s3ds_tunneling_max = 0.06,
-    s3ds_tunneling_softness = 0.018,
-    s3ds_eye_tracking_speed = 5,
-    s3ds_eye_tracking_accel_mm_s2 = 80,
-    s3ds_eye_tracking_limit_mm = 7,
-    s3ds_eye_relief_low_mm = 80,
-    s3ds_eye_relief_high_mm = 80,
-    s3ds_exit_pupil_low_mm = 0,
-    s3ds_exit_pupil_high_mm = 0,
-    s3ds_pupil_parity = -1,
-    s3ds_pupil_field_low = 0.55,
-    s3ds_pupil_field_high = 0.55,
-    s3ds_transmission = 1,
-    s3ds_twilight_strength = 0.35,
+    "s3ds_glass_tint_r",
+    "s3ds_glass_tint_g",
+    "s3ds_glass_tint_b",
+    "s3ds_glass_tint_strength",
+    "s3ds_lens_coating",
+    "s3ds_apparent_field_tangent",
+    "s3ds_bitmap_field_tangent",
 }
 
 -- Same order as profile_value_info, so the published profile id names the section the values come from.
@@ -312,6 +300,21 @@ local function spec_number_info(spec, key)
     end
 end
 
+-- Lens coating names, in the row order of scope_glass_coating_lut.h.
+local lens_coatings = { thorlabs_a = 0, thorlabs_ab = 1, edmund_mgf2 = 2 }
+
+local function lens_profile_info(spec, key, names)
+    local name = spec and physical_specs:r_string_ex(spec, key)
+    if not name then
+        return
+    end
+    if names[name] == nil then
+        printf("! [PIP] %s: unknown %s %s, the universal lens profile stays", spec, key, name)
+        return
+    end
+    return names[name], "spec:" .. spec .. ":" .. key
+end
+
 local function eye_relief(spec, endpoint)
     local value, source = spec_number_info(spec, "eye_relief_mm")
     if value then
@@ -322,20 +325,13 @@ local function eye_relief(spec, endpoint)
         return value, source
     end
 
-    local min_key = "eye_relief_" .. endpoint .. "_min_mm"
-    local max_key = "eye_relief_" .. endpoint .. "_max_mm"
-    local minimum = spec and physical_specs:r_float_ex(spec, min_key)
-    local maximum = spec and physical_specs:r_float_ex(spec, max_key)
-    if minimum and maximum then
-        return (minimum + maximum) * 0.5, "spec:" .. spec .. ":" .. min_key .. "+" .. max_key
-    end
-
-    min_key = "eye_relief_min_mm"
-    max_key = "eye_relief_max_mm"
-    minimum = spec and physical_specs:r_float_ex(spec, min_key)
-    maximum = spec and physical_specs:r_float_ex(spec, max_key)
-    if minimum and maximum then
-        return (minimum + maximum) * 0.5, "spec:" .. spec .. ":" .. min_key .. "+" .. max_key
+    for _, prefix in ipairs({ "eye_relief_" .. endpoint, "eye_relief" }) do
+        local min_key, max_key = prefix .. "_min_mm", prefix .. "_max_mm"
+        local minimum = spec and physical_specs:r_float_ex(spec, min_key)
+        local maximum = spec and physical_specs:r_float_ex(spec, max_key)
+        if minimum and maximum then
+            return (minimum + maximum) * 0.5, "spec:" .. spec .. ":" .. min_key .. "+" .. max_key
+        end
     end
 end
 
@@ -361,6 +357,28 @@ local function field_scale(spec, endpoint)
     return 1, "derived:pupil_radii"
 end
 
+-- One fixed apparent field defines the lens chart. Optical zoom divides its
+-- tangent; display/camera FOV and weapon placement never enter this calibration.
+local function apparent_field(spec)
+    local minimum = spec and physical_specs:r_float_ex(spec, "magnification_min")
+    if not minimum or minimum <= 0 then
+        return
+    end
+    local degrees, source = spec_number_info(spec, "fov_low_deg")
+    if degrees then
+        return math.tan(math.rad(degrees) * 0.5) * minimum, source
+    end
+    local width
+    width, source = spec_number_info(spec, "fov_low_ft_100yd")
+    if width then
+        return width / 600 * minimum, source
+    end
+    width, source = spec_number_info(spec, "fov_low_m_100m")
+    if width then
+        return width / 200 * minimum, source
+    end
+end
+
 local function physical_runtime_values(spec, model)
     local values = {}
     local sources = {}
@@ -369,40 +387,30 @@ local function physical_runtime_values(spec, model)
     end
 
     values.s3ds_eye_relief_low_mm, sources.s3ds_eye_relief_low_mm = eye_relief(spec, "low")
+    values.s3ds_apparent_field_tangent, sources.s3ds_apparent_field_tangent = apparent_field(spec)
     values.s3ds_eye_relief_high_mm, sources.s3ds_eye_relief_high_mm = eye_relief(spec, "high")
     values.s3ds_exit_pupil_low_mm, sources.s3ds_exit_pupil_low_mm = exit_pupil(spec, "low")
     values.s3ds_exit_pupil_high_mm, sources.s3ds_exit_pupil_high_mm = exit_pupil(spec, "high")
     values.s3ds_pupil_field_low, sources.s3ds_pupil_field_low = field_scale(spec, "low")
     values.s3ds_pupil_field_high, sources.s3ds_pupil_field_high = field_scale(spec, "high")
+    values.s3ds_lens_coating, sources.s3ds_lens_coating = lens_profile_info(spec, "lens_coating", lens_coatings)
 
     if model == "display" then
-        values.s3ds_pupil_parity = 0
-        sources.s3ds_pupil_parity = "model:" .. spec .. ":display"
-    else
-        values.s3ds_pupil_parity, sources.s3ds_pupil_parity =
-            spec_number_info(spec, "pupil_parity")
+        local source = "model:" .. spec .. ":display"
+        values.s3ds_pupil_parity, sources.s3ds_pupil_parity = 0, source
+        values.s3ds_transmission, sources.s3ds_transmission = 1, source
+        values.s3ds_twilight_strength, sources.s3ds_twilight_strength = 0, source
+        return values, sources
     end
 
-    if model == "display" then
+    values.s3ds_pupil_parity, sources.s3ds_pupil_parity =
+        spec_number_info(spec, "pupil_parity")
+    values.s3ds_transmission, sources.s3ds_transmission =
+        spec_number_info(spec, "transmission")
+    if values.s3ds_transmission == nil then
         values.s3ds_transmission = 1
-        sources.s3ds_transmission = "model:" .. spec .. ":display"
-    else
-        values.s3ds_transmission, sources.s3ds_transmission =
-            spec_number_info(spec, "transmission")
-        if values.s3ds_transmission == nil then
-            values.s3ds_transmission = 1
-            sources.s3ds_transmission = "physical_default"
-        end
+        sources.s3ds_transmission = "physical_default"
     end
-
-    if model == "display" then
-        values.s3ds_twilight_strength = 0
-        sources.s3ds_twilight_strength = "model:" .. spec .. ":display"
-    elseif values.s3ds_exit_pupil_low_mm or values.s3ds_exit_pupil_high_mm then
-        values.s3ds_twilight_strength = 1
-        sources.s3ds_twilight_strength = "derived:" .. spec .. ":exit_pupil"
-    end
-
     return values, sources
 end
 
@@ -429,11 +437,11 @@ local function profile_value_info(scope_section, weapon_section, scope_hint, spe
             end
         end
     end
+    -- [default] always ships with every key, it is the one Lua default source
     local value = profiles:r_float_ex("default", key)
     if value ~= nil then
         return value, "profile:default", "default"
     end
-    return defaults[key], "lua_default", "default"
 end
 
 local function authored_line_source(section, key)
@@ -611,21 +619,24 @@ local function magnification_info(scope_section, weapon_section, scope_hint)
     end
 end
 
+-- eye_coupling of a profile section: 0 or 1; any other value is an error.
+local function profile_eye_coupling(section)
+    local value = profiles:r_float_ex(section, "eye_coupling")
+    if value == 0 or value == 1 then
+        return value == 1, "profile:" .. section
+    elseif value ~= nil then
+        return nil, nil, "eye_coupling:" .. tostring(value)
+    end
+end
+
+-- spec: the spec the section claims, checked or not; a display without runtime data (digital or fictional) keeps its class
 local function eye_coupling_info(scope_section, weapon_section, scope_hint, spec)
     ensure_profiles()
     local sections = {scope_section, scope_hint, weapon_section}
     for index = 1, 3 do
         local section = sections[index]
-        if section and profiles:section_exist(section) then
-            local value = profiles:r_float_ex(section, "eye_coupling")
-            if value ~= nil then
-                if value == 0 then
-                    return false, "profile:" .. section
-                elseif value == 1 then
-                    return true, "profile:" .. section
-                end
-                return nil, nil, "eye_coupling:" .. tostring(value)
-            end
+        if section and profiles:section_exist(section) and profiles:r_float_ex(section, "eye_coupling") ~= nil then
+            return profile_eye_coupling(section)
         end
     end
     if spec and physical_specs:section_exist(spec) then
@@ -634,14 +645,8 @@ local function eye_coupling_info(scope_section, weapon_section, scope_hint, spec
             return class ~= "display", "class:" .. spec .. ":" .. class
         end
     end
-    local value = profiles:r_float_ex("default", "eye_coupling")
-    if value ~= nil then
-        if value == 0 then
-            return false, "profile:default"
-        elseif value == 1 then
-            return true, "profile:default"
-        end
-        return nil, nil, "eye_coupling:" .. tostring(value)
+    if profiles:r_float_ex("default", "eye_coupling") ~= nil then
+        return profile_eye_coupling("default")
     end
     return true, "lua_default"
 end
@@ -667,19 +672,15 @@ function resolve(scope_section, weapon_section, scope_hint)
                 profile_value_info(scope_section, weapon_section, scope_hint,
                     physical.profile_spec, key)
         end
-        if value == nil then
-            value = defaults[key]
-            source = "lua_default"
-        end
         values[key] = value
-        sources[key] = source or "lua_default"
+        sources[key] = source
     end
 
     local physical_min, physical_min_source = spec_number_info(spec, "magnification_min")
     local physical_max, physical_max_source = spec_number_info(spec, "magnification_max")
     local objective, objective_source = spec_number_info(spec, "objective_mm")
     local eye_coupling, eye_coupling_source, eye_coupling_error =
-        eye_coupling_info(scope_section, weapon_section, scope_hint, spec)
+        eye_coupling_info(scope_section, weapon_section, scope_hint, physical.profile_spec)
     local reticle_illum, reticle_illum_source =
         profile_value_info(scope_section, weapon_section, scope_hint,
             physical.profile_spec, "reticle_illum")
@@ -706,7 +707,7 @@ function resolve(scope_section, weapon_section, scope_hint)
         field_error = field_error or "objective_mm:range"
     end
     return {
-        profile = profile_section or "default",
+        profile = profile_section,
         spec = spec,
         model = physical.model,
         binding = physical.binding,
@@ -731,12 +732,6 @@ function resolve(scope_section, weapon_section, scope_hint)
         exit_pupil_high_mm = values.s3ds_exit_pupil_high_mm,
         alias_status = external_aliases_status,
     }
-end
-
-function materialize_legacy(optics)
-    for _, key in ipairs(keys) do
-        exec_console_cmd(key .. " " .. tostring(optics.values[key]))
-    end
 end
 
 function profile_value_for(scope_section, weapon_section, key, scope_hint)

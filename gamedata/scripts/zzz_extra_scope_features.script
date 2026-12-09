@@ -1,117 +1,39 @@
-function IsBinoc(sec)
-    return SYS_GetParam(0, sec, "ammo_class", "") == "ammo_binoc"
-        or SYS_GetParam(0, sec, "class", "") == "WP_BINOC"
-end
+-- raised after every accepted publish: (context key, context token)
+AddScriptCallback("pip_optic_published")
 
-local RETRY_EV = "pip_scope_push"
-local RETRY_STEP_S = 0.5
-local RETRY_MAX = 60
-local TYPED_API_VERSION = 3
-local TYPED_SCHEMA_VERSION = 3
 local RECONCILE_MS = 100
 local PUSH_DONE = "done"
-local PUSH_RETRY = "retry"
 local PUSH_RESTART = "restart"
 
 local active_key
 local active_token
-local active_route
 local active_generation
 local active_profile_fingerprint
 local last_diag_key
 local last_mode
-local last_api
-local last_route_epoch
 local last_editor_epoch = 0
 local next_reconcile_ms = 0
 local identity_diag_key
-local api_checked = false
-local api_supported = false
-local api_hybrid_reflex = false
 local api_begin
 local api_apply
 local api_clear
-local api_route_epoch
+local api_live
 
-local function probe_typed_api()
-    if api_checked then
-        return api_supported
-    end
-    api_checked = true
-
-    local version_fn = rawget(_G, "svp_optic_api_version")
-    local info_fn = rawget(_G, "svp_optic_api_info")
+-- the typed optic API ships with the bodycam engine; a stock exe lacks these globals
+local function connect_typed_api()
     local connect_fn = rawget(_G, "svp_optic_api_connect")
-    local capability_fn = rawget(_G, "svp_optic_api_has_capability")
-    local epoch_fn = rawget(_G, "svp_optic_route_epoch")
-    local begin_fn = rawget(_G, "svp_begin_optic_context")
-    local apply_fn = rawget(_G, "svp_apply_optic_profile")
-    local clear_fn = rawget(_G, "svp_clear_optic_profile")
-    if type(version_fn) ~= "function" or type(info_fn) ~= "function"
-        or type(connect_fn) ~= "function"
-        or type(epoch_fn) ~= "function"
-        or type(begin_fn) ~= "function"
-        or type(apply_fn) ~= "function" or type(clear_fn) ~= "function" then
+    api_live = rawget(_G, "svp_optic_context_live")
+    api_begin = rawget(_G, "svp_begin_optic_context")
+    api_apply = rawget(_G, "svp_apply_optic_profile")
+    api_clear = rawget(_G, "svp_clear_optic_profile")
+    if type(connect_fn) ~= "function" or type(api_live) ~= "function"
+        or type(api_begin) ~= "function" or type(api_apply) ~= "function"
+        or type(api_clear) ~= "function" then
         return false
     end
-
-    local ok, version = pcall(version_fn)
-    if not ok or version ~= TYPED_API_VERSION then
-        printf("![SVP-CONFIG] typed api unavailable version=%s", tostring(version))
-        return false
-    end
-    local info_ok, info = pcall(info_fn)
-    local pair_supported = false
-    if info_ok and type(info) == "table" and type(info.supported_pairs) == "table" then
-        for _, pair in ipairs(info.supported_pairs) do
-            if type(pair) == "table" and pair.api == TYPED_API_VERSION
-                and pair.schema == TYPED_SCHEMA_VERSION then
-                pair_supported = true
-                break
-            end
-        end
-    end
-    if not pair_supported then
-        printf("![SVP-CONFIG] typed api pair unavailable api=%d schema=%d",
-            TYPED_API_VERSION, TYPED_SCHEMA_VERSION)
-        return false
-    end
-    local connect_ok, connected =
-        pcall(connect_fn, TYPED_API_VERSION, TYPED_SCHEMA_VERSION)
-    if not connect_ok or type(connected) ~= "table" or connected.ok ~= true
-        or connected.api ~= TYPED_API_VERSION
-        or connected.schema ~= TYPED_SCHEMA_VERSION
-        or type(info.schema_hash) ~= "string" or info.schema_hash == ""
-        or connected.schema_hash ~= info.schema_hash then
-        printf("![SVP-CONFIG] typed api handshake failed call=%s result=%s",
-            tostring(connect_ok), tostring(connected))
-        return false
-    end
-
-    api_supported = true
-    api_route_epoch = epoch_fn
-    api_begin = begin_fn
-    api_apply = apply_fn
-    api_clear = clear_fn
-    if type(capability_fn) == "function" then
-        local capability_ok, supported = pcall(capability_fn, "hybrid_reflex")
-        api_hybrid_reflex = capability_ok and supported == true
-    end
-    printf("[SVP-CONFIG] typed api version=%d schema=%d hash=%s hybrid_reflex=%s",
-        TYPED_API_VERSION, TYPED_SCHEMA_VERSION,
-        tostring(connected.schema_hash), tostring(api_hybrid_reflex))
+    connect_fn()
+    printf("[SVP-CONFIG] typed api connected")
     return true
-end
-
-local function typed_route()
-    return probe_typed_api()
-end
-
-local function select_route()
-    if typed_route() then
-        return "typed"
-    end
-    return "legacy_console"
 end
 
 local function line_source(section, key)
@@ -129,46 +51,34 @@ local function source_text(kind, section, source, key)
     }, ":")
 end
 
-local function read_str_info(scope_sec, weap_sec, key, scope_hint)
-    if weap_sec then
-        local value = ini_sys:r_string_ex(weap_sec, key)
-        if value then
-            return value, weap_sec, line_source(weap_sec, key), "weapon"
-        end
-    end
-    if scope_sec then
-        local value = ini_sys:r_string_ex(scope_sec, key)
-        if value then
-            return value, scope_sec, line_source(scope_sec, key), "scope"
-        end
-    end
-    if scope_hint then
-        local value = ini_sys:r_string_ex(scope_hint, key)
-        if value then
-            return value, scope_hint, line_source(scope_hint, key), "scope_hint"
+local SECTION_KINDS = { "weapon", "scope", "scope_hint" }
+
+-- The key from the first of the weapon, scope and hint sections that has it:
+-- value, section, file, kind.
+local function read_info(numeric, scope_sec, weap_sec, key, scope_hint)
+    local sections = { weap_sec, scope_sec, scope_hint }
+    for index = 1, 3 do
+        local section = sections[index]
+        if section then
+            local value
+            if numeric then
+                value = ini_sys:r_float_ex(section, key)
+            else
+                value = ini_sys:r_string_ex(section, key)
+            end
+            if value ~= nil then
+                return value, section, line_source(section, key), SECTION_KINDS[index]
+            end
         end
     end
 end
 
+local function read_str_info(scope_sec, weap_sec, key, scope_hint)
+    return read_info(false, scope_sec, weap_sec, key, scope_hint)
+end
+
 local function read_num_info(scope_sec, weap_sec, key, scope_hint)
-    if weap_sec then
-        local value = ini_sys:r_float_ex(weap_sec, key)
-        if value ~= nil then
-            return value, weap_sec, line_source(weap_sec, key), "weapon"
-        end
-    end
-    if scope_sec then
-        local value = ini_sys:r_float_ex(scope_sec, key)
-        if value ~= nil then
-            return value, scope_sec, line_source(scope_sec, key), "scope"
-        end
-    end
-    if scope_hint then
-        local value = ini_sys:r_float_ex(scope_hint, key)
-        if value ~= nil then
-            return value, scope_hint, line_source(scope_hint, key), "scope_hint"
-        end
-    end
+    return read_info(true, scope_sec, weap_sec, key, scope_hint)
 end
 
 local function read_3dss_num_info(item, scope_sec, weap_sec, key, scope_hint)
@@ -178,23 +88,15 @@ local function read_3dss_num_info(item, scope_sec, weap_sec, key, scope_hint)
     local kind
 
     if item then
-        local ok = pcall(function()
-            item:iterate_installed_upgrades(function(upgrade_sec)
-                local upgraded = ini_sys:r_float_ex(upgrade_sec, key)
-                if upgraded ~= nil then
-                    value = upgraded
-                    section = upgrade_sec
-                    source = line_source(upgrade_sec, key)
-                    kind = "upgrade"
-                end
-            end)
+        item:iterate_installed_upgrades(function(upgrade_sec)
+            local upgraded = ini_sys:r_float_ex(upgrade_sec, key)
+            if upgraded ~= nil then
+                value = upgraded
+                section = upgrade_sec
+                source = line_source(upgrade_sec, key)
+                kind = "upgrade"
+            end
         end)
-        if not ok then
-            value = nil
-            section = nil
-            source = nil
-            kind = nil
-        end
     end
 
     local modular = weap_sec
@@ -238,15 +140,13 @@ local function read_3dss_bool_info(item, scope_sec, weap_sec, key, scope_hint)
     local kind
 
     if item then
-        pcall(function()
-            item:iterate_installed_upgrades(function(upgrade_sec)
-                if ini_sys:line_exist(upgrade_sec, key) then
-                    value = ini_sys:r_bool_ex(upgrade_sec, key, false)
-                    section = upgrade_sec
-                    source = line_source(upgrade_sec, key)
-                    kind = "upgrade"
-                end
-            end)
+        item:iterate_installed_upgrades(function(upgrade_sec)
+            if ini_sys:line_exist(upgrade_sec, key) then
+                value = ini_sys:r_bool_ex(upgrade_sec, key, false)
+                section = upgrade_sec
+                source = line_source(upgrade_sec, key)
+                kind = "upgrade"
+            end
         end)
     end
 
@@ -285,20 +185,13 @@ local function read_3dss_bool_info(item, scope_sec, weap_sec, key, scope_hint)
     if not hybrid_ini then
         return false, "registry:missing", false
     end
-    if weap_sec and hybrid_ini:section_exist(weap_sec)
-        and hybrid_ini:line_exist(weap_sec, key) then
-        return hybrid_ini:r_bool_ex(weap_sec, key, false),
-            "registry:pip_hybrid_optics.ltx:" .. weap_sec, true
-    end
-    if scope_sec and hybrid_ini:section_exist(scope_sec)
-        and hybrid_ini:line_exist(scope_sec, key) then
-        return hybrid_ini:r_bool_ex(scope_sec, key, false),
-            "registry:pip_hybrid_optics.ltx:" .. scope_sec, true
-    end
-    if scope_hint and hybrid_ini:section_exist(scope_hint)
-        and hybrid_ini:line_exist(scope_hint, key) then
-        return hybrid_ini:r_bool_ex(scope_hint, key, false),
-            "registry:pip_hybrid_optics.ltx:" .. scope_hint, true
+    local sections = { weap_sec, scope_sec, scope_hint }
+    for index = 1, 3 do
+        local section = sections[index]
+        if section and hybrid_ini:section_exist(section) and hybrid_ini:line_exist(section, key) then
+            return hybrid_ini:r_bool_ex(section, key, false),
+                "registry:pip_hybrid_optics.ltx:" .. section, true
+        end
     end
     return false, "default:legacy", false
 end
@@ -336,7 +229,6 @@ local function resolve_aux(scope_sec, weap_sec, scope_hint)
     }
 end
 
-local mm_ini
 local function finite_positive(value)
     return value and value == value and value > 0 and value < math.huge
 end
@@ -355,26 +247,6 @@ local function read_mm(scope_sec, weap_sec, scope_hint)
         read_num_info(scope_sec, weap_sec, "s3ds_objective_mm", scope_hint)
     if mm then
         return mm, source_text(kind, section, source, "s3ds_objective_mm")
-    end
-
-    mm_ini = mm_ini or ini_file("pip_objective_mm.ltx")
-    if weap_sec then
-        mm = mm_ini:r_float_ex(weap_sec, "s3ds_objective_mm")
-        if mm then
-            return mm, "table:pip_objective_mm.ltx:" .. weap_sec
-        end
-    end
-    if scope_sec then
-        mm = mm_ini:r_float_ex(scope_sec, "s3ds_objective_mm")
-        if mm then
-            return mm, "table:pip_objective_mm.ltx:" .. scope_sec
-        end
-    end
-    if scope_hint then
-        mm = mm_ini:r_float_ex(scope_hint, "s3ds_objective_mm")
-        if mm then
-            return mm, "table_hint:pip_objective_mm.ltx:" .. scope_hint
-        end
     end
 end
 
@@ -487,25 +359,9 @@ local function resolve_lens(scope_sec, weap_sec, scope_hint)
     }
 end
 
-local function objective_optional(scope_sec, weap_sec, zoom_type, scope_hint)
-    if zoom_type ~= 0 then
-        return true
-    end
-    local sections = {weap_sec, scope_sec, scope_hint}
-    local found = false
-    for index = 1, 3 do
-        local section = sections[index]
-        if section then
-            local factor = ini_sys:r_float_ex(section, "scope_zoom_factor")
-            if factor ~= nil then
-                found = true
-                if factor > 0 then
-                    return false
-                end
-            end
-        end
-    end
-    return found
+local function identity_source(scope_sec, scope_hint)
+    return scope_sec and "engine:CWeapon.GetScopeName"
+        or (scope_hint and "legacy:permanent_scope" or "engine:none")
 end
 
 local function authoritative_scope(weapon, item)
@@ -551,17 +407,11 @@ local function permanent_scope_hint(item, scope_sec, diagnostic_scope, weap_sec)
 end
 
 local function aim_context()
-    if get_console():get_integer("r__svpscope") <= 0 then
-        return
-    end
     local item = db.actor and db.actor:active_item()
     local weapon = item and item:cast_Weapon()
-    -- binoculars publish on the typed route only, the legacy route has no scopeless lane
-    -- Keep the typed per-scope geometry publication current in hip fire. The
-    -- renderer uses it for the real glass material even when PiP is inactive.
-    -- Legacy console scope/zoom state still changes only while aiming.
-    if not (item and weapon) or (not weapon:IsZoomed() and select_route() ~= "typed")
-        or (IsBinoc(item:section()) and select_route() ~= "typed") then
+    -- Keep the per-scope geometry publication current in hip fire. The renderer
+    -- uses it for the real glass material even when PiP is inactive.
+    if not (item and weapon) then
         return
     end
 
@@ -602,14 +452,14 @@ end
 
 local function log_optic(item, weapon, scope_sec, diagnostic_scope, scope_hint, weap_sec,
     zoom_type, key, optics, lens, objective_mm, objective_source,
-    hybrid_reflex, hybrid_authored, hybrid_source, route, token)
-    local diag_key = table.concat({ key, route or "unknown", tostring(token or 0) }, "|")
+    hybrid_reflex, hybrid_authored, hybrid_source, token)
+    local diag_key = table.concat({ key, "typed", tostring(token or 0) }, "|")
     if get_console():get_integer("r__svp_diag") <= 0 or last_diag_key == diag_key then
         return
     end
     last_diag_key = diag_key
     printf("[PIP-OPTIC] key=%s route=%s token=%s generation=%s fingerprint=%s scope=%s diagnostic_scope=%s weapon=%s spec=%s model=%s binding=%s profile=%s physical=%s..%s",
-        key, route or "unknown", tostring(token or 0), tostring(active_generation or 0),
+        key, "typed", tostring(token or 0), tostring(active_generation or 0),
         tostring(active_profile_fingerprint or "none"), scope_sec or "none",
         diagnostic_scope or "none", weap_sec or "none", optics.spec or "none",
         optics.model or "none", optics.binding or "none", optics.profile or "default",
@@ -642,84 +492,71 @@ local function log_optic(item, weapon, scope_sec, diagnostic_scope, scope_hint, 
         tostring(optics.exit_pupil_high_mm or "none"))
 end
 
-local function materialize_legacy_console(optics, aux, lens, objective_mm)
-    pip_optic_profile.materialize_legacy(optics)
-    exec_console_cmd("s3ds_middle_grey " .. tostring(aux.middle_grey))
-    exec_console_cmd("s3ds_adapt_speed " .. tostring(aux.adapt_speed))
-    exec_console_cmd("g_svp_zero " .. tostring(aux.convergence_limit_m))
-    exec_console_cmd("scope_objective_lens_offset "
-        .. (lens and lens.offset_text or "0,0,0,0"))
-    exec_console_cmd("s3ds_objective_mm "
-        .. tostring(objective_mm or 0))
-end
+-- Typed fields filled from pip_optic_profile.resolve values, by their profile key.
+local PROFILE_FIELDS = {
+    tunneling_parallax = "s3ds_tunneling_parallax",
+    tunneling_min = "s3ds_tunneling_min",
+    tunneling_max = "s3ds_tunneling_max",
+    tunneling_softness = "s3ds_tunneling_softness",
+    tracking_speed = "s3ds_eye_tracking_speed",
+    tracking_accel_mm_s2 = "s3ds_eye_tracking_accel_mm_s2",
+    tracking_limit_mm = "s3ds_eye_tracking_limit_mm",
+    eye_relief_low_mm = "s3ds_eye_relief_low_mm",
+    eye_relief_high_mm = "s3ds_eye_relief_high_mm",
+    exit_pupil_low_mm = "s3ds_exit_pupil_low_mm",
+    exit_pupil_high_mm = "s3ds_exit_pupil_high_mm",
+    pupil_parity = "s3ds_pupil_parity",
+    pupil_field_low = "s3ds_pupil_field_low",
+    pupil_field_high = "s3ds_pupil_field_high",
+    transmission = "s3ds_transmission",
+    twilight_strength = "s3ds_twilight_strength",
+    glass_tint_r = "s3ds_glass_tint_r",
+    glass_tint_g = "s3ds_glass_tint_g",
+    glass_tint_b = "s3ds_glass_tint_b",
+    glass_tint_strength = "s3ds_glass_tint_strength",
+    lens_coating = "s3ds_lens_coating",
+    apparent_field_tangent = "s3ds_apparent_field_tangent",
+    bitmap_field_tangent = "s3ds_bitmap_field_tangent",
+}
 
 local function typed_table(token, key, item, weapon_id, scope_sec, diagnostic_scope, scope_hint,
     weap_sec, zoom_type, optics, aux, lens, objective_mm, objective_source,
     hybrid_reflex, hybrid_authored, hybrid_source)
-    local values = optics.values
-    local sources = optics.sources
     local reticle_type, reticle_section, reticle_file, reticle_kind =
         read_3dss_num_info(item, scope_sec, weap_sec, "s3ds_reticle_type", scope_hint)
     local reticle_source = reticle_type ~= nil
         and source_text(reticle_kind, reticle_section, reticle_file, "s3ds_reticle_type")
         or "engine_default:s3ds_reticle_type"
+    -- a display's fixed panel comes from its spec optic_class or profile line (pip_optic_profile)
+    local eye_coupling = optics.eye_coupling
+    local eye_coupling_source = optics.eye_coupling_source
     local config = {
-        schema_version = 3,
         context_token = token,
         context = key,
         weapon = weap_sec or "",
         weapon_id = weapon_id or 0,
-        identity_source = scope_sec and "engine:CWeapon.GetScopeName"
-            or (scope_hint and "legacy:permanent_scope" or "engine:none"),
+        identity_source = identity_source(scope_sec, scope_hint),
         zoom_type = zoom_type or 0,
         reticle_type = reticle_type or 0,
         profile_id = optics.profile or "default",
         middle_grey = aux.middle_grey,
         adapt_speed = aux.adapt_speed,
         convergence_limit_m = aux.convergence_limit_m,
-        tunneling_parallax = values.s3ds_tunneling_parallax,
-        tunneling_min = values.s3ds_tunneling_min,
-        tunneling_max = values.s3ds_tunneling_max,
-        tunneling_softness = values.s3ds_tunneling_softness,
-        tracking_speed = values.s3ds_eye_tracking_speed,
-        tracking_accel_mm_s2 = values.s3ds_eye_tracking_accel_mm_s2,
-        tracking_limit_mm = values.s3ds_eye_tracking_limit_mm,
-        eye_relief_low_mm = values.s3ds_eye_relief_low_mm,
-        eye_relief_high_mm = values.s3ds_eye_relief_high_mm,
-        exit_pupil_low_mm = values.s3ds_exit_pupil_low_mm,
-        exit_pupil_high_mm = values.s3ds_exit_pupil_high_mm,
-        pupil_parity = values.s3ds_pupil_parity,
-        pupil_field_low = values.s3ds_pupil_field_low,
-        pupil_field_high = values.s3ds_pupil_field_high,
-        transmission = values.s3ds_transmission,
-        twilight_strength = values.s3ds_twilight_strength,
-        eye_coupling = optics.eye_coupling,
+        eye_coupling = eye_coupling,
         reticle_illum = optics.reticle_illum,
         sources = {
             reticle_type = reticle_source,
             middle_grey = aux.middle_grey_source,
             adapt_speed = aux.adapt_speed_source,
             convergence_limit_m = aux.convergence_source,
-            tunneling_parallax = sources.s3ds_tunneling_parallax,
-            tunneling_min = sources.s3ds_tunneling_min,
-            tunneling_max = sources.s3ds_tunneling_max,
-            tunneling_softness = sources.s3ds_tunneling_softness,
-            tracking_speed = sources.s3ds_eye_tracking_speed,
-            tracking_accel_mm_s2 = sources.s3ds_eye_tracking_accel_mm_s2,
-            tracking_limit_mm = sources.s3ds_eye_tracking_limit_mm,
-            eye_relief_low_mm = sources.s3ds_eye_relief_low_mm,
-            eye_relief_high_mm = sources.s3ds_eye_relief_high_mm,
-            exit_pupil_low_mm = sources.s3ds_exit_pupil_low_mm,
-            exit_pupil_high_mm = sources.s3ds_exit_pupil_high_mm,
-            pupil_parity = sources.s3ds_pupil_parity,
-            pupil_field_low = sources.s3ds_pupil_field_low,
-            pupil_field_high = sources.s3ds_pupil_field_high,
-            transmission = sources.s3ds_transmission,
-            twilight_strength = sources.s3ds_twilight_strength,
-            eye_coupling = optics.eye_coupling_source,
+            eye_coupling = eye_coupling_source,
             reticle_illum = optics.reticle_illum_source,
         },
     }
+    for field, profile_key in pairs(PROFILE_FIELDS) do
+        config[field] = optics.values[profile_key]
+        config.sources[field] = optics.sources[profile_key]
+    end
     if scope_sec and scope_sec ~= "" then
         config.scope = scope_sec
     end
@@ -763,7 +600,7 @@ local function typed_table(token, key, item, weapon_id, scope_sec, diagnostic_sc
         config.sources.magnification_mode = optics.magnification_source
         config.sources.magnifications = optics.magnification_source
     end
-    if api_hybrid_reflex and hybrid_authored then
+    if hybrid_authored then
         config.hybrid_reflex = hybrid_reflex == true
         config.sources.hybrid_reflex = hybrid_source
     end
@@ -789,22 +626,15 @@ local function workbench_epoch()
     return (ok and type(value) == "number") and value or 0
 end
 
-local function try_push(expected_key, expected_token, expected_route)
+local function try_push(expected_token)
     local item, weapon, weapon_id, scope_sec, diagnostic_scope, scope_hint,
         weap_sec, zoom_type, key = aim_context()
     if not item then
         return PUSH_DONE
     end
-    if key ~= expected_key or key ~= active_key or expected_token ~= active_token
-        or expected_route ~= active_route then
-        printf("[SVP-PUSH] stale retry stopped expected=%s current=%s token=%s active=%s",
-            expected_key or "none", key or "none", tostring(expected_token or 0),
-            tostring(active_token or 0))
-        return PUSH_DONE
-    end
 
     local optics = pip_optic_profile.resolve(scope_sec, weap_sec, scope_hint)
-    if expected_route == "typed" and optics.field_error then
+    if optics.field_error then
         printf("![SVP-CONFIG] profile rejected context=%s error=%s",
             key, tostring(optics.field_error))
         return PUSH_DONE
@@ -814,57 +644,48 @@ local function try_push(expected_key, expected_token, expected_route)
         read_3dss_bool_info(item, scope_sec, weap_sec, "svp_hybrid_reflex", scope_hint)
     local objective_mm, objective_source, objective_error =
         resolve_objective_mm(scope_sec, weap_sec, scope_hint)
-    if expected_route == "typed" and objective_error then
+    if objective_error then
         printf("![SVP-CONFIG] profile rejected context=%s error=%s",
             key, tostring(objective_error))
         return PUSH_DONE
     end
     local landed, lens, lens_error = resolve_lens(scope_sec, weap_sec, scope_hint)
-    if expected_route == "typed" and lens_error then
+    if lens_error then
         printf("![SVP-CONFIG] profile rejected context=%s error=%s",
             key, tostring(lens_error))
         return PUSH_DONE
     end
-    if expected_route ~= "typed" and not landed
-        and not objective_optional(scope_sec, weap_sec, zoom_type, scope_hint) then
-        return PUSH_RETRY
+    local config = typed_table(expected_token, key, item, weapon_id, scope_sec,
+        diagnostic_scope, scope_hint, weap_sec, zoom_type, optics, aux, lens,
+        objective_mm, objective_source, hybrid_reflex, hybrid_authored, hybrid_source)
+    config = workbench_overlay(config)
+    local ok, accepted = pcall(api_apply, config.context_token, config)
+    if not ok or type(accepted) ~= "table" or accepted.ok ~= true then
+        printf("![SVP-CONFIG] apply failed route=typed token=%s context=%s call=%s code=%s message=%s",
+            tostring(expected_token), key, tostring(ok),
+            type(accepted) == "table" and tostring(accepted.code) or "call_failed",
+            type(accepted) == "table" and tostring(accepted.message) or tostring(accepted))
+        local code = type(accepted) == "table" and accepted.code or nil
+        -- these fail only on a stale session, context or base: this token can never apply again,
+        -- so route_update begins a new context on its next tick
+        if code == "stale_token" or code == "identity_mismatch" or code == "inactive"
+            or code == "publication_failed" then
+            return PUSH_RESTART
+        end
+        -- validation codes and exceptions are deterministic, the same table fails the same way
+        return PUSH_DONE
     end
-    if expected_route ~= "typed" then
-        materialize_legacy_console(optics, aux, lens, objective_mm)
-    else
-        local config = typed_table(expected_token, key, item, weapon_id, scope_sec,
-            diagnostic_scope, scope_hint, weap_sec, zoom_type, optics, aux, lens,
-            objective_mm, objective_source, hybrid_reflex, hybrid_authored, hybrid_source)
-        config = workbench_overlay(config)
-        local ok, accepted = pcall(api_apply, config.context_token, config)
-        if not ok or type(accepted) ~= "table" or accepted.ok ~= true then
-            printf("![SVP-CONFIG] apply failed route=%s token=%s context=%s call=%s code=%s message=%s",
-                expected_route, tostring(expected_token), key, tostring(ok),
-                type(accepted) == "table" and tostring(accepted.code) or "call_failed",
-                type(accepted) == "table" and tostring(accepted.message) or tostring(accepted))
-            local code = type(accepted) == "table" and accepted.code or nil
-            if code == "stale_token" or code == "identity_mismatch" then
-                return PUSH_RESTART
-            end
-            -- validation codes are deterministic, a retry would fail the same way
-            if code and code ~= "inactive" and code ~= "publication_failed"
-                and code ~= "exception" then
-                return PUSH_DONE
-            end
-            return PUSH_RETRY
-        end
-        active_generation = accepted.config_generation
-        active_profile_fingerprint = accepted.profile_fingerprint
-        if not landed and get_console():get_integer("r__svp_diag") > 0 then
-            printf("[SVP-PUSH] typed objective=engine_fallback key=%s token=%s",
-                key, tostring(expected_token or 0))
-        end
+    active_generation = accepted.config_generation
+    active_profile_fingerprint = accepted.profile_fingerprint
+    if not landed and get_console():get_integer("r__svp_diag") > 0 then
+        printf("[SVP-PUSH] typed objective=engine_fallback key=%s token=%s",
+            key, tostring(expected_token or 0))
     end
 
     log_optic(item, weapon, scope_sec, diagnostic_scope, scope_hint, weap_sec, zoom_type,
         key, optics, lens, objective_mm, objective_source,
-        hybrid_reflex, hybrid_authored, hybrid_source,
-        expected_route, expected_token)
+        hybrid_reflex, hybrid_authored, hybrid_source, expected_token)
+    SendScriptCallback("pip_optic_published", key, expected_token)
     return PUSH_DONE
 end
 
@@ -885,98 +706,38 @@ end
 local function forget_active()
     clear_token()
     active_key = nil
-    active_route = nil
-end
-
-local function clear_legacy_route(route)
-    if route == "legacy_console" then
-        exec_console_cmd("s3ds_middle_grey 0")
-        exec_console_cmd("s3ds_adapt_speed 0")
-    end
 end
 
 local function clear_offset()
-    RemoveTimeEvent(RETRY_EV, "retry")
-    local route = active_route
-    if route == "typed" then
-        clear_token()
-    else
-        active_token = nil
-        active_generation = nil
-        active_profile_fingerprint = nil
-    end
-    clear_legacy_route(route)
-    active_key = nil
-    active_route = nil
+    forget_active()
     last_diag_key = nil
     identity_diag_key = nil
 end
 
 local function push_offset(force)
-    RemoveTimeEvent(RETRY_EV, "retry")
     local item, _, weapon_id, scope_sec, diagnostic_scope, scope_hint,
         weap_sec, zoom_type, key = aim_context()
     if not item then
         return
     end
-    local route = select_route()
-    if force or active_key ~= key or active_route ~= route then
-        if active_route ~= route then
-            clear_legacy_route(active_route)
-        end
+    if force or active_key ~= key then
         forget_active()
         last_diag_key = nil
-        if route == "typed" then
-            local identity_source = scope_sec and "engine:CWeapon.GetScopeName"
-                or (scope_hint and "legacy:permanent_scope" or "engine:none")
-            local ok, token = pcall(api_begin, key, weap_sec or "", weapon_id or 0, scope_sec or "",
-                zoom_type or 0, identity_source, diagnostic_scope or "")
-            if not ok or not token or token <= 0 then
-                printf("![SVP-CONFIG] begin failed context=%s call=%s token=%s",
-                    key, tostring(ok), tostring(token))
-                active_token = nil
-                return
-            end
-            active_token = token
+        local ok, token = pcall(api_begin, key, weap_sec or "", weapon_id or 0, scope_sec or "",
+            zoom_type or 0, identity_source(scope_sec, scope_hint), diagnostic_scope or "")
+        if not ok or not token or token <= 0 then
+            printf("![SVP-CONFIG] begin failed context=%s call=%s token=%s",
+                key, tostring(ok), tostring(token))
+            active_token = nil
+            return
         end
+        active_token = token
         active_key = key
-        active_route = route
     end
 
-    local token = active_token
-    local push_result = try_push(key, token, route)
-    if push_result == PUSH_DONE then
-        return
-    end
-    if push_result == PUSH_RESTART then
+    if try_push(active_token) == PUSH_RESTART then
         forget_active()
-        return
     end
-
-    printf("[SVP-PUSH] unresolved neutral, retrying key=%s token=%s",
-        key, tostring(token or 0))
-    local tries = 0
-    CreateTimeEvent(RETRY_EV, "retry", RETRY_STEP_S, function()
-        tries = tries + 1
-        local retry_result = try_push(key, token, route)
-        if retry_result == PUSH_DONE then
-            return true
-        end
-        if retry_result == PUSH_RESTART then
-            forget_active()
-            return true
-        end
-        if tries >= RETRY_MAX then
-            printf("![SVP-PUSH] unresolved after retry key=%s token=%s",
-                key, tostring(token or 0))
-            if route == "typed" then
-                forget_active()
-            end
-            return true
-        end
-        ResetTimeEvent(RETRY_EV, "retry", RETRY_STEP_S)
-        return false
-    end)
 end
 
 local function route_update()
@@ -987,48 +748,24 @@ local function route_update()
     next_reconcile_ms = now + RECONCILE_MS
 
     local mode = get_console():get_integer("r__svpscope")
-    local api = probe_typed_api() and 1 or 0
-    local epoch = 0
-    if api_supported then
-        local ok, value = pcall(api_route_epoch)
-        epoch = ok and value or 0
-    end
     local editor = workbench_epoch()
-    if last_mode == nil then
-        last_mode = mode
-        last_api = api
-        last_route_epoch = epoch
-        last_editor_epoch = editor
-    end
+    -- the engine drops the context on a viewport reset, begin a fresh one
+    local dropped = active_token ~= nil and not api_live(active_token)
 
-    if mode ~= last_mode or api ~= last_api or epoch ~= last_route_epoch then
+    if mode ~= last_mode or dropped then
         local previous_mode = last_mode
-        local previous_api = last_api
-        local previous_epoch = last_route_epoch
         local previous_editor = last_editor_epoch
         last_mode = mode
-        last_api = api
-        last_route_epoch = epoch
         last_editor_epoch = editor
-        RemoveTimeEvent(RETRY_EV, "retry")
-        clear_legacy_route(active_route)
         active_token = nil
         active_generation = nil
         active_profile_fingerprint = nil
         active_key = nil
-        active_route = nil
         last_diag_key = nil
-        printf("[SVP-CONFIG] route transition mode=%s>%s api=%s>%s epoch=%s>%s editor=%s>%s",
-            tostring(previous_mode), tostring(mode), tostring(previous_api), tostring(api),
-            tostring(previous_epoch), tostring(epoch),
+        printf("[SVP-CONFIG] route transition mode=%s>%s dropped=%s editor=%s>%s",
+            tostring(previous_mode), tostring(mode), tostring(dropped),
             tostring(previous_editor), tostring(editor))
-        if mode > 0 then
-            push_offset(true)
-        end
-        return
-    end
-
-    if mode <= 0 then
+        push_offset(true)
         return
     end
 
@@ -1042,79 +779,28 @@ local function route_update()
     end
 
     local item, _, _, _, _, _, _, _, key = aim_context()
-    local route = select_route()
-    if item and (key ~= active_key or route ~= active_route) then
+    if item and key ~= active_key then
         push_offset(true)
     elseif not item and active_key then
         clear_offset()
     end
 end
 
--- gamma zoom sound script seeds its wheel memo with the console fov
--- reseed with the live factor at zoom in so a clamped scroll stays silent
-local function seed_zoom_sound_memo()
-    if get_console():get_integer("r__svpscope") <= 0 then
-        return
-    end
-    local sounds = rawget(_G, "scope_zoom_sounds")
-    if type(sounds) ~= "table" or type(sounds.weapons) ~= "table"
-        or type(sounds.get_const_params) ~= "function" then
-        return
-    end
-    local item = db.actor and db.actor:active_item()
-    local weapon = item and item:cast_Weapon()
-    if not (item and weapon) then
-        return
-    end
-    -- a wheel scroll at the hip would seed the hip zoom factor
-    if not weapon:IsZoomed() then
-        return
-    end
-    local id = item:id()
-    local entry = sounds.weapons[id]
-    if not entry then
-        local ok, params = pcall(sounds.get_const_params, item:section())
-        if not ok or type(params) ~= "table" then
-            return
-        end
-        entry = params
-        sounds.weapons[id] = entry
-    end
-    entry.zoom = weapon:GetZoomFactor() or entry.zoom
-    if get_console():get_integer("r__svp_diag") > 0 then
-        printf("[SVP-SND] memo seed id=%s zoom=%s", tostring(id), tostring(entry.zoom))
-    end
-end
-
 function on_game_start()
-    if not get_console():get_string("scope_objective_lens_offset") then
-        printf("dev/svp exes not installed - extra scope features inert")
+    if not connect_typed_api() then
+        printf("the engine has no scope API: extra scope features are off")
         return
     end
-    probe_typed_api()
     last_mode = get_console():get_integer("r__svpscope")
-    last_api = api_supported and 1 or 0
-    if api_supported then
-        local ok, epoch = pcall(api_route_epoch)
-        last_route_epoch = ok and epoch or 0
-    else
-        last_route_epoch = 0
-    end
     last_editor_epoch = workbench_epoch()
     RegisterScriptCallback("actor_on_weapon_zoom_in", function()
         push_offset(false)
-        seed_zoom_sound_memo()
-    end)
-    -- reseed at every wheel event, the sound gate compares one tick later against a memo
-    -- that an analog glide leaves stale, so a clamped scroll at the floor stays silent
-    RegisterScriptCallback("on_mouse_wheel", function()
-        seed_zoom_sound_memo()
     end)
     RegisterScriptCallback("actor_on_weapon_zoom_type_changed", function()
         push_offset(false)
     end)
     RegisterScriptCallback("actor_on_weapon_zoom_out", function()
-        if select_route() == "typed" then push_offset(false) else clear_offset() end
+        push_offset(false)
     end)
     RegisterScriptCallback("actor_on_update", route_update)
 end

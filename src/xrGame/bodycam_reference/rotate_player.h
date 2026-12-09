@@ -5,21 +5,20 @@
 
 namespace BodycamReference
 {
-struct SequenceDeltaHistory
-{
-	float previousTime = 0, delta = 0;
-	bool valid = false;
-};
 struct RelevantSequenceSnapshot
 {
-	bool ignoreForRelevancy = false, looping = false;
-	float blendWeight = 0, accumulator = 0, effectiveSignedRate = 1;
+	bool ignoreForRelevancy = false;
+	bool looping = false;
+	float blendWeight = 0;
+	float accumulator = 0;
+	float effectiveSignedRate = 1;
 	std::optional<float> assetLength;
 	std::optional<SequenceDeltaHistory> history;
 };
 struct AutomaticSequenceResult
 {
-	bool canTake = false, wrapped = false;
+	bool canTake = false;
+	bool wrapped = false;
 	std::optional<float> timeOffset, remaining;
 	std::optional<unsigned> playerIndex;
 };
@@ -44,15 +43,21 @@ public:
 	double Rate() const { return rate_; }
 
 private:
-	bool left_ = false, right_ = false;
+	bool left_ = false;
+	bool right_ = false;
 	double rate_ = 1;
 };
 struct RotateSequenceState
 {
-	float accumulator = 0, blendWeight = 0, playRate = 0;
-	int previousIndex = kNoMarker, nextIndex = kNoMarker;
+	float accumulator = 0;
+	float blendWeight = 0;
+	float playRate = 0;
+	int previousIndex = kNoMarker;
+	int nextIndex = kNoMarker;
 	SequenceDeltaHistory history;
-	bool relevanceFlag = false, rateClampInitialized = false, looping = false;
+	bool relevanceFlag = false;
+	bool rateClampInitialized = false;
+	bool looping = false;
 };
 struct RotateSequenceRecord
 {

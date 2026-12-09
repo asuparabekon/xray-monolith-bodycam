@@ -21,39 +21,34 @@ float SmoothTime(float current, float target, float seconds, float dt)
 	return SmoothFloat(current, target, kTimeConstantsToSettle / seconds, dt);
 }
 
-// Critically damped spring, integrated in steps of at most 1/120 s.
-void UpdateArmPoseSpring(SVec3& current, SVec3& velocity, const SVec3& target, float response, float dt)
+// Critically damped spring, solved exactly for the frame: the same at any frame rate and stable at any setting. It runs
+// at default_hz when settle_time is default_settle, faster in proportion to a shorter settle time, and tension times faster.
+void UpdateArmPoseSpring(SVec3& current, SVec3& velocity, const SVec3& target, float settle_time, float default_settle,
+	float default_hz, float tension, float dt)
 {
-	const float clamped_dt = std::min(dt, kMaxSmoothingStep);
-	const float frequency = std::clamp(response * kArmSpringHzPerResponse, 1.0f, 6.0f);
-	const float omega = 2.f * kPi * frequency;
-	const float spring = omega * omega;
-	const float damper = 2.f * omega;
-	const int steps = std::max(1, static_cast<int>(std::ceil(clamped_dt * 120.f)));
-	const float step_dt = clamped_dt / static_cast<float>(steps);
-
-	for (int step = 0; step < steps; ++step)
+	const float omega = 2.f * kPi * default_hz * (default_settle / settle_time) * tension;
+	const float decay = std::exp(-omega * dt);
+	const auto solve = [&](float& position, float& speed, float goal)
 	{
-		velocity.x += ((target.x - current.x) * spring - velocity.x * damper) * step_dt;
-		velocity.y += ((target.y - current.y) * spring - velocity.y * damper) * step_dt;
-		velocity.z += ((target.z - current.z) * spring - velocity.z * damper) * step_dt;
-		current.x += velocity.x * step_dt;
-		current.y += velocity.y * step_dt;
-		current.z += velocity.z * step_dt;
-	}
+		const float offset = position - goal;
+		const float slope = speed + omega * offset;
+		position = goal + (offset + slope * dt) * decay;
+		speed = (speed - omega * slope * dt) * decay;
+	};
+	solve(current.x, velocity.x, target.x);
+	solve(current.y, velocity.y, target.y);
+	solve(current.z, velocity.z, target.z);
 }
 
 // Shared signals: smoothed mouse speed and movement intent.
 constexpr float kCrouchIntentScale = 0.45f;
 constexpr float kSprintIntentScale = 1.35f;
 
-// Half a turn per 30 fps frame: a snap of the aim cannot read as a faster throw.
-constexpr float kMaxMouseSpeed = 30.f * kPi;
-
 void UpdateInputSignals(const InputSignalSettings& settings, InputSignals& signals, const SimulationInput& input)
 {
-	const float safe_dt = std::max(input.dt, 1.f / 240.f);
-	if (!signals.mouse_aim_initialized)
+	// A frame without time (the engine gives pause and resume frames 0 or 2*EPS_S) has no speed: the look
+	// input it carries is taken as the new start, not divided by that time.
+	if (!signals.mouse_aim_initialized || input.dt < kEpsilon)
 	{
 		signals.mouse_aim_yaw = input.mouse_aim_yaw;
 		signals.mouse_aim_pitch = input.mouse_aim_pitch;
@@ -74,8 +69,8 @@ void UpdateInputSignals(const InputSignalSettings& settings, InputSignals& signa
 			signals.mouse_aim_yaw = SmoothAngle(previous_yaw, input.mouse_aim_yaw, settings.mouse_filter, input.dt);
 			signals.mouse_aim_pitch = SmoothAngle(previous_pitch, input.mouse_aim_pitch, settings.mouse_filter, input.dt);
 		}
-		signals.mouse_speed.Set(std::clamp(AngleDifference(signals.mouse_aim_yaw, previous_yaw) / safe_dt, -kMaxMouseSpeed, kMaxMouseSpeed),
-			std::clamp(AngleDifference(signals.mouse_aim_pitch, previous_pitch) / safe_dt, -kMaxMouseSpeed, kMaxMouseSpeed), 0.f);
+		signals.mouse_speed.Set(AngleDifference(signals.mouse_aim_yaw, previous_yaw) / input.dt,
+			AngleDifference(signals.mouse_aim_pitch, previous_pitch) / input.dt, 0.f);
 	}
 
 	SVec3 move_target;
@@ -310,7 +305,7 @@ void NotifyFireImpulseOfShot(
 	ClampVector(state.impulse_rot, settings.rot_cap);
 }
 
-// STALKER 2 style arm IK.
+// Arm Inverse Kinematics.
 // Mouse speeds (deg/s) that count as a full throw before the soft limit.
 constexpr float kYawThrowSpeed = 420.f;
 constexpr float kPitchThrowSpeed = 320.f;
@@ -333,7 +328,7 @@ float MouseThrow(float angular_speed, float full_scale_speed, float sensitivity)
 	return SoftLimit(angular_speed / full_scale_speed * sensitivity);
 }
 
-SVec3 LimitArmRotation(const SVec3& rotation, const Stalker2ArmSettings& settings)
+SVec3 LimitArmRotation(const SVec3& rotation, const ArmIkSettings& settings)
 {
 	SVec3 result;
 	result.Set(std::clamp(rotation.x, -settings.mouse_max_yaw, settings.mouse_max_yaw),
@@ -342,10 +337,28 @@ SVec3 LimitArmRotation(const SVec3& rotation, const Stalker2ArmSettings& setting
 	return result;
 }
 
+// A gun heavier than kArmIkReferenceMass answers slower, a lighter one faster.
+constexpr float kArmIkReferenceMass = 3.5f; // kg
+constexpr float kArmIkMinMassScale = .6f;
+constexpr float kArmIkMaxMassScale = 1.4f;
+
+float ArmIkTension(const ArmIkSettings& settings, const SimulationInput& input)
+{
+	float tension = Lerp(1.f, settings.ads_tension, input.ads_blend);
+	if (input.move_flags & smfSprint)
+		tension *= settings.sprint_tension;
+	if (settings.fatigue)
+		tension *= Lerp(settings.fatigue_tension, 1.f, std::clamp(input.stamina, 0.f, 1.f));
+	if (input.weapon_mass > kEpsilon)
+		tension *= std::clamp(std::pow(kArmIkReferenceMass / input.weapon_mass, .5f * settings.weight_influence), kArmIkMinMassScale,
+			kArmIkMaxMassScale);
+	return tension;
+}
+
 // The weapon and both hands turn as one controller: mouse movement rolls and
 // yaws it, vertical movement lets the arms follow, and walking adds authored
 // motion where the weapon's own animation has little.
-void UpdateStalker2Arm(const Stalker2ArmSettings& settings, Stalker2ArmState& state, const SimulationInput& input,
+void UpdateArmIk(const ArmIkSettings& settings, ArmIkState& state, const SimulationInput& input,
 	const InputSignals& signals, SimulationOutput& output)
 {
 	const float strength = settings.strength * settings.weight;
@@ -372,22 +385,26 @@ void UpdateStalker2Arm(const Stalker2ArmSettings& settings, Stalker2ArmState& st
 	wrist_rot_target.Set(
 		yaw_throw * settings.mouse_yaw * kMouseYawShare * mouse_weight, 0.f, -yaw_throw * settings.mouse_roll * mouse_weight);
 	wrist_rot_target = LimitArmRotation(wrist_rot_target, settings);
-	UpdateArmPoseSpring(state.wrist_rot, state.wrist_rot_vel, wrist_rot_target, settings.response, input.dt);
+	const float tension = ArmIkTension(settings, input);
+	UpdateArmPoseSpring(
+		state.wrist_rot, state.wrist_rot_vel, wrist_rot_target, settings.wrist_settle_time, kWristDefaultSettle, 20.f * .12f, tension, input.dt);
 
 	SVec3 arm_follow_target = wrist_rot_target;
 	arm_follow_target.Mul(settings.arm_follow_scale);
 	arm_follow_target.Add(0.f, pitch_throw * settings.mouse_pitch * mouse_weight, 0.f);
 	arm_follow_target = LimitArmRotation(arm_follow_target, settings);
-	UpdateArmPoseSpring(state.arm_follow_rot, state.arm_follow_rot_vel, arm_follow_target, settings.arm_follow_response, input.dt);
+	UpdateArmPoseSpring(
+		state.arm_follow_rot, state.arm_follow_rot_vel, arm_follow_target, settings.follow_settle_time, kFollowDefaultSettle, 1.f, tension, input.dt);
 
-	output.stalker2_arm_active =
+	output.arm_ik_active =
 		state.weight > kArmIdle || state.wrist_rot.Magnitude() > kArmIdle || state.arm_follow_rot.Magnitude() > kArmIdle;
-	output.stalker2_wrist_rot = state.wrist_rot;
-	output.stalker2_wrist_rot.Mul(DegToRad(1.f));
-	output.stalker2_arm_follow_rot = state.arm_follow_rot;
-	output.stalker2_arm_follow_rot.Mul(DegToRad(1.f));
-	output.stalker2_movement_weight = state.movement_weight * state.weight * settings.movement_strength * ads_scale;
-	output.stalker2_movement_response = settings.movement_response;
+	output.arm_ik_wrist_rot = state.wrist_rot;
+	output.arm_ik_wrist_rot.Mul(DegToRad(1.f));
+	output.arm_ik_follow_rot = state.arm_follow_rot;
+	output.arm_ik_follow_rot.Mul(DegToRad(1.f));
+	output.arm_ik_movement_weight = state.movement_weight * state.weight * settings.movement_strength * ads_scale;
+	output.arm_ik_movement_response = settings.movement_response;
+	output.arm_ik_tension = tension;
 }
 } // namespace
 
@@ -438,11 +455,9 @@ void SVec3::NormalizeSafe()
 
 float NormalizeAngle(float value)
 {
-	while (value > kPi)
-		value -= 2.f * kPi;
-	while (value < -kPi)
-		value += 2.f * kPi;
-	return value;
+	if (!std::isfinite(value))
+		return 0.f;
+	return std::remainder(value, 2.f * kPi);
 }
 
 float AngleDifference(float target, float current)
@@ -486,7 +501,7 @@ void UpdateSimulation(const SimulationSettings& settings, SimulationState& state
 	output.sprint_sway = UpdateSprintSway(settings.sprint, state.sprint, input);
 	const bool kick_active = UpdateFireImpulse(settings.fire, state.fire, input);
 	UpdateLowering(settings.lowering, state.lowering, input);
-	UpdateStalker2Arm(settings.stalker2_arm, state.stalker2_arm, input, state.signals, output);
+	UpdateArmIk(settings.arm_ik, state.arm_ik, input, state.signals, output);
 
 	// The viewmodel offset is the sum of the two features that move it.
 	output.lower_amount = state.lowering.amount;
@@ -514,7 +529,10 @@ AuthoredMotionGains CalculateAuthoredMotionGains(const AuthoredMotionMetrics& me
 {
 	// How far a weapon's own walk animation falls short of the motion the
 	// controller would otherwise add: 0 when it already has that much.
-	auto deficit = [](float authored, float wanted) { return std::clamp(1.f - authored / wanted, 0.f, 1.f); };
+	auto deficit = [](float authored, float wanted)
+	{
+		return std::clamp(1.f - authored / wanted, 0.f, 1.f);
+	};
 
 	const float lead_rotation_deficit = deficit(metrics.lead_rotation, DegToRad(2.f));
 	const float lead_translation_deficit = deficit(metrics.lead_translation, 0.012f);

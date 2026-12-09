@@ -17,7 +17,8 @@ public:
 	float fTimeTotal;
 	u32 dwBytesTotal;
 
-	WAVEFORMATEX m_wformat;
+	WAVEFORMATEX m_wformat; // what the cache holds: always kOutputRate
+	u32 m_file_rate; // the OGG's own rate: resampled to kOutputRate as it is decoded when it differs
 
 	float m_fBaseVolume;
 	float m_fMinDist;
@@ -26,12 +27,12 @@ public:
 	u32 m_uGameType;
 private:
 	void i_decompress_fr(OggVorbis_File* ovf, char* dest, u32 size);
-	bool LoadWave(LPCSTR name);
+	bool LoadWave(LPCSTR name, bool prefetch);
 public:
 	CSoundRender_Source();
 	~CSoundRender_Source();
 
-	void load(LPCSTR name);
+	bool load(LPCSTR name, bool prefetch = false);
 	void unload();
 	void decompress(u32 line, OggVorbis_File* ovf);
 

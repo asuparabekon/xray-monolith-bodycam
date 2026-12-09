@@ -270,8 +270,8 @@ void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector& vControlAccel, float& Ju
 			mstate_real |= mcSprint;
 		else
 			mstate_real &= ~mcSprint;
-		if ((bodycam_reference ? !BodycamReferenceSprintDirection() : !(mstate_real & mcFwd)) || mstate_real & (mcCrouch | mcClimb) || !isActorAccelerated(
-			mstate_wf, IsZoomAimingMode()))
+		if ((bodycam_reference ? !BodycamReferenceSprintDirection() : !(mstate_real & mcFwd)) || mstate_real & (mcCrouch | mcClimb) ||
+			!isActorAccelerated(mstate_wf, IsZoomAimingMode()))
 		{
 			mstate_real &= ~mcSprint;
 			if (!(mstate_real & (mcCrouch) && !(mstate_wf & mcCrouch)))

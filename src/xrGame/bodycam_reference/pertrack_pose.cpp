@@ -39,7 +39,9 @@ namespace
 {
 FloatQuaternion NormalizeStored(FloatQuaternion q, const RsqrtSeedTable& table)
 {
-	const float length = (q[2] * q[2] + q[0] * q[0]) + (q[3] * q[3] + q[1] * q[1]), half = length * .5f, seed = table.Estimate(length);
+	const float length = (q[2] * q[2] + q[0] * q[0]) + (q[3] * q[3] + q[1] * q[1]);
+	const float half = length * .5f;
+	const float seed = table.Estimate(length);
 	float n = (.5f - (seed * seed) * half) * seed + seed;
 	n = (.5f - (n * n) * half) * n + n;
 	for (float& value : q)
@@ -48,7 +50,8 @@ FloatQuaternion NormalizeStored(FloatQuaternion q, const RsqrtSeedTable& table)
 }
 FloatQuaternion BlendStored(const FloatQuaternion& a, const FloatQuaternion& b, float t)
 {
-	const float dot = (a[2] * b[2] + a[0] * b[0]) + (a[3] * b[3] + a[1] * b[1]), weight = (1.f - t) * (dot < 0 ? -1.f : 1.f);
+	const float dot = (a[2] * b[2] + a[0] * b[0]) + (a[3] * b[3] + a[1] * b[1]);
+	const float weight = (1.f - t) * (dot < 0 ? -1.f : 1.f);
 	FloatQuaternion out;
 	for (unsigned i = 0; i < 4; ++i)
 		out[i] = a[i] * weight + b[i] * t;
@@ -56,7 +59,10 @@ FloatQuaternion BlendStored(const FloatQuaternion& a, const FloatQuaternion& b, 
 }
 }
 PerTrackPose::PerTrackPose(double length, unsigned frames, std::vector<PerTrackBoneKeys> tracks, Policy policy)
-	: length_(length), frames_(frames), policy_(policy), tracks_(std::move(tracks))
+	: length_(length),
+	  frames_(frames),
+	  policy_(policy),
+	  tracks_(std::move(tracks))
 {
 	SequenceFrameContext(0, length_, 30, 1); // throws unless the length rounds to at least one 30 fps frame
 	const bool framesValid =
@@ -100,7 +106,8 @@ PerTrackPose::Selection PerTrackPose::Select(float r, unsigned count, const std:
 		return { last, last, 0 };
 	if (frames.empty())
 	{
-		const float position = r * float(last), floor = std::floor(position);
+		const float position = r * float(last);
+		const float floor = std::floor(position);
 		const unsigned first = std::min(unsigned(floor), last);
 		return { first, std::min(first + 1, last), position - floor };
 	}

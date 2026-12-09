@@ -5,7 +5,10 @@
 namespace BodycamReference
 {
 RecoilRig::RecoilRig(RecoilSetup setup, std::function<unsigned()> draw15, std::function<double()> unit)
-	: setup_(std::move(setup)), unit_(std::move(unit)), random_(std::move(draw15)), timeline_(setup_.hipCurves)
+	: setup_(std::move(setup)),
+	  unit_(std::move(unit)),
+	  random_(std::move(draw15)),
+	  timeline_(setup_.hipCurves)
 {
 	controller_.Configure(setup_.controller);
 	translation_.Configure(setup_.translation);
@@ -17,7 +20,8 @@ void RecoilRig::BeginShot(bool aiming, bool automatic)
 	gunPoseScale_ = policy_.GunPoseScale(aiming);
 	if (automatic)
 		translation_.SetAutoPushback();
-	const double horizontal = unit_(), vertical = unit_();
+	const double horizontal = unit_();
+	const double vertical = unit_();
 	controller_.Fire({ horizontal, vertical });
 	timeline_.SetCurves(aiming ? setup_.aimCurves : setup_.hipCurves);
 	fireSway_.HoldTargets(true);
@@ -46,9 +50,11 @@ void RecoilRig::GenerateTargets(bool aiming, bool capture)
 	const auto targets = random_.Targets(profile, timeline_.State().targets[0]);
 	timeline_.SetTargets(
 		{ targets.rotation[0], targets.rotation[1], targets.rotation[2], targets.location[0], targets.location[1], targets.location[2] });
-	const double pitch = random_.Unit(), yaw = random_.Unit();
+	const double pitch = random_.Unit();
+	const double yaw = random_.Unit();
 	sway_.Fire({ pitch, yaw }, aiming);
-	const double x = random_.Unit(), y = random_.Unit();
+	const double x = random_.Unit();
+	const double y = random_.Unit();
 	translation_.Fire({ x, y }, aiming);
 	fireSway_.Fire([this](float index) { return setup_.fireSwayCurve.Sample(index); });
 }

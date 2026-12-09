@@ -12,7 +12,8 @@ constexpr float kMinStepSeconds = 1e-4f;
 constexpr unsigned kInitialSlots = 10, kSlotGrowth = 5;
 // Past kRebaseAfter the clock and the sample times shift back by kRebaseOffset so float ages keep their precision.
 // The shift is exact for times in [kRebaseOffset / 2, 2 * kRebaseOffset], so ages below the limit are unchanged.
-constexpr float kRebaseAfter = 4096.f, kRebaseOffset = 2048.f;
+constexpr float kRebaseAfter = 4096.f;
+constexpr float kRebaseOffset = 2048.f;
 }
 BlendSpaceFir::BlendSpaceFir(float windowDuration, FirType type) : window_(windowDuration), type_(type)
 {
@@ -31,9 +32,12 @@ float BlendSpaceFir::Weight(float age) const
 	const float x = age / window_;
 	switch (type_)
 	{
-	case FirType::Average: return 1;
-	case FirType::Linear: return 1.f - x;
-	case FirType::Cubic: return 1.f - x * x * x;
+	case FirType::Average:
+		return 1;
+	case FirType::Linear:
+		return 1.f - x;
+	case FirType::Cubic:
+		return 1.f - x * x * x;
 	case FirType::EaseInOut:
 	{
 		const float centered = x - .5f;
@@ -87,7 +91,8 @@ float BlendSpaceFir::Update(float input, float deltaTime)
 	}
 	stackIndex_ = slot;
 	data_[slot] = { input, currentTime_ };
-	float sumWeight = 0, sumInput = 0;
+	float sumWeight = 0;
+	float sumInput = 0;
 	for (const auto& sample : data_)
 	{
 		if (!(sample.time > 0))

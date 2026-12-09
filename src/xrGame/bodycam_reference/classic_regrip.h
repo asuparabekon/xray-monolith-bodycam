@@ -1,7 +1,9 @@
 #pragma once
 #include "camera_presentation.h"
+#include "engine_basis.h"
 #include "skeleton_pose.h"
 #include "regrip_asset_bank.h"
+#include "regrip_actions.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -20,9 +22,8 @@ inline Matrix ClassicRegripCameraDelta(const Rotation& rotation)
 	LocalPose neutral, perturbed;
 	neutral.rotation = WorldCameraQuaternion({});
 	perturbed.rotation = WorldCameraQuaternion({}, rotation);
-	const Matrix cameraBasis{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 };
 	const auto relative = Multiply(InverseAffine(Compose(neutral)), Compose(perturbed));
-	return Multiply(Multiply(cameraBasis, relative), cameraBasis);
+	return Multiply(Multiply(kCameraBasis, relative), kCameraBasis);
 }
 
 // Scales each clip's weight by its intensity setting. Timing and random selection are untouched,
@@ -44,11 +45,16 @@ inline std::vector<RegripMontageSample> ScaleClassicRegripSamples(
 
 struct ClassicRegripInput
 {
-	std::uint32_t frame = 0;
 	double seconds = 0;
-	bool enabled = true, paused = false, aiming = false, magnified = false, firing = false;
+	bool enabled = true;
+	bool paused = false;
+	bool aiming = false;
+	bool magnified = false;
+	bool firing = false;
 	// An authored reload, check or inspect, item or NVG hands, or no usable rig.
 	bool authoredOwnsHands = false;
+	RegripAction authoredAction = RegripAction::Count;
+	RegripActionSettings actions{};
 };
 
 // Runs the Reference regrip events and clip scheduler from Classic's aim, sight and fire state.
@@ -63,11 +69,35 @@ public:
 	{
 		if (!std::isfinite(in.seconds) || in.seconds < 0)
 			throw std::invalid_argument("Classic regrip step must be finite and not negative");
-		if (in.paused || (frame_ && *frame_ == in.frame))
+		if (in.paused)
 			return samples_;
-		frame_ = in.frame;
-		worldTime_ += in.seconds;
+		if (policies_ && montages_)
+		{
+			bool changed = false;
+			for (unsigned i = 0; i < in.actions.size(); ++i)
+				changed = changed || (*policies_)[i].enabled != in.actions[i].enabled || (*policies_)[i].chance != in.actions[i].chance;
+			if (changed)
+			{
+				// Editing a policy discards queued work; existing clips blend out.
+				montages_->StopAll(kRegripBlendSeconds);
+				Reset(in.aiming, in.magnified, true);
+				pendingAction_ = RegripAction::Count;
+			}
+		}
+		policies_ = in.actions;
 		const bool blocked = !in.enabled || in.authoredOwnsHands;
+		// A semantic action is sampled once when its authored hand ownership ends.
+		// Other hand owners (NVG/item animations) cancel it, as does disabling regrip.
+		auto completed = RegripAction::Count;
+		if (!in.enabled)
+			pendingAction_ = RegripAction::Count;
+		else if (blocked)
+			pendingAction_ = in.authoredAction;
+		else
+		{
+			completed = pendingAction_;
+			pendingAction_ = RegripAction::Count;
+		}
 		if (initialized_ && blocked && blocked_)
 		{
 			// Still blocked: follow the aim and sight state so that the release requests nothing.
@@ -99,16 +129,20 @@ public:
 			if (blocked)
 				return samples_;
 		}
+		if (completed != RegripAction::Count && Admit(in, completed))
+			montages_->Events().Request();
 		if (in.aiming != aiming_)
-			montages_->Events().AimChanged(in.aiming);
-		if (in.magnified != magnified_)
+		{
+			montages_->Events().SeedAim(in.aiming);
+			if (Admit(in, in.aiming ? RegripAction::AimIn : RegripAction::AimOut))
+				montages_->Events().Request();
+		}
+		if (in.magnified != magnified_ && Admit(in, RegripAction::SightSwitch))
 			montages_->Events().Request(kSightSwitchDelaySeconds);
 		aiming_ = in.aiming;
 		magnified_ = in.magnified;
-		if (in.firing && !firing_)
-			montages_->Semi().Begin(worldTime_);
-		if (!in.firing && firing_)
-			montages_->Semi().End(false);
+		if (!in.firing && firing_ && Admit(in, RegripAction::Fire))
+			montages_->Events().RequestEndFire();
 		firing_ = in.firing;
 		samples_ = montages_->Update(in.seconds, true, false);
 		return samples_;
@@ -118,8 +152,13 @@ public:
 	std::uint64_t RandomDraws() const { return random_.Draws(); }
 
 private:
-	// A sight switch requests a regrip after this delay.
-	static constexpr double kSightSwitchDelaySeconds = .1;
+	bool Admit(const ClassicRegripInput& in, RegripAction action)
+	{
+		const auto& policy = in.actions[static_cast<unsigned>(action)];
+		// Endpoints consume no random draws; a rejected action cannot retry next frame.
+		return policy.enabled && std::isfinite(policy.chance) && policy.chance > 0.f &&
+			(policy.chance >= 1.f || random_.Unit() < policy.chance);
+	}
 	void Reset(bool aiming, bool magnified, bool keepFading = false)
 	{
 		auto fresh = std::make_unique<RegripMontages>(assets_.Durations(), random_);
@@ -136,9 +175,13 @@ private:
 	RecoilRandom random_;
 	const RegripAssetBank& assets_;
 	std::unique_ptr<RegripMontages> montages_;
-	std::optional<std::uint32_t> frame_;
-	bool initialized_ = false, aiming_ = false, magnified_ = false, firing_ = false, blocked_ = true;
-	double worldTime_ = 0;
+	bool initialized_ = false;
+	bool aiming_ = false;
+	bool magnified_ = false;
+	bool firing_ = false;
+	bool blocked_ = true;
+	RegripAction pendingAction_ = RegripAction::Count;
+	std::optional<RegripActionSettings> policies_;
 	std::vector<RegripMontageSample> samples_;
 };
 
@@ -149,10 +192,13 @@ class ClassicReferenceRegripPose
 public:
 	ClassicReferenceRegripPose(const std::vector<int>& parents, std::vector<LocalPose> neutral, unsigned head,
 		const Matrix& cameraFromSource, unsigned sourceGun, unsigned sourceWrist)
-		: neutral_(std::move(neutral)), layer_(parents, head), cameraFromSource_(cameraFromSource)
+		: neutral_(std::move(neutral)),
+		  layer_(parents, head),
+		  cameraFromSource_(cameraFromSource)
 	{
 		const SkeletonPose rig(parents, neutral_);
-		const auto gun = rig.Component(sourceGun), wrist = rig.Component(sourceWrist);
+		const auto gun = rig.Component(sourceGun);
+		const auto wrist = rig.Component(sourceWrist);
 		sourceWristToGun_ = { gun[12] - wrist[12], gun[13] - wrist[13], gun[14] - wrist[14] };
 	}
 	// From the source mesh frame, where regrip and recoil are evaluated, to the space of engineCamera.

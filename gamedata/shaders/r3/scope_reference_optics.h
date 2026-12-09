@@ -222,6 +222,11 @@ r6.w=(asuint(ref_f4(1.000000,1.000000,1.000000,1.000000)/asfloat(ref_u4(r6.w))))
 r6.w=(asuint(ref_f4(scope_reference_cb[4].y)*asfloat(ref_u4(r6.w))+ref_f4(1.000000))).w;
 // L172: mul r11.xyz, r6.wwww, r12.xyzx
 r11.xyz=(asuint(asfloat(ref_u4(r6.wwww))*asfloat(ref_u4(r12.xyzx)))).xyz;
+#ifdef SCOPE_REFERENCE_TUBE_COVERAGE
+// The existing interior attenuation is applied to the scene at L337/340,
+// before the independent eye-pupil apertures at L445.
+SCOPE_REFERENCE_TUBE_COVERAGE(1-saturate(asfloat(r11.xyz)));
+#endif
 // L173: mad r5.w, -r5.w, cb2[4].z, l(1.000000)
 r5.w=(asuint((-asfloat(ref_u4(r5.w)))*ref_f4(scope_reference_cb[4].z)+ref_f4(1.000000))).w;
 // L174: mul r7.w, r5.w, cb2[4].w
@@ -418,6 +423,9 @@ r7.xy=(asuint(asfloat(ref_u4(r2.zwzz))*ref_f4(0.800000,0.800000,0.000000,0.00000
 r7.xy=(asuint((-asfloat(ref_u4(r8.zwzz)))*ref_f4(scope_reference_cb[1].yyyy)+asfloat(ref_u4(r7.xyxx)))).xy;
 // L289: mad r7.xy, -r10.xyxx, cb2[2].xxxx, r7.xyxx
 r7.xy=(asuint((-asfloat(ref_u4(r10.xyxx)))*ref_f4(scope_reference_cb[2].xxxx)+asfloat(ref_u4(r7.xyxx)))).xy;
+#ifdef SCOPE_REFERENCE_IMAGE_BASES
+SCOPE_REFERENCE_IMAGE_BASES(asfloat(r6.xy),asfloat(r2.xy),asfloat(r7.xy));
+#endif
 #ifdef SCOPE_REFERENCE_IMAGE_SAMPLE
 SCOPE_REFERENCE_IMAGE_SAMPLE(sampleUv(2,asfloat(ref_u4(r6.xyxx)).xy));
 #endif

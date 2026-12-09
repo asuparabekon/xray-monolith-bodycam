@@ -429,6 +429,9 @@
     <ClInclude Include="svp_state.h">
       <Filter>RenderRef\Execution &amp; 3D\Device</Filter>
     </ClInclude>
+    <ClInclude Include="svp_optic_fields.h">
+      <Filter>RenderRef\Execution &amp; 3D\Device</Filter>
+    </ClInclude>
     <ClInclude Include="MonitorList.h">
       <Filter>RenderRef\Execution &amp; 3D\Device</Filter>
     </ClInclude>
@@ -506,6 +509,9 @@
     </ClInclude>
     <ClInclude Include="..\3rd party\discord\voice_manager.h">
       <Filter>Interfaces\Discord</Filter>
+    </ClInclude>
+    <ClInclude Include="steam_audio_debug.h">
+      <Filter>Interfaces\ImGui</Filter>
     </ClInclude>
     <ClInclude Include="imgui_base.h">
       <Filter>Interfaces\ImGui</Filter>
@@ -835,6 +841,9 @@
       <Filter>Interfaces\Discord</Filter>
     </ClCompile>
     <ClCompile Include="imgui_base.cpp">
+      <Filter>Interfaces\ImGui</Filter>
+    </ClCompile>
+    <ClCompile Include="steam_audio_debug.cpp">
       <Filter>Interfaces\ImGui</Filter>
     </ClCompile>
     <ClCompile Include="imgui_base_input.cpp">

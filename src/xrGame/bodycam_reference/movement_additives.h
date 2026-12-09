@@ -1,9 +1,12 @@
 #pragma once
 #include "additive_pose.h"
 #include "animation_blend.h"
+#include <array>
 #include <map>
 namespace BodycamReference
 {
+// The walking and idle additive curves, in channel order.
+constexpr std::array<const char*, 6> kIkCurveNames = { "IK_Pitch", "IK_Yaw", "IK_Roll", "IK_X", "IK_Y", "IK_Z" };
 struct WalkingCurveKey
 {
 	float time, value;
@@ -25,13 +28,19 @@ private:
 struct ProceduralAlphaState
 {
 	bool initialized = false;
-	float cached = 0, raw = 1, actual = 0;
+	float cached = 0;
+	float raw = 1;
+	float actual = 0;
 };
 struct WalkingAdditiveState
 {
-	float time = 0, layerWeight = 0;
+	float time = 0;
+	float layerWeight = 0;
 	std::uint64_t epoch = 0;
-	bool layerRelevant = false, playerUpdated = false, machineRelevant = false, inFlight = false;
+	bool layerRelevant = false;
+	bool playerUpdated = false;
+	bool machineRelevant = false;
+	bool inFlight = false;
 	std::map<unsigned, ProceduralAlphaState> alphas;
 	NamedCurves published, consumed;
 };
@@ -58,9 +67,10 @@ private:
 	MovementWalkCurves curves_;
 	WalkingStressAdapter stress_;
 	WalkingAdditiveState state_;
-	float locomotionRate_ = 1, locomotionWeight_ = 1, locomotionTarget_ = 1;
+	float locomotionRate_ = 1;
+	float locomotionWeight_ = 1;
+	float locomotionTarget_ = 1;
 	bool hasLocomotionSpeed_ = false;
 	std::array<TwoWayPoseState, 2> snapshots_{}; // Walking weight by Weight_Gait: [1] fades in over 0-1, [0] out over 1-2.
 };
-Matrix ApplyMovementAdditivesWalk(const Matrix&, const NamedCurves& consumed);
 }

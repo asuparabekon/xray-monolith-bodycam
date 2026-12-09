@@ -12,9 +12,7 @@ local zero_size = vector2():set(0, 0)
 local nav_row_size = vector2():set(0, 32)
 local preset_name_buffer_size = 64
 local preset_save_delay_ms = 500
-local preset_apply_guard_ms = 50
 local preset_save_due_time
-local preset_apply_guard_until = 0
 local preset_ini
 local user_presets
 local preset_auto_update = false
@@ -34,6 +32,7 @@ local engine_preset_balanced = 1
 local engine_preset_default = 2
 
 local red_orchestra_camera = {
+    camera_continuous_follow_enable = false,
     hip_camera_deadzone_yaw = 8,
     hip_camera_deadzone_pitch = 6,
     hip_camera_follow_speed = 0.1,
@@ -73,6 +72,7 @@ local builtin_presets = {
         name = "No ADS",
         engine_preset = engine_preset_default,
         values = {
+            camera_continuous_follow_enable = false,
             ads_camera_max_yaw_offset = 90,
             ads_camera_max_pitch_offset = 90,
         },
@@ -91,7 +91,17 @@ local builtin_presets = {
     },
 }
 
+local regrip_action_settings = {}
 local feature_tabs = {
+    {
+        name = "Mouse Smoothing",
+        toggle = { "mouse_smoothing_enable", "Enabled" },
+        sections = {
+            { name = "Classic Mouse Input", settings = {
+                { "mouse_smoothing_time_ms", "Response Time (ms)" },
+            } },
+        },
+    },
     {
         name = "Weapon Handling",
         sections = {
@@ -256,6 +266,18 @@ local feature_tabs = {
         },
     },
     {
+        name = "Movement Physics",
+        toggle = { "movement_physics_enable", "Enabled" },
+        sections = {
+            {
+                name = "Ground",
+                settings = {
+                    { "movement_physics_step_height", "Step Height", "%.2f m" },
+                },
+            },
+        },
+    },
+    {
         name = "Sprint Transition",
         toggle = { "sprint_transition_enable", "Enabled" },
         sections = {
@@ -270,45 +292,66 @@ local feature_tabs = {
         },
     },
     {
-        name = "STALKER 2 Style Arm IK",
-        toggle = { "stalker2_style_arm_ik_enable", "Enabled" },
+        name = "Arm Inverse Kinematics",
+        toggle = { "arm_ik_enable", "Enabled" },
         sections = {
             {
                 name = "Response",
                 settings = {
-                    { "stalker2_arm_ik_strength", "Overall Strength" },
-                    { "stalker2_arm_ik_ads_scale", "ADS Scale" },
+                    { "arm_ik_strength", "Overall Strength" },
+                    { "arm_ik_ads_scale", "ADS Scale" },
                 },
             },
             {
-                name = "Mouse Response",
+                name = "Mouse and Wrists",
                 settings = {
-                    { "stalker2_arm_ik_mouse_strength", "Mouse Strength" },
-                    { "stalker2_arm_ik_mouse_sensitivity", "Mouse Sensitivity" },
-                    { "mouse_smoothing_speed", "Mouse Input Smoothing" },
-                    { "stalker2_arm_ik_mouse_pitch", "Pitch Response" },
-                    { "stalker2_arm_ik_mouse_yaw", "Yaw Response" },
-                    { "stalker2_arm_ik_mouse_roll", "Roll Response" },
-                    { "stalker2_arm_ik_mouse_max_yaw", "Maximum Yaw" },
-                    { "stalker2_arm_ik_mouse_max_pitch", "Maximum Pitch" },
-                    { "stalker2_arm_ik_mouse_max_roll", "Maximum Roll" },
+                    { "arm_ik_mouse_strength", "Mouse Strength" },
+                    { "arm_ik_mouse_sensitivity", "Mouse Sensitivity" },
+                    { "arm_ik_mouse_pitch", "Pitch Response" },
+                    { "arm_ik_mouse_yaw", "Yaw Response" },
+                    { "arm_ik_mouse_roll", "Roll Response" },
+                    { "arm_ik_mouse_max_yaw", "Maximum Yaw", "%.1f deg" },
+                    { "arm_ik_mouse_max_pitch", "Maximum Pitch", "%.1f deg" },
+                    { "arm_ik_mouse_max_roll", "Maximum Roll", "%.1f deg" },
+                    { "arm_ik_wrist_settle_time", "Wrist Settle Time", "%.2f s" },
                 },
             },
             {
-                name = "Authored Movement Response",
+                name = "Arm Pitch Follow",
                 settings = {
-                    { "stalker2_arm_ik_movement_strength", "Movement Strength" },
-                    { "stalker2_arm_ik_movement_response", "Movement Response" },
-                    { "stalker2_arm_ik_slow_walk_scale", "Slow Walk Scale" },
-                    { "stalker2_arm_ik_wrist_scale", "Wrist Share" },
+                    { "arm_ik_follow_scale", "Follow Strength" },
+                    { "arm_ik_follow_settle_time", "Follow Settle Time", "%.2f s" },
                 },
             },
             {
-                name = "Arm Follow",
+                name = "Walking Motion",
                 settings = {
-                    { "stalker2_arm_ik_response", "Wrist Response" },
-                    { "stalker2_arm_ik_follow_response", "Arm Follow Response" },
-                    { "stalker2_arm_ik_follow_scale", "Arm Follow Strength" },
+                    { "arm_ik_movement_strength", "Movement Strength" },
+                    { "arm_ik_movement_response", "Movement Response" },
+                    { "arm_ik_slow_walk_scale", "Slow Walk Scale" },
+                    { "arm_ik_wrist_scale", "Wrist Share" },
+                },
+            },
+            {
+                name = "Arm Chain",
+                settings = {
+                    { "arm_ik_chain_enable", "Soft Arm Chain" },
+                    { "arm_ik_body_follow", "Shoulder Follow" },
+                    { "arm_ik_shoulder_settle_time", "Shoulder Settle Time", "%.2f s" },
+                    { "arm_ik_shoulder_bounce", "Shoulder Bounce", "%.0f %%" },
+                    { "arm_ik_shrug_max", "Maximum Shrug", "%.1f deg" },
+                    { "arm_ik_reach_softness", "Reach Softness", "%.1f cm" },
+                },
+            },
+            {
+                name = "Advanced",
+                advanced = true,
+                settings = {
+                    { "arm_ik_ads_tension", "Faster While Aiming", "x%.2f" },
+                    { "arm_ik_sprint_tension", "Speed While Sprinting", "x%.2f" },
+                    { "arm_ik_weight_influence", "Weapon Weight Effect" },
+                    { "arm_ik_fatigue_enable", "Tiredness Loosens Arms" },
+                    { "arm_ik_fatigue_tension", "Speed When Exhausted", "x%.2f" },
                 },
             },
         },
@@ -365,12 +408,65 @@ local feature_tabs = {
         toggle = { "classic_regrip_enable", "Enabled" },
         sections = {
             {
+                name = "Actions",
+                settings = regrip_action_settings,
+            },
+            {
                 name = "Variations",
                 settings = {
                     { "classic_regrip_1_intensity", "Variation 1 Intensity" },
                     { "classic_regrip_2_intensity", "Variation 2 Intensity" },
                     { "classic_regrip_3_intensity", "Variation 3 Intensity" },
                     { "classic_regrip_4_intensity", "Variation 4 Intensity" },
+                },
+            },
+        },
+    },
+    {
+        name = "NPCs",
+        toggle = { "npc_enable", "Enabled" },
+        sections = {
+            {
+                name = "All Rules",
+                settings = {
+                    { "npc_match_player", "Match Player" },
+                    { "npc_strength", "Strength", "%.0f %%" },
+                    { "npc_rank_scale", "Rank Scale", "%.0f %%" },
+                },
+            },
+            {
+                name = "Aim Settle",
+                settings = {
+                    { "npc_aim_settle_enable", "Aim Settle" },
+                    { "npc_aim_settle_time", "Aim Settle Time", "%.2f s" },
+                    { "npc_turn_error", "Turn Error", "%.0f %%" },
+                },
+            },
+            {
+                name = "Raise and ADS Time",
+                settings = {
+                    { "npc_raise_enable", "Raise and ADS Time" },
+                    { "npc_sprint_exit_time", "Sprint-to-Fire Time", "%.2f s" },
+                },
+            },
+            {
+                name = "Recoil",
+                settings = {
+                    { "npc_recoil_enable", "Recoil" },
+                    { "npc_recoil_strength", "Recoil Strength", "%.0f %%" },
+                },
+            },
+            {
+                name = "Movement",
+                settings = {
+                    { "npc_movement_spread_enable", "Movement-linked Spread" },
+                },
+            },
+            {
+                name = "Reaction",
+                settings = {
+                    { "npc_reaction_enable", "Reaction Delay" },
+                    { "npc_reaction_time", "Reaction Time", "%.2f s" },
                 },
             },
         },
@@ -388,7 +484,7 @@ local diagnostics_sections = {
         name = "Layer Weights",
         settings = {
             { "vm_lowering_layer_weight", "Viewmodel Lowering Weight" },
-            { "stalker2_arm_ik_layer_weight", "STALKER 2 Arm IK Weight" },
+            { "arm_ik_layer_weight", "Arm IK Weight" },
         },
     },
 }
@@ -414,36 +510,51 @@ local binding_descriptions = {
     classic_recoil_hip_intensity = "Strength of Reference recoil at the hip. 0 removes it; 1 matches Reference. Blends with the ADS value as you aim.",
     classic_recoil_ads_intensity = "Strength of Reference recoil while aiming. 0 removes it; 1 matches Reference. Blends with the hip value as you aim.",
     classic_recoil_fire_impulse_share = "Share of the Fire Impulse kept while Reference recoil is on, so the two kicks do not stack. 0 leaves the whole kick to Reference recoil; 1 keeps the full Fire Impulse.",
-    classic_regrip_enable = "Shifts the gun and both hands together when you aim, switch sights or fire. Weapon animations keep control of the hands.",
-    directional_weapon_inertia_enable = "Lets the elbows settle after mouse movement without delaying the gun. Works alongside weapon inertia and STALKER 2 Style Arm IK.",
+    classic_regrip_enable = "Shifts the gun and both hands together for enabled actions. Reload, ammo-check and inspection regrips wait until the authored animation finishes. Each chance is sampled once per action; 0 never requests, 1 always requests.",
+    mouse_smoothing_enable = "Smooths mouse input in Classic, including reference-follow decoupling. Adds input delay; does not change sensitivity. Full Reference mode is unaffected.",
+    mouse_smoothing_time_ms = "Response time in milliseconds. Higher values soften jitter but delay aiming and stopping. Default 30.5 ms; 0 bypasses smoothing. Hip and ADS use the same filter.",
+    directional_weapon_inertia_enable = "Lets the elbows settle after mouse movement without delaying the gun. Works alongside weapon inertia and Arm Inverse Kinematics.",
     movement_linked_handling_enable = "Moves the weapon with your acceleration, stops and footsteps. Does not change movement speed or stamina.",
     vm_lowering_enable = "Lowers the weapon while you walk.",
-    stalker2_style_arm_ik_enable = "Adds wrist and arm motion that follows the mouse and your walking.",
+    arm_ik_enable = "Adds wrist and arm motion that follows the mouse and your walking. Camera Decoupling needs it to keep the arm ends off screen.",
     movement_inertia_enable = "Adds acceleration and deceleration time to player movement. Not applied while crouching, climbing, jumping or falling.",
     movement_inertia_disable_ads = "Turns movement inertia off while aiming down sights.",
+    movement_physics_enable = "Momentum for the player's body: small obstacles are stepped over without stopping, small drops are walked down and larger ones fallen with the speed kept. Stopping, air steering and jumping are unchanged. Movement speed, stamina, hit slowdown and Movement Inertia stay as the game and mods set them.",
+    movement_physics_step_height = "Height of an edge you step over without stopping, and of a drop you walk down without falling. A deeper drop is a fall, with your speed kept.",
     sprint_transition_enable = "Ties the weapon's sprint start to your real speed, so the sprint pose arrives when you reach sprint speed. Also enables the sprint camera sway below. Needs a firearm.",
     fire_impulse_enable = "Adds a viewmodel kick when a weapon fires.",
     vm_lowering_disable_in_combat = "Keeps the weapon raised after recent combat.",
-    stalker2_arm_ik_wrist_scale = "Share of the motion applied at the wrists.",
+    arm_ik_wrist_scale = "Share of the motion applied at the wrists.",
     vm_lowering_layer_weight = "Overall weight of viewmodel lowering. 0 removes it; 1 applies it fully.",
-    stalker2_arm_ik_layer_weight = "Overall weight of the arm IK. 0 removes it; 1 applies it fully.",
-    camera_decoupling_enable = "Lets the weapon lead while the camera follows through deadzones.",
-    stalker2_arm_ik_movement_strength = "Strength of wrist motion from walking.",
-    stalker2_arm_ik_movement_response = "Speed at which the walking wrist motion follows gait changes.",
-    stalker2_arm_ik_slow_walk_scale = "Share of the walking wrist motion kept during slow walk.",
-    stalker2_arm_ik_mouse_pitch = "Arm pitch at full mouse speed, in degrees. Negative reverses the direction.",
-    stalker2_arm_ik_mouse_yaw = "Wrist yaw at full mouse speed, in degrees. Negative reverses the direction.",
-    stalker2_arm_ik_mouse_roll = "Wrist roll at full mouse speed, in degrees. Negative reverses the direction.",
-    stalker2_arm_ik_ads_scale = "Share of the wrist and arm motion kept while aiming down sights.",
-    stalker2_arm_ik_mouse_strength = "Strength of wrist motion from mouse movement.",
-    stalker2_arm_ik_mouse_sensitivity = "Speed at which mouse movement reaches the wrist angle limits.",
-    stalker2_arm_ik_mouse_max_yaw = "Largest wrist yaw from mouse movement, in degrees.",
-    stalker2_arm_ik_mouse_max_pitch = "Largest wrist pitch from mouse movement, in degrees.",
-    stalker2_arm_ik_mouse_max_roll = "Largest wrist roll from mouse movement, in degrees.",
-    stalker2_arm_ik_strength = "Overall strength of the wrist and arm motion.",
-    stalker2_arm_ik_response = "Speed at which the wrists follow.",
-    stalker2_arm_ik_follow_response = "Speed at which the arms follow the weapon animation.",
-    stalker2_arm_ik_follow_scale = "Strength of the arm motion taken from the weapon animation.",
+    arm_ik_layer_weight = "Overall weight of the arm IK. 0 removes it; 1 applies it fully.",
+    camera_decoupling_enable = "Lets the weapon lead while the camera follows it.",
+    arm_ik_movement_strength = "Strength of wrist motion from walking.",
+    arm_ik_movement_response = "Speed at which the walking wrist motion follows gait changes.",
+    arm_ik_slow_walk_scale = "Share of the walking wrist motion kept during slow walk.",
+    arm_ik_mouse_pitch = "Arm pitch at full mouse speed, in degrees. Negative reverses the direction.",
+    arm_ik_mouse_yaw = "Wrist yaw at full mouse speed, in degrees. Negative reverses the direction.",
+    arm_ik_mouse_roll = "Wrist roll at full mouse speed, in degrees. Negative reverses the direction.",
+    arm_ik_ads_scale = "Share of the wrist and arm motion kept while aiming down sights.",
+    arm_ik_mouse_strength = "Strength of wrist motion from mouse movement.",
+    arm_ik_mouse_sensitivity = "Speed at which mouse movement reaches the wrist angle limits.",
+    arm_ik_mouse_max_yaw = "Largest wrist yaw from mouse movement, in degrees.",
+    arm_ik_mouse_max_pitch = "Largest wrist pitch from mouse movement, in degrees.",
+    arm_ik_mouse_max_roll = "Largest wrist roll from mouse movement, in degrees.",
+    arm_ik_strength = "Overall strength of the wrist and arm motion.",
+    arm_ik_follow_scale = "Strength of the arm motion taken from the weapon animation.",
+    arm_ik_wrist_settle_time = "How long the wrists take to come to rest after the mouse stops. Higher is slower and softer.",
+    arm_ik_follow_settle_time = "How long the arms' up and down follow takes to come to rest. Higher is slower and softer.",
+    arm_ik_chain_enable = "The shoulders follow the camera while the weapon leads and the collarbone helps when the arm is nearly straight, so the arm ends stay off screen.",
+    arm_ik_body_follow = "Share of the Camera Decoupling turn the shoulders follow. 1 keeps the arm ends off screen; lower values let the shoulders stay with the weapon.",
+    arm_ik_shrug_max = "Largest collarbone turn toward a hand the arm can barely reach, in degrees.",
+    arm_ik_shoulder_settle_time = "How long the shoulders take to catch up with the camera. Lower keeps the arm ends off screen on fast turns; higher is softer.",
+    arm_ik_shoulder_bounce = "How much the shoulders overshoot before coming to rest. 0 eases in without overshoot.",
+    arm_ik_ads_tension = "The wrists and shoulders settle this many times faster while aiming down sights.",
+    arm_ik_sprint_tension = "The wrists and shoulders settle this many times as fast while sprinting: below 1 is slower and looser.",
+    arm_ik_weight_influence = "How much a heavier weapon slows the wrists and shoulders and a lighter one speeds them up.",
+    arm_ik_fatigue_enable = "Low stamina loosens the arms: more sway, slower settling.",
+    arm_ik_fatigue_tension = "Wrist and shoulder settle speed at no stamina, as a share of the rested speed.",
+    arm_ik_reach_softness = "Centimetres before full reach where the collarbone starts to help, so the arm never locks straight.",
     vm_lowering_fire_suppression_time = "Seconds the weapon stays raised after firing.",
     vm_lowering_ads_release_time = "Seconds the weapon stays raised after leaving ADS.",
     vm_lowering_combat_suppression_time = "Seconds the weapon stays raised after combat.",
@@ -474,7 +585,6 @@ local binding_descriptions = {
     movement_stop_response = "Multiplier on Deceleration Time when you release all movement keys. Below 1 stops sooner; above 1 slides longer.",
     movement_sprint_speed_scale = "Divisor on Acceleration Time while sprinting. Above 1 reaches sprint speed sooner; below 1 later. Does not change sprint speed.",
     movement_camera_position_scale = "Distance the camera shifts with your movement.",
-    mouse_smoothing_speed = "Speed of the mouse filter behind the arm IK. Higher follows the mouse sooner. Reference follow bypasses it.",
     fire_impulse_ads_scale = "Multiplier on the kick while aiming down sights.",
     ads_camera_max_yaw_offset = "Largest horizontal angle between the ADS camera and the sight. With Reference follow, it limits only the position shift, not the camera angle.",
     ads_camera_max_pitch_offset = "Largest vertical angle between the ADS camera and the sight. With Reference follow, it limits only the position shift, not the camera angle.",
@@ -498,7 +608,22 @@ local binding_descriptions = {
     hip_camera_soft_follow_yaw = "Width of the horizontal transition between the hip-fire deadzone and full following.",
     hip_camera_soft_follow_pitch = "Width of the vertical transition between the hip-fire deadzone and full following.",
     hip_camera_inner_zone_response = "Share of mouse movement passed to the camera while the hip-fire aim is inside the deadzone.",
+    npc_enable = "NPCs play by the Classic rules: their aim settles after a turn, they raise the weapon before firing, recoil climbs over a burst, moving and turning spread their shots, and they react before the first shot. Each rule has its own switch below.",
+    npc_match_player = "Each rule uses the settings of the matching player feature while that feature is on: Camera Decoupling's hip follow for the aim settle, Sprint Transition for sprint-to-fire, and Reference recoil's intensity for recoil. With the player feature off, the rule uses its own value below.",
+    npc_strength = "Scales every NPC time and error. 0 % leaves the game's own NPC aim; 200 % doubles them.",
+    npc_rank_scale = "How much rank matters, from GAMMA's rank ratings. At 50 % a novice takes 1.5 times the times and errors, a legend 0.75 times.",
+    npc_aim_settle_enable = "The aim follows the target with a settle time instead of locking on, so the first shots after a turn miss and walk onto the target. Replaces the game's fine-aim lock-on, including GAMMA's hardcore AI aim; the head's turn speed still applies.",
+    npc_aim_settle_time = "Seconds the aim takes to come within 5 % of the target. Used when Match Player is off or Camera Decoupling is off.",
+    npc_turn_error = "Share of a turn to a new target that the aim starts short of it. The shortfall settles with the aim settle time.",
+    npc_raise_enable = "The first shot waits for the weapon's own aim blend time after a new target, a reload or a run; heavier weapons raise slower. NPCs do not fire while running.",
+    npc_sprint_exit_time = "Extra seconds after a run before an NPC fires. Used when Match Player is off or Sprint Transition is off.",
+    npc_recoil_enable = "Reference recoil kicks the NPC's aim per shot and climbs over a burst, in place of the game's NPC shot recoil.",
+    npc_recoil_strength = "Strength of NPC recoil. Used when Match Player is off or Reference recoil is off.",
+    npc_movement_spread_enable = "Speeding up, stopping and turning add to the NPC's spread, on top of the game's stance spread.",
+    npc_reaction_enable = "The first aimed shot at a new target waits for the reaction time.",
+    npc_reaction_time = "Seconds before the first aimed shot at a new target; Strength and Rank Scale scale it.",
 }
+
 for variation = 1, 4 do
     binding_descriptions["classic_regrip_" .. variation .. "_intensity"] = string.format(
         "Strength of regrip variation %d, for both gun and camera. 0 removes its motion; 1 is full strength. Does not change how often it is picked.",
@@ -531,11 +656,20 @@ local function load_bindings()
 
     bindings = {}
     for _, binding in ipairs(bodycam.get_bindings()) do
-        if string.sub(binding.name, 1, 10) ~= "reference_" and binding.name ~= "scope_effects_enable" then
+        if string.sub(binding.name, 1, 10) ~= "reference_" then
             binding.widget_id = "##" .. binding.name
             table.insert(bindings, binding)
             binding_by_name[binding.name] = binding
         end
+    end
+
+    for _, action in ipairs(bodycam.get_regrip_actions()) do
+        table.insert(regrip_action_settings, { action.enable, action.label })
+        table.insert(regrip_action_settings, { action.chance, action.label .. " chance" })
+        binding_descriptions[action.enable] =
+            "Allow this action to request a regrip. Authored animations finish first. The separate chance controls how often it happens."
+        binding_descriptions[action.chance] =
+            "Chance of one regrip per enabled action: 0 = 0%, 0.5 = 50%, 1 = 100%. Disabled actions never request one."
     end
 
     local matches_default = true
@@ -648,7 +782,7 @@ end
 
 local function load_user_presets()
     if user_presets then
-        return
+        return false
     end
     local ini = preset_storage()
     preset_auto_update = false
@@ -656,6 +790,7 @@ local function load_user_presets()
         preset_auto_update = ini:r_value(preset_index_section, "auto_update", 1, false)
     end
     user_presets = read_user_presets(ini)
+    return true
 end
 
 local function save_user_preset(preset)
@@ -669,10 +804,6 @@ local function save_user_preset(preset)
 end
 
 local function schedule_user_preset_save()
-    if time_global() < preset_apply_guard_until then
-        return
-    end
-
     if selected_preset.kind == "user" then
         if preset_auto_update then
             preset_save_due_time = time_global() + preset_save_delay_ms
@@ -701,7 +832,6 @@ local function apply_builtin_preset(preset)
     preserve_pending_user_preset()
     selected_preset = { kind = "builtin", id = preset.id, name = preset.name }
     preset_save_due_time = nil
-    preset_apply_guard_until = time_global() + preset_apply_guard_ms
     bodycam.apply_preset(preset.engine_preset)
     apply_binding_values(preset.values)
 end
@@ -778,9 +908,29 @@ local function apply_user_preset(preset)
         section = preset.section,
     }
     preset_save_due_time = nil
-    preset_apply_guard_until = time_global() + preset_apply_guard_ms
     bodycam.apply_preset(engine_preset_default)
     apply_binding_values(values)
+    local ini = preset_storage()
+    ini:w_value(preset_index_section, "selected", preset.id)
+    ini:save()
+end
+
+-- The Lua state is new after every load: the user preset applied last is selected again while its values are in use.
+local function restore_selected_preset()
+    local ini = preset_storage()
+    local preset = ini:section_exist(preset_index_section)
+        and find_user_preset(ini:r_value(preset_index_section, "selected", 0, ""))
+    local values = preset and read_user_preset_values(preset)
+    if not values then
+        return
+    end
+    for _, binding in ipairs(bindings) do
+        local value, saved = get_binding(binding), values[binding.name]
+        if binding.type == "bool" and value ~= saved or binding.type ~= "bool" and math.abs(value - saved) > 0.0001 then
+            return
+        end
+    end
+    selected_preset = preset
 end
 
 local function find_builtin_preset(id)
@@ -818,39 +968,6 @@ local function select_copy_source(kind, id, name)
     new_preset_source = { kind = kind, id = id, name = name }
 end
 
-local shared_options_section = "bodycam_shared_features"
--- The value the ini copy holds; nil until loaded.
-local scope_effects_saved = nil
-
--- The ini copy survives the stock exe dropping the bodycam cvars from user.ltx, which leaves the cvar at its
--- default (on). An off cvar can only come from user.ltx or the console, so it wins over the ini copy.
-local function load_shared_options()
-    if scope_effects_saved ~= nil then
-        return
-    end
-
-    scope_effects_saved = true
-    local ini = preset_storage()
-    if ini:line_exist(shared_options_section, "scope_effects_enable") then
-        scope_effects_saved = ini:r_value(shared_options_section, "scope_effects_enable", 1, true)
-        if bodycam.get_bool("scope_effects_enable", true) then
-            bodycam.set_bool("scope_effects_enable", scope_effects_saved)
-        end
-    end
-end
-
--- Writes every change of the cvar (menu, console or user.ltx) through to the ini copy.
-local function sync_shared_options()
-    load_shared_options()
-    local value = bodycam.get_bool("scope_effects_enable", true)
-    if value ~= scope_effects_saved then
-        scope_effects_saved = value
-        local ini = preset_storage()
-        ini:w_value(shared_options_section, "scope_effects_enable", value)
-        ini:save()
-    end
-end
-
 -- A tooltip sizes itself to its content, so wrapped text needs a set width.
 local tooltip_wrap_width = 430
 
@@ -867,18 +984,7 @@ local function show_tooltip(text)
     end
 end
 
-local function draw_scope_effects()
-    local changed, value = ImGui.Checkbox("Bodycam scope effects##scope_effects_enable",
-        bodycam.get_bool("scope_effects_enable", true))
-    show_tooltip("Draws the lens, tunnel, exit pupil, reflections and light ghosts in scopes. GAMMA still sets zoom and reticles.")
-    if changed then
-        bodycam.set_bool("scope_effects_enable", value)
-        sync_shared_options()
-    end
-end
-
 local function actor_on_update()
-    sync_shared_options()
     if preset_save_due_time and time_global() >= preset_save_due_time then
         save_user_preset(selected_preset)
     end
@@ -890,7 +996,7 @@ end
 
 local function show_binding_tooltip(binding)
     if ImGui.BeginItemTooltip() then
-        tooltip_text(binding_descriptions[binding.name])
+        tooltip_text(binding_descriptions[binding.name] or binding.name)
         ImGui.Separator()
         ImGui.TextDisabled("Console: " .. binding.console_name)
         if binding.type == "float" then
@@ -914,7 +1020,7 @@ local function float_format(binding)
     return "%.1f"
 end
 
-local function draw_binding(binding, label)
+local function draw_binding(binding, label, format)
     ImGui.TableNextRow(ImGuiTableRowFlags.None, 0)
     ImGui.TableSetColumnIndex(0)
     ImGui.Text(label)
@@ -926,8 +1032,9 @@ local function draw_binding(binding, label)
     if binding.type == "bool" then
         changed, value = ImGui.Checkbox(binding.widget_id, current)
     else
+        ImGui.SetNextItemWidth(-1)
         changed, value = ImGui.SliderFloat(binding.widget_id, current, binding.min, binding.max,
-            float_format(binding), ImGuiSliderFlags.None)
+            format or float_format(binding), ImGuiSliderFlags.None)
     end
     local reset = ImGui.IsItemClicked(ImGuiMouseButton.Right)
     show_binding_tooltip(binding)
@@ -950,7 +1057,7 @@ local function draw_settings_table(id, settings)
     for _, setting in ipairs(settings) do
         local binding = binding_by_name[setting[1]]
         if binding then
-            draw_binding(binding, setting[2])
+            draw_binding(binding, setting[2], setting[3])
         end
     end
     ImGui.EndTable()
@@ -1161,7 +1268,9 @@ local function draw_delete_preset_dialog()
 end
 
 local function draw_presets()
-    load_user_presets()
+    if load_user_presets() then
+        restore_selected_preset()
+    end
 
     ImGui.TextDisabled("PRESET")
     ImGui.SetNextItemWidth(320)
@@ -1256,9 +1365,16 @@ local function draw_sections(tab_id, sections)
                 ImGui.Spacing()
             end
             first = false
-            ImGui.TextDisabled(section.name)
-            ImGui.Spacing()
-            draw_settings_table("bodycam_" .. tab_id .. "_" .. section.name, section.settings)
+            local open = true
+            if section.advanced then
+                open = ImGui.CollapsingHeader(section.name .. "##bodycam_" .. tab_id .. "_advanced")
+            else
+                ImGui.TextDisabled(section.name)
+            end
+            if open then
+                ImGui.Spacing()
+                draw_settings_table("bodycam_" .. tab_id .. "_" .. section.name, section.settings)
+            end
         end
     end
 end
@@ -1346,27 +1462,18 @@ local function draw_selected_feature()
 end
 
 local function draw_bodycam_settings()
-    sync_shared_options()
-    draw_scope_effects()
-    ImGui.Separator()
-    ImGui.Spacing()
-    if not ImGui.BeginTable(
-        "bodycam_settings_layout",
-        2,
-        ImGuiTableFlags.BordersInnerV,
-        zero_size,
-        0) then
-        return
+    -- Each pane scrolls on its own, so the feature list stays in place; each feature keeps its own
+    -- scroll position.
+    local available = ImGui.GetContentRegionAvail()
+    if ImGui.BeginChild("bodycam_navigation", vector2():set(math.min(220, available.x * .3), 0), true) then
+        draw_navigation()
     end
-
-    ImGui.TableSetupColumn("Features", ImGuiTableColumnFlags.WidthFixed, 220, 0)
-    ImGui.TableSetupColumn("Options", ImGuiTableColumnFlags.WidthStretch, 0, 0)
-    ImGui.TableNextRow(ImGuiTableRowFlags.None, 0)
-    ImGui.TableSetColumnIndex(0)
-    draw_navigation()
-    ImGui.TableSetColumnIndex(1)
-    draw_selected_feature()
-    ImGui.EndTable()
+    ImGui.EndChild()
+    ImGui.SameLine()
+    if ImGui.BeginChild("bodycam_options_" .. selected_feature, zero_size, false) then
+        draw_selected_feature()
+    end
+    ImGui.EndChild()
 end
 
 local function render_bodycam_window()
@@ -1375,6 +1482,14 @@ local function render_bodycam_window()
     show_bodycam_window = visible
 
     if expanded then
+        -- Recover a window saved on a larger display: fit it, then keep it on screen.
+        local display, pos, size = ImGui.GetDisplaySize(), ImGui.GetWindowPos(), ImGui.GetWindowSize()
+        if size.x > display.x or size.y > display.y then
+            size = vector2():set(math.min(size.x, display.x), math.min(size.y, display.y))
+            ImGui.SetWindowSize(size, ImGuiCond.Always)
+        end
+        ImGui.SetWindowPos(vector2():set(math.max(0, math.min(pos.x, display.x - size.x)),
+            math.max(0, math.min(pos.y, display.y - size.y))), ImGuiCond.Always)
         load_bindings()
         draw_bodycam_settings()
     end
@@ -1389,6 +1504,7 @@ if ImGui and ImGui.Groups and ImGui.Groups.Main and ImGui.Groups.Mods then
     end)
 
     ImGui.Groups.Mods.Widget(function()
+        local _
         _, show_bodycam_window = ImGui.MenuItem("Bodycam", nil, show_bodycam_window, true)
     end)
 end

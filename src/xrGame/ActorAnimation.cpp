@@ -22,6 +22,7 @@
 #include "player_hud.h"
 #include "WeaponKnife.h"
 #include "Pda.h"
+#include "bodycam_settings.h"
 
 static const float y_spin0_factor = 0.0f;
 static const float y_spin1_factor = 0.4f;
@@ -412,10 +413,18 @@ void CActor::g_SetAnimation(u32 mstate_rl)
 		const SAnimState& brake = m_bodycam_brake.run ? ST->m_run : ST->m_walk;
 		switch (m_bodycam_brake.dir)
 		{
-		case Bodycam::BrakeDirection::Forward: M_legs = brake.legs_fwd; break;
-		case Bodycam::BrakeDirection::Back: M_legs = brake.legs_back; break;
-		case Bodycam::BrakeDirection::Left: M_legs = brake.legs_ls; break;
-		case Bodycam::BrakeDirection::Right: M_legs = brake.legs_rs; break;
+		case Bodycam::BrakeDirection::Forward:
+			M_legs = brake.legs_fwd;
+			break;
+		case Bodycam::BrakeDirection::Back:
+			M_legs = brake.legs_back;
+			break;
+		case Bodycam::BrakeDirection::Left:
+			M_legs = brake.legs_ls;
+			break;
+		case Bodycam::BrakeDirection::Right:
+			M_legs = brake.legs_rs;
+			break;
 		}
 		is_standing = true;
 	}
@@ -432,25 +441,37 @@ void CActor::g_SetAnimation(u32 mstate_rl)
 
 	if (this == Level().CurrentViewEntity())
 	{
+		// The Bodycam sprint notification already restarted the HUD clip
+		// selection this frame; scripts still hear every change.
 		const bool sprint_callback_sent = BodycamSprintHudChangedThisFrame();
+		const auto movement_changed_cb = [sprint_callback_sent](ACTOR_DEFS::EMoveCommand cmd)
+		{
+			if (sprint_callback_sent)
+				g_player_hud->BodycamNotifyScriptMovement(cmd);
+			else
+				g_player_hud->OnMovementChanged(cmd);
+		};
 
 		if (mstate_rl & mcAnyMove)
 		{
-			if (!sprint_callback_sent &&
-				(mstate_rl & mcCrouch) != (mstate_old & mcCrouch))
+			// Classic announces the sprint itself (BodycamUpdateMovement).
+			if (!Bodycam::ClassicActive() && (mstate_rl & mcSprint) != (mstate_old & mcSprint))
 			{
-				g_player_hud->OnMovementChanged(mcCrouch);
+				movement_changed_cb(mcSprint);
 			}
-			else if (!sprint_callback_sent &&
-				(mstate_rl & mcAccel) != (mstate_old & mcAccel) && !Actor()->IsZoomAimingMode())
+			else if ((mstate_rl & mcCrouch) != (mstate_old & mcCrouch))
 			{
-				g_player_hud->OnMovementChanged(mcAccel);
+				movement_changed_cb(mcCrouch);
+			}
+			else if ((mstate_rl & mcAccel) != (mstate_old & mcAccel) && !Actor()->IsZoomAimingMode())
+			{
+				movement_changed_cb(mcAccel);
 			}
 		}
 
 		const bool movement_changed = !!(mstate_old & mcAnyMove) != !!(mstate_rl & mcAnyMove);
-		if (movement_changed && !sprint_callback_sent)
-			g_player_hud->OnMovementChanged(mcAnyMove);
+		if (movement_changed)
+			movement_changed_cb(mcAnyMove);
 	};
 
 	//-----------------------------------------------------------------------

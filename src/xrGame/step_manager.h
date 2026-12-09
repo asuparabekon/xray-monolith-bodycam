@@ -26,13 +26,15 @@ class CStepManager
 		{
 		}
 
-		void play_next(SGameMtlPair* mtl_pair, CEntityAlive* object, float volume, bool b_hud_mode);
+		void play_next(SGameMtlPair* mtl_pair, CEntityAlive* object, float volume, bool b_hud_mode, Fvector position);
 	} m_step_sound;
 
 	u32 m_time_anim_started;
     u32 m_reference_phase_frame=u32(-1);
-    float m_reference_foot_phase=0, m_reference_leg_phase=0;
-    u8 m_reference_cycle=0, m_reference_contacts=0;
+    float m_reference_foot_phase=0;
+    float m_reference_leg_phase=0;
+    u8 m_reference_cycle=0;
+    u8 m_reference_contacts=0;
     bool m_reference_phase_valid=false;
     // The current leg animation is a looping two-leg cycle.
     bool has_stride() const;

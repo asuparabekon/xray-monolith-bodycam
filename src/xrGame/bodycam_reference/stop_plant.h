@@ -68,7 +68,8 @@ public:
 private:
 	struct Plant
 	{
-		GaitBlendList left{ GaitBlendList::Policy::LeftHip }, right{ GaitBlendList::Policy::RightHip };
+		GaitBlendList left{ GaitBlendList::Policy::LeftHip };
+		GaitBlendList right{ GaitBlendList::Policy::RightHip };
 		std::array<float, 4> desired{};
 		std::optional<std::array<float, 4>> weights;
 		bool layerRelevant = false;

@@ -3,16 +3,16 @@ namespace BodycamReference
 {
 LocomotionFrame::LocomotionFrame(const CyclePoseAssets& cycle, const UpperFrameAssets& upper, const PoseAssetBank& poses,
 	GroundedLocomotionProperties properties, GroundedRotationProperties rotation)
-	: upper_(cycle, upper, poses), properties_(std::move(properties)), rotation_(std::move(rotation))
+	: upper_(cycle, upper, poses),
+	  properties_(std::move(properties)),
+	  rotation_(std::move(rotation))
 {
 }
 LocomotionFrameResult LocomotionFrame::Update(
 	double delta, const LocomotionEssential& essential, double aiming, std::optional<double> aimYawRate, bool recordDiagnostics)
 {
 	const float dt = float(delta);
-	AnimationCurves prior;
-	for (const auto& e : upper_.PublishedCurves())
-		prior[e.name] = e.value;
+	const auto& prior = upper_.PriorCurves();
 	const auto gate = properties_.Update(dt, true, essential, prior);
 	const auto rotations = rotation_.Update(gate.movementValuesUpdate, essential);
 	rifle_.Update(essential.engineRifleGait.value_or(essential.gait), CurveValue(prior, "Weight_Gait"), aiming, dt);

@@ -27,6 +27,7 @@ struct SLensDetection
 	Fvector  eye_center;
 	Fvector  eye_normal;
 	float    eye_radius;
+	float    eye_recess; // housing lip height behind the eyepiece glass, toward the eye; 0 when flush
 	Fvector  obj_center;
 	float    obj_radius;
 	bool     has_objective;
@@ -86,7 +87,7 @@ public:
 	virtual u16 LL_VisibleBoneCount() = 0;
 
 	virtual ICF Fmatrix& _BCL LL_GetTransform(u16 bone_id) = 0;
-	virtual ICF Fmatrix& _BCL LL_GetTransform_safed(u16 bone_id) = 0;
+	virtual ICF Fmatrix _BCL LL_GetTransform_safed(u16 bone_id) = 0;
 	virtual ICF const Fmatrix& _BCL LL_GetTransform(u16 bone_id) const = 0;
 	virtual ICF void _BCL LL_GetBoneLocalPosition(u16 bone_id, Fvector& result) {}
 	virtual ICF void _BCL LL_GetBoneLocalTransform(u16 bone_id, Fmatrix& result) {}

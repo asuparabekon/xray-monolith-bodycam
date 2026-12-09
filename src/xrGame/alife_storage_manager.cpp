@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "../xrCore/perf_slow_event.h"
 #include "alife_storage_manager.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
@@ -45,7 +46,7 @@ CALifeStorageManager::~CALifeStorageManager()
 
 void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 	LPCSTR game_saves_path = FS.get_path("$game_saves$")->m_Path;
 
 	string_path save_name;
@@ -125,6 +126,7 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 
 void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR file_name)
 {
+    PERF_SCOPE("load_component", "save deserialize total");
 	//Alundaio: So we can get the fname to make our own custom save states
 #ifdef ENGINE_LUA_ALIFE_STORAGE_MANAGER_CALLBACKS
 	::luabind::functor<void> funct;
@@ -136,9 +138,15 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 	IReader source(buffer, buffer_size);
 	header().load(source);
 	time_manager().load(source);
-	spawns().load(source, file_name);
+	{
+		PERF_SCOPE("load_component", "spawn registry");
+		spawns().load(source, file_name);
+	}
 	graph().on_load();
-	objects().load(source);
+	{
+		PERF_SCOPE("load_component", "object deserialize");
+		objects().load(source);
+	}
 	spawns().remap_legacy(objects().objects());
 
 	VERIFY(can_register_objects());
@@ -146,6 +154,7 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 	CALifeObjectRegistry::OBJECT_REGISTRY::iterator B = objects().objects().begin();
 	CALifeObjectRegistry::OBJECT_REGISTRY::iterator E = objects().objects().end();
 	CALifeObjectRegistry::OBJECT_REGISTRY::iterator I;
+	{ PERF_SCOPE("load_component", "register saved objects");
 	for (I = B; I != E; ++I)
 	{
 		ALife::_OBJECT_ID id = (*I).second->ID;
@@ -154,12 +163,19 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 		register_object((*I).second, false);
 	}
 
-	registry().load(source);
+	}
+
+	{
+		PERF_SCOPE("load_component", "registry deserialize");
+		registry().load(source);
+	}
 
 	can_register_objects(true);
 
+	{ PERF_SCOPE("load_component", "saved objects on_register");
 	for (I = B; I != E; ++I)
 		(*I).second->on_register();
+	}
 
 	if (!g_pGameLevel)
 		return;
@@ -169,6 +185,8 @@ void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR fil
 
 bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 {
+	PROF_EVENT("CALifeStorageManager::load", PROF_CAT(IO));
+	PERF_SCOPE("load_component", "save load total");
 	LPCSTR game_saves_path = FS.get_path("$game_saves$")->m_Path;
 
 	string_path save_name;
@@ -214,16 +232,25 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 	g_pGamePersistent->LoadTitle();
 
 	unload();
-	reload(m_section);
+	{
+		PERF_SCOPE("load_component", "ALife reload");
+		reload(m_section);
+	}
 
 	u32 source_count = stream->r_u32();
 	void* source_data = xr_malloc(source_count);
-	rtc_decompress(source_data, source_count, stream->pointer(), stream->length() - 3 * sizeof(u32));
+	{
+		PERF_SCOPE("load_component", "save decompress");
+		rtc_decompress(source_data, source_count, stream->pointer(), stream->length() - 3 * sizeof(u32));
+	}
 	FS.r_close(stream);
 	load(source_data, source_count, file_name);
 	xr_free(source_data);
 
-	groups().on_after_game_load();
+	{
+		PERF_SCOPE("load_component", "groups after-load");
+		groups().on_after_game_load();
+	}
 
 	VERIFY(graph().actor());
 
@@ -234,7 +261,7 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
 
 void CALifeStorageManager::save(NET_Packet& net_packet)
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 	prepare_objects_for_save();
 
 	shared_str game_name;
@@ -244,7 +271,7 @@ void CALifeStorageManager::save(NET_Packet& net_packet)
 
 void CALifeStorageManager::prepare_objects_for_save()
 {
-	PROF_EVENT();
+	PROF_EVENT(PROF_CAT(IO));
 	Level().ClientSend();
 	Level().ClientSave();
 }

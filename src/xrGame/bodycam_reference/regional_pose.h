@@ -23,7 +23,8 @@ struct RegionalAssembly
 {
 	unsigned node = 0;
 	std::string input;
-	bool meshRotation = false, meshScale = false;
+	bool meshRotation = false;
+	bool meshScale = false;
 	std::vector<RegionalValue> weights;
 	std::vector<RegionalMaskEntry> mask;
 };
@@ -43,7 +44,7 @@ using RegionalStage = std::function<void(const std::string&, const PackedPose&)>
 class RegionalPose
 {
 public:
-	RegionalPose(RegionalManifest, std::vector<int> parents, std::vector<unsigned> compactToSkeleton);
+	RegionalPose(RegionalManifest, std::vector<int> parents);
 	RegionalOutput Evaluate(const PackedPose& baseLayer, const PackedPose& basePose, const PackedPose& overlay,
 		const NamedCurves& previousPublishedCurves, const RegionalStage& stage = {}) const;
 
@@ -51,5 +52,8 @@ private:
 	RegionalManifest manifest_;
 	std::vector<int> parents_;
 	std::vector<std::vector<RegionalMaskEntry>> masks_;
+	unsigned assemblyBase_ = 0;
+	// Region index read by each assembly layer, or the overlay and unknown markers of regional_pose.cpp.
+	std::vector<int> layerInputs_;
 };
 }

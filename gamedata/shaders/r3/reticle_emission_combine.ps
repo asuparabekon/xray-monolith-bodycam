@@ -10,7 +10,10 @@
 // show at the rim).
 #include "reticle_glow.h"
 #include "hdr10.h"
+#include "reticle_core.h"
 
+Texture2D s_reticle_fibre, s_fibre_tight, s_fibre_mid, s_fibre_wide;
+uniform float4 reticle_source_glow; // illumination strength, fibre strength, fibre tight sigma
 Texture2D s_reticle_emission; // cores (rgb, scene luminance)
 Texture2D s_glow_tight;       // the tight lobe, blurred along x at full size
 Texture2D s_glow_mid;         // the mid lobe, half size
@@ -37,31 +40,58 @@ float reticle_glow_exposure_of(float game)
 float4 main(p_screen I) : SV_TARGET
 {
 	const int2 px = reticle_glow_pixel(s_reticle_emission, I.tc0);
+	// no source within any lobe's reach: no core and no lobe here, the full sum returns 0 below too
+	bool tight_reached = true;
+	if (reticle_glow_maskp.x > 0.0)
+	{
+		const float4 m = s_glow_mask.Load(int3(px / 16, 0));
+		if (max(m.r, max(m.g, m.b)) <= 0.0)
+			return 0;
+		tight_reached = m.r > 0.0;
+	}
 	float3 glow = 0;
-	if (reticle_glow_weight.x > 0.0)
-		glow += reticle_glow_weight.x * reticle_glow_gauss(s_glow_tight, px, float2(0, 1), reticle_glow_tint.y);
-	if (reticle_glow_weight.y > 0.0)
-		glow += reticle_glow_weight.y * s_glow_mid.SampleLevel(smp_rtlinear, I.tc0, 0).rgb;
-	if (reticle_glow_weight.z > 0.0)
-		glow += reticle_glow_weight.z * s_glow_wide.SampleLevel(smp_rtlinear, I.tc0, 0).rgb;
+	if (reticle_source_glow.x > 0.0)
+	{
+		if (reticle_glow_weight.x > 0.0 && tight_reached)
+			glow += reticle_glow_weight.x * reticle_glow_gauss(s_glow_tight, px, float2(0, 1), reticle_glow_tint.y);
+		if (reticle_glow_weight.y > 0.0)
+			glow += reticle_glow_weight.y * s_glow_mid.SampleLevel(smp_rtlinear, I.tc0, 0).rgb;
+		if (reticle_glow_weight.z > 0.0)
+			glow += reticle_glow_weight.z * s_glow_wide.SampleLevel(smp_rtlinear, I.tc0, 0).rgb;
+		glow *= reticle_source_glow.x;
+	}
+
+	float3 fibre_glow = 0;
+	if (reticle_source_glow.y > 0.0)
+	{
+		if (reticle_glow_weight.x > 0.0 && tight_reached)
+			fibre_glow += reticle_glow_weight.x * reticle_glow_gauss(s_fibre_tight, px, float2(0, 1), reticle_source_glow.z);
+		if (reticle_glow_weight.y > 0.0)
+			fibre_glow += reticle_glow_weight.y * s_fibre_mid.SampleLevel(smp_rtlinear, I.tc0, 0).rgb;
+		if (reticle_glow_weight.z > 0.0)
+			fibre_glow += reticle_glow_weight.z * s_fibre_wide.SampleLevel(smp_rtlinear, I.tc0, 0).rgb;
+		glow += fibre_glow * reticle_source_glow.y;
+	}
+
 	// the glare a dark-adapted eye sees grows with its exposure, by a power of it
 	const float exposure = reticle_glow_exposure_of(max(s_tonemap.Load(int3(0, 0, 0)).x, 0.0));
-	const float3 emission = s_reticle_emission.Load(int3(px, 0)).rgb;
-	const float3 core = emission * exposure;
+	const float4 illumination = s_reticle_emission.Load(int3(px, 0));
+	const float4 fibre = s_reticle_fibre.Load(int3(px, 0));
+	const float3 emission = illumination.rgb + fibre.rgb;
+	// Coincident illumination and fibre emit through the same edge footprint.
+	const float coverage = saturate(max(illumination.a, fibre.a));
+	const float4 core = reticle_core_display(emission, coverage, exposure, reticle_glow_weight.w, HDR10_IS_ENABLED);
 	const float3 lobes = glow * pow(exposure, reticle_glow_tint.z);
 
-	const float core_peak = max(core.r, max(core.g, core.b));
+	const float core_level = core.a;
 	const float lobe_peak = max(lobes.r, max(lobes.g, lobes.b));
-	if (max(core_peak, lobe_peak) <= 1e-5)
+	if (max(core_level, lobe_peak) <= 1e-5)
 		return 0;
-	const float core_level = 1.0 - exp(-core_peak);
-	const float white = 1.0 - exp(-reticle_glow_weight.w * max(core_peak - 1.0, 0.0));
-	const float3 core_hue = core_peak > 0.0 ? lerp(core / core_peak, 1.0, white) : 0;
 	const float ceiling = max(reticle_glow_tint.w, 1e-3);
 	const float lobe_level = ceiling * (1.0 - exp(-lobe_peak / ceiling));
 	const float3 halo = lobe_peak > 0.0 ? lobes * (lobe_level / lobe_peak) : 0;
-	const float3 rgb = HDR10_IS_ENABLED ? core_peak * core_hue + halo
-		: 1.0 - (1.0 - core_level * core_hue) * (1.0 - halo);
+	const float3 rgb = HDR10_IS_ENABLED ? core.rgb + halo
+		: 1.0 - (1.0 - core.rgb) * (1.0 - halo);
 	if (reticle_glow_target.x > 0.5)
 	{
 		// As the installed night vision combine encodes a lit pixel (combine_1.ps): r the tone-mapped luminance x4,

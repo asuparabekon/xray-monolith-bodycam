@@ -3,6 +3,9 @@
 #include "IInputReceiver.h"
 #include "../Include/xrRender/ImGuiRender.h"
 
+// the engine's ImGui font (Hack-Regular, compressed TTF; the build disables ImGui's default font)
+ENGINE_API const char* GetCustomCompressedFontDataTTF(int* out_size);
+
 #define IMGUI_DISABLE_OBSOLETE_KEYIO
 struct ImGuiContext;
 struct ImFont;

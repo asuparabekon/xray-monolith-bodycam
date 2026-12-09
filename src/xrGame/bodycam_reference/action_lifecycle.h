@@ -27,10 +27,11 @@ enum class ReloadPhase
 // playback onto one action position. Engine playback is the only clock.
 class ActionLifecycle
 {
-	std::optional<std::pair<std::uint64_t, std::uint64_t>> admitted_;
 	ReloadPhase phase_ = ReloadPhase::None;
 	std::map<std::uint64_t, ReloadPhase> motionPhases_;
-	bool sequence_ = false, sampled_ = false, suppressLookDown_ = false;
+	bool sequence_ = false;
+	bool sampled_ = false;
+	bool suppressLookDown_ = false;
 	std::uint64_t motion_ = 0;
 	unsigned clip_ = 0;
 	double position_ = 0;
@@ -43,10 +44,6 @@ public:
 		unsigned clip;
 		bool suppressLookDown;
 	};
-	bool AlreadyAdmitted(std::uint64_t motion, std::uint64_t generation) const
-	{
-		return admitted_ && *admitted_ == std::make_pair(motion, generation);
-	}
 	void SetReloadPhase(ReloadPhase phase)
 	{
 		phase_ = phase;
@@ -58,9 +55,8 @@ public:
 	}
 	bool ReloadSequenceActive() const { return sequence_; }
 	void Reset() { *this = ActionLifecycle{}; }
-	Admission Admit(std::uint64_t motion, std::uint64_t generation, bool reload, unsigned clip, bool suppressLookDown)
+	Admission Admit(std::uint64_t motion, bool reload, unsigned clip, bool suppressLookDown)
 	{
-		admitted_ = std::make_pair(motion, generation);
 		if (phase_ != ReloadPhase::None && reload)
 		{
 			motionPhases_[motion] = phase_;
@@ -83,7 +79,8 @@ public:
 		const auto p = std::clamp(enginePosition, 0., 1.);
 		return phase == ReloadPhase::Open ? .5 * p : phase == ReloadPhase::Insert ? .5 : phase == ReloadPhase::Close ? .5 + .5 * p : p;
 	}
-	std::vector<ActionSample> Playback(std::vector<ActionSample> samples)
+	// Rewrites the engine's samples into the playback the clips use.
+	void Playback(std::vector<ActionSample>& samples)
 	{
 		float weight = 0;
 		const ActionSample* current = nullptr;
@@ -104,7 +101,7 @@ public:
 			}
 		}
 		if (!sequence_)
-			return samples;
+			return;
 		if (current)
 		{
 			position_ = current->seconds / current->duration;
@@ -120,7 +117,7 @@ public:
 		else if (sampled_)
 			weight_ = 1;
 		// One sample stands for the sequence, so clip swaps and zero-weight first samples do not end it.
-		return { { motion_, position_, 1, weight_ } };
+		samples.assign(1, { motion_, position_, 1, weight_ });
 	}
 };
 }

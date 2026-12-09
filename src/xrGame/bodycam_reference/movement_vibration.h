@@ -14,19 +14,26 @@ struct CameraPov
 };
 struct MovementVibrationInput
 {
-	double speed = 0, yawRate = 0, pitchRate = 0, tremor = 0;
+	double speed = 0;
+	double yawRate = 0;
+	double pitchRate = 0;
+	double tremor = 0;
 };
 struct VibrationRaw
 {
 	Rotation rotation;
-	float envelope = 0, scale = 0;
+	float envelope = 0;
+	float scale = 0;
 };
 struct VibrationState
 {
 	std::array<float, 7> phase{}; // z, y, x, roll, yaw, pitch, fov: RNG order.
-	float scale = .5f, elapsed = 0, inTime = 0;
+	float scale = .5f;
+	float elapsed = 0;
+	float inTime = 0;
 	bool blendingIn = true;
-	double intensity = 1, target = 0;
+	double intensity = 1;
+	double target = 0;
 	std::optional<VibrationRaw> raw;
 };
 double MovementVibrationTarget(const MovementVibrationInput&, double intensity);

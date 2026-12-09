@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "pch_script.h"
+#include "../xrCore/perf_slow_event.h"
 #include "ai_space.h"
 #include "script_engine.h"
 #include "script_binder.h"
@@ -80,7 +81,7 @@ void CScriptBinder::Load(LPCSTR section)
 
 void CScriptBinder::reload(LPCSTR section)
 {
-	PROF_EVENT("CScriptBinder::reload");
+	PROF_EVENT("CScriptBinder::reload", PROF_CAT(Script));
 #ifdef DEBUG_MEMORY_MANAGER
 	size_t									start = 0;
 	if (g_bMEMO)
@@ -134,7 +135,7 @@ void CScriptBinder::reload(LPCSTR section)
 
 BOOL CScriptBinder::net_Spawn(CSE_Abstract* DC)
 {
-	PROF_EVENT("CScriptBinder::net_Spawn");
+	PROF_EVENT("CScriptBinder::net_Spawn", PROF_CAT(Script));
 #ifdef DEBUG_MEMORY_MANAGER
 	size_t									start = 0;
 	if (g_bMEMO)
@@ -146,6 +147,8 @@ BOOL CScriptBinder::net_Spawn(CSE_Abstract* DC)
 	{
 		try
 		{
+            const shared_str perf_name = object->s_name;
+            PERF_SCOPE("script_binder_spawn", perf_name.c_str());
 			return ((BOOL)m_object->net_Spawn(object));
 		}
 		catch (...)
@@ -167,7 +170,7 @@ BOOL CScriptBinder::net_Spawn(CSE_Abstract* DC)
 
 void CScriptBinder::net_Destroy()
 {
-	PROF_EVENT("CScriptBinder::net_Destroy");
+	PROF_EVENT("CScriptBinder::net_Destroy", PROF_CAT(Script));
 	if (m_object)
 	{
 #ifdef _DEBUG
@@ -201,13 +204,25 @@ void CScriptBinder::set_object(CScriptBinderObject* object)
 	}
 }
 
+#if XRCORE_PROFILER == PROFILER_OPTICK
+// Binder updates since the level last tagged the count
+std::atomic<u32> g_prof_binder_updates = 0;
+#endif
+
 void CScriptBinder::shedule_Update(u32 time_delta)
 {
-	PROF_EVENT("CScriptBinder::shedule_Update");
+	PROF_EVENT("CScriptBinder::shedule_Update", PROF_CAT(Script));
+#if XRCORE_PROFILER == PROFILER_OPTICK
+	++g_prof_binder_updates;
+#endif
 	if (m_object)
 	{
 		try
 		{
+            shared_str perf_name;
+            if (perf_capture::enabled() && m_object->m_object)
+                perf_name = m_object->m_object->Name();
+            PERF_SCOPE("script_binder_update", perf_name.c_str());
 			m_object->shedule_Update(time_delta);
 		}
 		catch (...)
@@ -219,7 +234,7 @@ void CScriptBinder::shedule_Update(u32 time_delta)
 
 void CScriptBinder::save(NET_Packet& output_packet)
 {
-	PROF_EVENT("CScriptBinder::save");
+	PROF_EVENT("CScriptBinder::save", PROF_CAT(Script));
 	if (m_object)
 	{
 		try
@@ -235,7 +250,7 @@ void CScriptBinder::save(NET_Packet& output_packet)
 
 void CScriptBinder::load(IReader& input_packet)
 {
-	PROF_EVENT("CScriptBinder::load");
+	PROF_EVENT("CScriptBinder::load", PROF_CAT(Script));
 	if (m_object)
 	{
 		try
@@ -267,7 +282,7 @@ BOOL CScriptBinder::net_SaveRelevant()
 
 void CScriptBinder::net_Relcase(CObject* object)
 {
-	PROF_EVENT("CScriptBinder::net_Relcase");
+	PROF_EVENT("CScriptBinder::net_Relcase", PROF_CAT(Script));
 	CGameObject* game_object = smart_cast<CGameObject*>(object);
 	if (m_object && game_object)
 	{

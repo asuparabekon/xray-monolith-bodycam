@@ -121,8 +121,17 @@ using xr_weak_ptr = std::weak_ptr<T>;
 template<typename T>
 using xr_shared_ptr = std::shared_ptr<T>;
 
+struct xr_unique_deleter
+{
+	template<typename T>
+	void operator()(T* ptr) const
+	{
+		xr_special_free<std::is_polymorphic<T>::value, T>{}(ptr);
+	}
+};
+
 template<typename T>
-using xr_unique_ptr = std::unique_ptr<T, xr_special_free<false, T>>;
+using xr_unique_ptr = std::unique_ptr<T, xr_unique_deleter>;
 
 template <class T, class... Args>
 xr_shared_ptr<T> xr_make_shared(Args&&... args)
@@ -146,5 +155,5 @@ xr_unique_ptr<T> xr_make_unique(ARGS&&... args)
 {
 	void* TypeMem = Memory.mem_alloc(sizeof(T));
 	new (TypeMem)T(std::forward<ARGS>(args)...);
-	return xr_unique_ptr<T>(static_cast<T*>(TypeMem), xr_special_free<false, T>{});
+	return xr_unique_ptr<T>(static_cast<T*>(TypeMem), xr_unique_deleter{});
 }

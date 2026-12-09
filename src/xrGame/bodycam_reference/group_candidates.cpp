@@ -3,6 +3,11 @@
 #include <stdexcept>
 namespace BodycamReference
 {
+const char* CandidateEventName(CandidateEventKind kind)
+{
+	static const char* names[] = { "leader", "follower", "sequence-start-reset", "candidate-publication", "follower-pair-reset" };
+	return names[unsigned(kind)];
+}
 CandidateResult TickLocomotionCandidates(const LocomotionSyncGroup& current, const std::optional<LocomotionSyncGroup>& previous,
 	double deltaTime, std::map<std::string, MarkerState>& nodes, const CandidateTick& tick)
 {
@@ -11,7 +16,10 @@ CandidateResult TickLocomotionCandidates(const LocomotionSyncGroup& current, con
 	const float dt = float(deltaTime);
 	if (previous && !previous->preparation.records.empty() && previous->preparation.validNames.size() != 2)
 		throw std::invalid_argument("Unsupported: the previous sync group had no marker names");
-	const auto admitted = [&](const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
+	const auto admitted = [&](const std::string& name)
+	{
+		return std::find(names.begin(), names.end(), name) != names.end();
+	};
 	CandidateContext context;
 	context.validNames = names;
 	context.deltaTime = dt;
@@ -29,8 +37,8 @@ CandidateResult TickLocomotionCandidates(const LocomotionSyncGroup& current, con
 	const auto invoke = [&](unsigned index)
 	{
 		context = tick(records[index], context, nodes);
-		result.events.push_back({ context.follower ? "follower" : "leader", index, records[index].nodeMarkerIdentity, context.previousRatio,
-			context.currentRatio });
+		result.events.push_back({ context.follower ? CandidateEventKind::Follower : CandidateEventKind::Leader, index,
+			records[index].nodeMarkerIdentity, context.previousRatio, context.currentRatio });
 	};
 	for (unsigned i = 0; i < records.size(); ++i)
 	{
@@ -42,12 +50,12 @@ CandidateResult TickLocomotionCandidates(const LocomotionSyncGroup& current, con
 				r.assetIdentity != oldLeader->assetIdentity))
 		{
 			context.markers.start.reset();
-			result.events.push_back({ "sequence-start-reset", i, {}, {}, {} });
+			result.events.push_back({ CandidateEventKind::SequenceStartReset, i, {}, {}, {} });
 		}
 		context.markers.passed.clear();
 		invoke(i);
 		leaderIndex = i;
-		result.events.push_back({ "candidate-publication", i, {}, context.previousRatio, context.currentRatio });
+		result.events.push_back({ CandidateEventKind::CandidatePublication, i, {}, context.previousRatio, context.currentRatio });
 		if (context.markers.end)
 		{
 			leaderFound = true;
@@ -60,7 +68,7 @@ CandidateResult TickLocomotionCandidates(const LocomotionSyncGroup& current, con
 			auto& state = nodes.at(records[i].nodeMarkerIdentity);
 			state.previous.index = kNoMarker;
 			state.next.index = kNoMarker;
-			result.events.push_back({ "follower-pair-reset", i, {}, {}, {} });
+			result.events.push_back({ CandidateEventKind::FollowerPairReset, i, {}, {}, {} });
 		}
 	result.publication = { leaderIndex, context.previousRatio, context.currentRatio,
 		leaderFound ? std::optional<GroupMarkerContext>(context.markers) : std::nullopt };

@@ -148,7 +148,10 @@ BOOL CRenderTarget::compute_light_scissor(light* L, BOOL near_intersect, Irect& 
 	const float fw = float(Device.dwWidth);
 	const float fh = float(Device.dwHeight);
 
-	float x0 = flt_max, y0 = flt_max, x1 = -flt_max, y1 = -flt_max;
+	float x0 = flt_max;
+	float y0 = flt_max;
+	float x1 = -flt_max;
+	float y1 = -flt_max;
 	for (u32 c = 0; c < 8; ++c)
 	{
 		Fvector lp, p;

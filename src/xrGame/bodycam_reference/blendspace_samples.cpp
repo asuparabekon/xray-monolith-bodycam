@@ -1,5 +1,6 @@
 #include "blendspace_samples.h"
 #include "constants.h"
+#include "selection_sort.h"
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -7,7 +8,8 @@
 namespace BodycamReference
 {
 LocomotionGrid::LocomotionGrid(std::array<CookedGridPoint, 4> points, std::array<GridSequence, 4> sequences)
-	: points_(points), sequences_(std::move(sequences))
+	: points_(points),
+	  sequences_(std::move(sequences))
 {
 	std::set<std::string> identities;
 	for (const auto& s : sequences_)
@@ -22,8 +24,10 @@ std::vector<GridSample> LocomotionGrid::Samples(double x, double y) const
 {
 	x = x <= 0 ? 0 : std::min(x, 1.0);
 	y = y <= 0 ? 0 : std::min(y, 1.0);
-	const int ix = int(x), iy = int(y);
-	const double fx = x - ix, fy = y - iy;
+	const int ix = int(x);
+	const int iy = int(y);
+	const double fx = x - ix;
+	const double fy = y - iy;
 	const std::array<float, 4> weights = { float((1 - fy) * (1 - fx)), float((1 - fy) * fx), float((1 - fx) * fy), float(fy * fx) };
 	const std::array<int, 4> corners = { iy * 2 + ix, iy * 2 + ix + 1, (iy + 1) * 2 + ix, (iy + 1) * 2 + ix + 1 };
 	std::vector<GridSample> samples;
@@ -48,15 +52,7 @@ std::vector<GridSample> LocomotionGrid::Samples(double x, double y) const
 			found->weight = weights[i] * point.weights[lane] + found->weight;
 		}
 	}
-	// Descending by weight. The swaps decide the order of equal weights, so this is not a std::sort.
-	for (unsigned end = unsigned(samples.size()); end > 1; --end)
-	{
-		unsigned least = 0;
-		for (unsigned i = 1; i < end; ++i)
-			if (samples[i].weight < samples[least].weight)
-				least = i;
-		std::swap(samples[least], samples[end - 1]);
-	}
+	SortByDescendingWeight(samples, [](const GridSample& s) { return s.weight; });
 	float total = 0;
 	unsigned count = 0;
 	while (count < samples.size() && samples[count].weight >= kBlendEpsilon)

@@ -2,25 +2,140 @@
 #include "../xrRender/FBasicVisual.h"
 #include "../xrRender/SkeletonX.h"
 #include "svp_optics.h"
+#include "../xrRender/CHudInitializer.h"
 
 #if defined(USE_DX11)
 #include "r4_3dss_reticle.h"
 #include "svp_stats.h"
-u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
+
+// one reflex node as the objective camera sees it: the bounds pose for the selection and the near extent,
+// the draw pose, and whether the lens bone and owner tie it to the captured optic
+struct SSvpReflexNode
 {
+	Fmatrix refW;
+	Fvector world_center;
+	float world_radius = 0.f;
+	bool bone_visible = true;
+	bool related = false;
+	bool frozen = false;
+	const void* owner = nullptr;
+};
+
+template <typename Node>
+static void svp_reflex_node(Node& N, SSvpReflexNode& out)
+{
+	auto& vp = Device.m_SecondViewport;
+	CSkeletonX* sk = fast_dynamic_cast<CSkeletonX*>(N.pVisual);
+	BOOL snapshot_visible = TRUE;
+	out.bone_visible = !sk || (sk->SVP_BoneSnapshotVisible(snapshot_visible) ? !!snapshot_visible : sk->SVP_LensBoneVisible());
+	out.owner = sk ? sk->SVP_SkeletonOwner() : nullptr;
+	const bool root_match = !vp.svp_lens_root || N.pMatrix == vp.svp_lens_root;
+	const bool owner_match = vp.svp_lens_owner && out.owner && out.owner == vp.svp_lens_owner;
+	out.related = root_match || owner_match;
+
+	out.refW = *RImplementation.GMBase.svp_pose_of(N.pMatrix);
+	Fmatrix boundsW = out.refW;
+	Fmatrix latched_bone;
+	const bool has_latched_bone = sk && RImplementation.GMBase.svp_lens_bone_of(N.pVisual, latched_bone);
+	if (has_latched_bone)
+		boundsW.mulB_43(latched_bone);
+	out.frozen = svp_objective_hud_current() && sk && sk->SVP_BoneSnapshotReady();
+	if (!out.frozen)
+	{
+		Fmatrix live_bone;
+		if (has_latched_bone && sk->SVP_LensBoneXform(live_bone))
+		{
+			Fmatrix inv;
+			inv.invert(live_bone);
+			out.refW.mulB_43(latched_bone);
+			out.refW.mulB_43(inv);
+		}
+	}
+
+	const auto& vis = N.pVisual->getVisData();
+	boundsW.transform_tiny(out.world_center, vis.sphere.P);
+	const float world_scale = _max(boundsW.i.magnitude(), _max(boundsW.j.magnitude(), boundsW.k.magnitude()));
+	out.world_radius = vis.sphere.R * world_scale;
+}
+
+// pip the hybrid gate that does not depend on the camera: a typed hybrid optic with this frame's lens
+struct SSvpHybridGate
+{
+	int reticle_type = -1;
+	bool reticle_valid = false;
+	bool lens_current = false;
+	bool identity_current = false;
+	bool type_current = false;
+	bool eligible = false;
+};
+
+static SSvpHybridGate svp_hybrid_gate()
+{
+	SSvpHybridGate g;
+	auto& vp = Device.m_SecondViewport;
+	const auto& optic = vp.RenderOpticConfig();
+	g.reticle_type = svp_3dss_reticle_type();
+	g.reticle_valid = g.reticle_type >= 0;
+	g.lens_current =
+		vp.svp_lens_frame == Device.dwFrame && vp.svp_lens_root != nullptr && vp.svp_lens_visual != nullptr && vp.eyepiece.radius > EPS;
+	g.identity_current = optic.typed_route && optic.valid && optic.frame == Device.dwFrame && optic.session == vp.GetSVPSession() &&
+		(optic.scope[0] || optic.diagnostic_scope[0]);
+	g.type_current = g.identity_current && optic.reticle_type == g.reticle_type;
+	g.eligible = g.type_current && optic.hybrid_reflex;
+	return g;
+}
+
+// near extent of the hybrid capture reflex in front of the objective camera view (HUD frame), -1 when the
+// hybrid is not engaged or no related reflex is visible; svpCamera bounds this frame's near plane with it
+float svp_hybrid_reflex_front(const Fmatrix& view)
+{
+	auto& G = RImplementation.GMBase.RGraph;
+	auto& vp = Device.m_SecondViewport;
+	const SSvpHybridGate gate = svp_hybrid_gate();
+	if (!Device.true_pip_on || !vp.IsSVPActive() || !gate.reticle_valid || svp_thermal_overlay_active() || !gate.lens_current ||
+		!gate.eligible || G.mapScopeHUDSorted.empty() || G.mapReflexHUDSorted.empty())
+		return -1.f;
+	float front = -1.f;
+	for (auto& N : G.mapReflexHUDSorted)
+	{
+		if (!N.pVisual || !N.pSE || !N.pMatrix)
+			continue;
+		SSvpReflexNode node;
+		svp_reflex_node(N, node);
+		Fvector view_center;
+		view.transform_tiny(view_center, node.world_center);
+		if (node.bone_visible && node.related && _valid(view_center) && _valid(node.world_radius) && node.world_radius > EPS)
+		{
+			const float f = _max(view_center.z - node.world_radius, 0.f);
+			front = (front < 0.f) ? f : _min(front, f);
+		}
+	}
+	return front;
+}
+
+u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light, bool tint_only)
+{
+	// Tint the physical lens footprint before binding emission targets. This
+	// multiplies the scene through the window and cannot recolour the reticle.
+	const auto& tintConfig = Device.m_SecondViewport.RenderOpticConfig();
+	if (!svp && !tint_only && reticle_light && tintConfig.valid && tintConfig.typed_route && tintConfig.glass_tint_strength > 0.f)
+		draw_reflex(false, false, true);
 	PIX_EVENT_F("RENDER_REFLEX_SIGHTS x%u", (u32)RImplementation.GMBase.RGraph.mapReflexHUDSorted.size());
 	// 3DSS reticle glow, out of bloom (a reflex in the capture has the caller's glow targets)
-	const bool reflex_glow = !svp && !RImplementation.GMBase.RGraph.mapReflexHUDSorted.empty();
+	const bool reflex_glow = !tint_only && !svp && !RImplementation.GMBase.RGraph.mapReflexHUDSorted.empty();
 	C3DSSReticleGlow reticle_glow(reflex_glow ? this : nullptr, reticle_light);
-	reticle_glow.note(RImplementation.GMBase.RGraph.mapReflexHUDSorted);
+	if (!tint_only)
+		reticle_glow.note(RImplementation.GMBase.RGraph.mapReflexHUDSorted);
 
+	CHudInitializer camera(svp ? CHudInitializer::SvpWeapon : 0);
+	const SvpHudFrameView hud_view(!svp && this == RImplementation.TargetMain); // mViewHud is the main view's
 	Fmatrix FTold = Device.mFullTransform;
 	if (svp)
 	{
-		// Match the objective world and weapon projection
-		Device.mFullTransform.mul(Device.matrices[1].mProject, Device.matrices[1].mView);
-		RCache.set_xform_view(Device.matrices[1].mView);
-		RCache.set_xform_project(Device.matrices[1].mProject);
+		// Match the captured weapon view, including its eye-dependent perspective.
+		Device.mFullTransform.mul(Device.mProject, Device.mView);
+		RCache.set_xform_view(Device.mView);
+		RCache.set_xform_project(Device.mProject);
 	}
 	else
 	{
@@ -39,9 +154,7 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 	Fmatrix selected_world = {};
 	bool selected_frozen = false;
 	bool selected_straddle = false;
-	Fvector selected_shift = {};
 	float selected_score = flt_max;
-	float hybrid_front = -1.f;
 	if (svp)
 	{
 		auto& vp = Device.m_SecondViewport;
@@ -49,7 +162,7 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 		if (_valid(objective_axis) && objective_axis.square_magnitude() > EPS)
 			objective_axis.normalize();
 		else
-			objective_axis.set(Device.matrices[1].mView._13, Device.matrices[1].mView._23, Device.matrices[1].mView._33);
+			objective_axis.set(Device.mView._13, Device.mView._23, Device.mView._33);
 
 		for (u32 index = 0; index < nodes.size(); ++index)
 		{
@@ -57,47 +170,16 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 			if (!N.pVisual || !N.pSE || !N.pMatrix)
 				continue;
 
-			CSkeletonX* sk = fast_dynamic_cast<CSkeletonX*>(N.pVisual);
-			BOOL snapshot_visible = TRUE;
-			const bool bone_visible =
-				!sk || (sk->SVP_BoneSnapshotVisible(snapshot_visible) ? !!snapshot_visible : sk->SVP_LensBoneVisible());
-			const void* owner = sk ? sk->SVP_SkeletonOwner() : nullptr;
-			const bool root_match = !vp.svp_lens_root || N.pMatrix == vp.svp_lens_root;
-			const bool owner_match = vp.svp_lens_owner && owner && owner == vp.svp_lens_owner;
-			const bool related = root_match || owner_match;
-
-			Fmatrix refW = *RImplementation.GMBase.svp_pose_of(N.pMatrix);
-			Fmatrix boundsW = refW;
-			Fmatrix latched_bone;
-			const bool has_latched_bone = sk && RImplementation.GMBase.svp_lens_bone_of(N.pVisual, latched_bone);
-			if (has_latched_bone)
-				boundsW.mulB_43(latched_bone);
-			const bool frozen_reflex = svp_objective_hud_current() && sk && sk->SVP_BoneSnapshotReady();
-			if (!frozen_reflex)
-			{
-				Fmatrix live_bone;
-				if (has_latched_bone && sk->SVP_LensBoneXform(live_bone))
-				{
-					Fmatrix inv;
-					inv.invert(live_bone);
-					refW.mulB_43(latched_bone);
-					refW.mulB_43(inv);
-				}
-			}
-
-			const auto& vis = N.pVisual->getVisData();
-			Fvector world_center;
-			boundsW.transform_tiny(world_center, vis.sphere.P);
+			SSvpReflexNode node;
+			svp_reflex_node(N, node);
+			const bool bone_visible = node.bone_visible;
+			const bool related = node.related;
+			const bool frozen_reflex = node.frozen;
+			const void* owner = node.owner;
+			const Fvector& world_center = node.world_center;
+			const float world_radius = node.world_radius;
 			Fvector view_center;
-			Device.matrices[1].mView.transform_tiny(view_center, world_center);
-			const float world_scale = _max(boundsW.i.magnitude(), _max(boundsW.j.magnitude(), boundsW.k.magnitude()));
-			const float world_radius = vis.sphere.R * world_scale;
-			// capture content ahead of the objective, its near extent bounds the near derive
-			if (bone_visible && related && _valid(view_center) && _valid(world_radius) && world_radius > EPS)
-			{
-				const float front = _max(view_center.z - world_radius, 0.f);
-				hybrid_front = (hybrid_front < 0.f) ? front : _min(hybrid_front, front);
-			}
+			Device.mView.transform_tiny(view_center, world_center);
 			const float near_plane = _max(vp.svp_near, EPS);
 			const float far_plane = _max(vp.svp_far, near_plane + EPS);
 
@@ -118,7 +200,7 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 			const bool straddle = view_center.z - world_radius <= near_plane;
 			if (visible && !straddle)
 			{
-				const Fmatrix& P = Device.matrices[1].mProject;
+				const Fmatrix& P = Device.mProject;
 				const float clip_x = view_center.x * P._11 + view_center.y * P._21 + view_center.z * P._31 + P._41;
 				const float clip_y = view_center.x * P._12 + view_center.y * P._22 + view_center.z * P._32 + P._42;
 				const float clip_w = view_center.x * P._14 + view_center.y * P._24 + view_center.z * P._34 + P._44;
@@ -136,8 +218,8 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 			if (node_diag)
 			{
 				auto tx = N.pVisual->GetTexture();
-				PipMsg(
-					"[SVP-HYBRID] candidate=%u tex=%s view=(%.4f %.4f %.4f) ndc=(%.3f %.3f) r=%.2fcm axis=(%.2f %.2f) score=%.4f visible=%d bone=%d related=%d role=%u frozen=%d owner=%p",
+				PipMsg("[SVP-HYBRID] candidate=%u tex=%s view=(%.4f %.4f %.4f) ndc=(%.3f %.3f) r=%.2fcm axis=(%.2f "
+					   "%.2f) score=%.4f visible=%d bone=%d related=%d role=%u frozen=%d owner=%p",
 					index, tx ? tx->cName.c_str() : "?", view_center.x, view_center.y, view_center.z, ndc_x, ndc_y, world_radius * 100.f,
 					axis_depth * 100.f, axis_offset * 100.f, score, visible ? 1 : 0, bone_visible ? 1 : 0, related ? 1 : 0, N.hud_role,
 					frozen_reflex ? 1 : 0, owner);
@@ -145,47 +227,41 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 			if (visible && score < selected_score)
 			{
 				selected_index = index;
-				selected_world = refW;
+				selected_world = node.refW;
 				selected_frozen = frozen_reflex;
 				selected_straddle = straddle;
 				selected_score = score;
-				selected_shift.set(0.f, 0.f, 0.f);
-				if (straddle)
-				{
-					// minimum axial push that clears the near plane with one near depth spare
-					const float push = near_plane * 2.f + world_radius - view_center.z;
-					selected_shift.mul(objective_axis, push);
-				}
 			}
 		}
-
-		// published for the next camera build so the derived near never clips the capture
-		vp.svp_hybrid_front = hybrid_front;
-		vp.svp_hybrid_front_frame = Device.dwFrame;
-		vp.svp_hybrid_front_session = vp.GetSVPSession();
-		vp.svp_hybrid_front_epoch = vp.svp_optic_epoch;
 	}
 
 	u32 drawn = 0;
-	u32 node_index = 0;
-	for (auto& N : nodes)
+	for (u32 node_index = 0; node_index < nodes.size(); ++node_index)
 	{
-		if (svp && node_index != selected_index)
-		{
-			node_index++;
+		auto& N = nodes[node_index];
+		if ((svp && node_index != selected_index) || !N.pVisual || !N.pSE || !N.pMatrix)
 			continue;
-		}
-		if (!N.pVisual || !N.pSE || !N.pMatrix)
+		if (tint_only)
 		{
-			node_index++;
-			continue;
+			const int skinning = N.pVisual->skinning;
+			if (skinning < -1 || skinning > 4)
+				continue;
+			auto& material = s_reflex_glass_tint[skinning + 1];
+			if (!material)
+			{
+				const int previousSkinning = Engine.External.GetSkinningMode();
+				const bool previousHud = ::Render->hud_loading;
+				Engine.External.SetSkinningMode(skinning);
+				::Render->hud_loading = N.pVisual->hud;
+				material.create(skinning < 0 ? "reflex_glass_tint_soft" : "reflex_glass_tint");
+				::Render->hud_loading = previousHud;
+				Engine.External.SetSkinningMode(previousSkinning);
+			}
+			RCache.set_Element(material->E[0]);
 		}
-		RCache.set_Element(N.pSE);
+		else
+			RCache.set_Element(N.pSE);
 		Fmatrix refW = svp ? selected_world : *RImplementation.GMBase.svp_pose_of(N.pMatrix);
-		// a mesh straddling the camera plane cannot rasterize, the minimum axial push
-		// clears the near plane and the window keeps filling the view
-		if (svp && selected_straddle)
-			refW.c.add(selected_shift);
 		CSkeletonX* sk = fast_dynamic_cast<CSkeletonX*>(N.pVisual);
 		const bool frozen_reflex = svp ? selected_frozen : svp_objective_hud_current() && sk && sk->SVP_BoneSnapshotReady();
 		// Match the objective pass bone pose
@@ -204,7 +280,7 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 		{
 			auto tx = N.pVisual->GetTexture();
 			Fvector draw_view;
-			Device.matrices[1].mView.transform_tiny(draw_view, refW.c);
+			Device.mView.transform_tiny(draw_view, refW.c);
 			PipMsg("[SVP-HYBRID] selected=%u tex=%s score=%.4f frozen=%d straddle=%d drawView=(%.3f %.3f %.3f) vp=%ux%u owner=%p",
 				node_index, tx ? tx->cName.c_str() : "?", selected_score, frozen_reflex ? 1 : 0, selected_straddle ? 1 : 0, draw_view.x,
 				draw_view.y, draw_view.z, Device.dwWidth, Device.dwHeight, sk ? sk->SVP_SkeletonOwner() : nullptr);
@@ -212,50 +288,38 @@ u32 CRenderTarget::draw_reflex(bool svp, bool reticle_light)
 		RCache.set_xform_world(refW);
 		RImplementation.apply_object(N.pObject);
 		RImplementation.apply_lmaterial();
-		const bool frozen_was = g_svp_hud_frozen_pass;
-		const bool history_was = g_svp_hud_history_write;
-		if (frozen_reflex)
 		{
-			g_svp_hud_frozen_pass = true;
-			g_svp_hud_history_write = false;
+			SvpHudPoseScope pose(frozen_reflex ? ESvpHudPose::frozen : g_svp_hud_pose);
+			N.pVisual->Render(0);
 		}
-		N.pVisual->Render(0);
-		g_svp_hud_frozen_pass = frozen_was;
-		g_svp_hud_history_write = history_was;
 		drawn++;
-		node_index++;
 	}
 
 	RImplementation.rmNormal();
-	Device.mFullTransform = FTold;
-	if (svp)
-		RCache.set_xform_view(Device.mView);
-	RCache.set_xform_project(Device.mProject);
+	if (!svp)
+	{
+		Device.mFullTransform = FTold;
+		RCache.set_xform_project(Device.mProject);
+	}
 	return drawn;
 }
 
 // Render an engaged hybrid through the objective camera
 bool CRenderTarget::draw_hybrid_reflex()
 {
-	extern Fvector4 ps_s3ds_param_3;
-	extern int ps_markswitch_current;
+	const Svp3dssValues s3ds = svp_3dss();
 	auto& G = RImplementation.GMBase.RGraph;
 	auto& vp = Device.m_SecondViewport;
-	constexpr int mark_magnifier_type = 12;
-	const float reticle_value = ps_s3ds_param_3.y;
-	const bool reticle_valid =
-		_valid(reticle_value) && reticle_value >= 0.f && reticle_value <= float(u8(-1)) && floorf(reticle_value) == reticle_value;
-	const int reticle_type = reticle_valid ? static_cast<int>(reticle_value) : -1;
+	const SSvpHybridGate gate = svp_hybrid_gate();
+	const int reticle_type = gate.reticle_type;
+	const bool reticle_valid = gate.reticle_valid;
 	const bool camera_current = vp.svp_camera_frame == Device.dwFrame && vp.svp_camera_session == vp.GetSVPSession();
-	const bool lens_current =
-		vp.svp_lens_frame == Device.dwFrame && vp.svp_lens_root != nullptr && vp.svp_lens_visual != nullptr && vp.eyepiece.radius > EPS;
+	const bool lens_current = gate.lens_current;
 	const bool target_current = RImplementation.TargetSVP == this && RImplementation.Target == this;
 	const auto& optic = vp.RenderOpticConfig();
-	const bool identity_current = optic.typed_route && optic.valid && optic.frame == Device.dwFrame &&
-		optic.session == vp.GetSVPSession() && (optic.scope[0] || optic.diagnostic_scope[0]);
-	const bool type_current = identity_current && optic.reticle_type == reticle_type;
-	const bool legacy_hybrid = !optic.has_hybrid_reflex && optic.reticle_type == mark_magnifier_type;
-	const bool hybrid_eligible = type_current && (optic.hybrid_reflex || legacy_hybrid);
+	const bool identity_current = gate.identity_current;
+	const bool type_current = gate.type_current;
+	const bool hybrid_eligible = gate.eligible;
 
 	enum class HybridState : u32
 	{
@@ -319,15 +383,15 @@ bool CRenderTarget::draw_hybrid_reflex()
 	static int s_last_mark = -2;
 	static u32 s_last_epoch = u32(-1);
 	const u32 state_value = static_cast<u32>(state);
-	const bool changed = state_value != s_last_state || reticle_type != s_last_type || ps_markswitch_current != s_last_mark ||
-		vp.svp_optic_epoch != s_last_epoch;
+	const bool changed = state_value != s_last_state || reticle_type != s_last_type || s3ds.mark_current != s_last_mark ||
+		vp.RenderOpticConfig().generation != s_last_epoch;
 	if (ps_r__svp_diag && (changed || Device.dwTimeGlobal - s_diag_ms > 1000))
 	{
 		s_diag_ms = Device.dwTimeGlobal;
 		s_last_state = state_value;
 		s_last_type = reticle_type;
-		s_last_mark = ps_markswitch_current;
-		s_last_epoch = vp.svp_optic_epoch;
+		s_last_mark = s3ds.mark_current;
+		s_last_epoch = vp.RenderOpticConfig().generation;
 		const char* state_name = state == HybridState::Drawn ? "drawn"
 			: state == HybridState::NoDraw					 ? "no_draw"
 			: state == HybridState::Empty					 ? "empty"
@@ -340,20 +404,21 @@ bool CRenderTarget::draw_hybrid_reflex()
 			: state == HybridState::WrongDomain				 ? "wrong_domain"
 															 : "inactive";
 		LPCSTR optic_name = optic.scope[0] ? optic.scope : (optic.diagnostic_scope[0] ? optic.diagnostic_scope : "legacy");
-		PipMsg(
-			"[SVP-HYBRID] state=%s path=objective-mesh target=secondvp projection=scene rtype=%d config_type=%u authored=%d hybrid=%d legacy=%d eligible=%d image=%.0f mark=%d mag=%.2f scope=%u reflex=%u camera=%d lens=%d target_ok=%d typed=%d identity=%d type_ok=%d optic=%s spec=%s gen=%u drawn=%u session=%u epoch=%u frame=%u",
+		PipMsg("[SVP-HYBRID] state=%s path=objective-mesh target=secondvp projection=scene rtype=%d "
+			   "config_type=%u authored=%d hybrid=%d eligible=%d image=%.0f mark=%d mag=%.2f scope=%u "
+			   "reflex=%u camera=%d lens=%d target_ok=%d typed=%d identity=%d type_ok=%d optic=%s spec=%s "
+			   "gen=%u drawn=%u session=%u frame=%u",
 			state_name, reticle_type, optic.reticle_type, optic.has_hybrid_reflex ? 1 : 0, optic.hybrid_reflex ? 1 : 0,
-			legacy_hybrid ? 1 : 0, hybrid_eligible ? 1 : 0, ps_s3ds_param_3.x, ps_markswitch_current, vp.svp_mag,
+			hybrid_eligible ? 1 : 0, s3ds.image.x, s3ds.mark_current, vp.svp_mag,
 			(u32)G.mapScopeHUDSorted.size(), (u32)G.mapReflexHUDSorted.size(), camera_current ? 1 : 0, lens_current ? 1 : 0,
 			target_current ? 1 : 0, optic.typed_route ? 1 : 0, identity_current ? 1 : 0, type_current ? 1 : 0, optic_name,
-			optic.spec_section[0] ? optic.spec_section : "none", optic.generation, drawn, vp.GetSVPSession(), vp.svp_optic_epoch,
-			Device.dwFrame);
+			optic.spec_section[0] ? optic.spec_section : "none", optic.generation, drawn, vp.GetSVPSession(), Device.dwFrame);
 	}
 
 	if (state == HybridState::Drawn)
 	{
 		if (ps_r__svp_stats)
-			++svp_stats_reflex_capture;
+			++svp_counters.reflex_capture;
 		return true;
 	}
 	return false;

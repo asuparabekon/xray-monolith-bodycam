@@ -58,6 +58,7 @@ public:
 private:
 	MotionMode requested_ = MotionMode::Classic;
 	MotionMode active_ = MotionMode::Classic;
-	std::uint64_t generation_ = 0, requests_ = 0;
+	std::uint64_t generation_ = 0;
+	std::uint64_t requests_ = 0;
 };
 }
