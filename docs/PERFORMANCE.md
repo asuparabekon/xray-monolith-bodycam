@@ -180,16 +180,22 @@ more detail arrives as the texture is drawn. A worker thread reads the data, upl
 over frames, and a new texture replaces the old one at a frame boundary once the GPU has finished
 with it. HUD and scope textures go first. Scripts and UI still see each texture's full size.
 
-Each drawn object asks for the mip that matches its size on screen: its bounding sphere is measured
-with the projection and height of the view it is drawn in (the main view, the HUD or the scope),
-at one texel per screen pixel. Sky, UI, LOD billboards and grass have no size estimate and get full
-detail. Textures out of view drop back to their small mip after 5 seconds.
+Each drawn object asks for the coarsest mip that still provides at least two texels per covered screen
+pixel (accounting for UV tiling, foliage/prop atlases and negative DLSS mip bias): its bounding sphere is
+measured with the projection and height of the view it is drawn in (the main view, the HUD or the scope).
+Sky, UI, LOD billboards and grass have no size estimate and get full detail with high queue priority.
+When VRAM usage is below the pressure threshold (`r__tex_stream_vram_pct - 15%`), textures stay resident
+instead of dropping back to their small mip after 5 seconds; once VRAM pressure is reached (or when a
+DXGI budget query is unavailable), unseen or lower-demand textures downgrade after 5 seconds.
 
 A single-mip texture has no smaller level to start from, and videos, generated textures, render
-targets, and 3DSS/optic bitmap reticles and crosshairs (`scope_reticles`, `wpn_crosshair`, etc.)
-do not stream. Those load straight into video memory at full detail so fine reticle lines never blur
-at the 256 px base mip; no texture keeps a copy in system memory. Detail on streamed textures can
-appear a moment late.
+targets, UI textures (`ui\`), and 3DSS/optic bitmap reticles and crosshairs (`scope_reticles`,
+`wpn_crosshair`, etc.) do not stream. Those load straight into video memory at full detail so fine
+reticle lines and UI icon sheets with mipmaps never blur at the 256 px base mip; no texture keeps a
+copy in system memory. Block-compressed (BC/DXT) DDS textures only stream to mip levels whose width
+and height are multiples of 4 (required by Direct3D 11 for top-level BC textures), falling back to
+the legacy loader if mip 0 itself is not 4-aligned. Detail on streamed textures can appear a moment
+late.
 
 **VRAM budget.** Every 250 ms the engine reads the video memory budget the driver gives the game
 (DXGI 1.4, `VK_EXT_memory_budget` under DXVK). Above `r__tex_stream_vram_pct` percent of it
