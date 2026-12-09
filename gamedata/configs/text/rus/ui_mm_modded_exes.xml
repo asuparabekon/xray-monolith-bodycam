@@ -15,6 +15,12 @@
 	<string id="ui_mm_video_basic_upscaler">
 		<text>Масштабирование (DLSS)</text>
 	</string>
+	<string id="ui_mm_video_basic_upscaler_preset">
+		<text>Пресет DLSS</text>
+	</string>
+	<string id="ui_mm_video_basic_upscaler_preset_desc">
+		<text>Пресет рендеринга DLSS Super Resolution (Default, J, K, L, M). Применяется после vid_restart.</text>
+	</string>
 
 	<string id="ui_mm_video_weather_persistent_weather">
 		<text>Сохранение погоды</text>

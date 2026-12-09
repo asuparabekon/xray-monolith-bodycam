@@ -16,6 +16,19 @@ static NVSDK_NGX_PerfQuality_Value Quality(u32 mode)
 	return values[mode - 1];
 }
 
+static unsigned int RenderPreset(u32 preset)
+{
+	static const NVSDK_NGX_DLSS_Hint_Render_Preset values[] = {
+		NVSDK_NGX_DLSS_Hint_Render_Preset_Default,
+		NVSDK_NGX_DLSS_Hint_Render_Preset_J,
+		NVSDK_NGX_DLSS_Hint_Render_Preset_K,
+		NVSDK_NGX_DLSS_Hint_Render_Preset_L,
+		NVSDK_NGX_DLSS_Hint_Render_Preset_M
+	};
+	constexpr size_t count = sizeof(values) / sizeof(values[0]);
+	return static_cast<unsigned int>(preset < count ? values[preset] : NVSDK_NGX_DLSS_Hint_Render_Preset_Default);
+}
+
 bool Dlss::Check(int result, const char* stage)
 {
 	if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Result(result)))
@@ -76,9 +89,17 @@ bool Dlss::OptimalSize(u32 mode, u32 width, u32 height, u32& out_width, u32& out
 		out_width && out_height && out_width <= width && out_height <= height;
 }
 
-bool Dlss::Create(u32 mode, u32 in_width, u32 in_height, u32 width, u32 height)
+bool Dlss::Create(u32 mode, u32 preset, u32 in_width, u32 in_height, u32 width, u32 height)
 {
 	ReleaseFeature();
+	const unsigned int render_preset = RenderPreset(preset);
+	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, render_preset);
+	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, render_preset);
+	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, render_preset);
+	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, render_preset);
+	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance, render_preset);
+	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality, render_preset);
+
 	NVSDK_NGX_DLSS_Create_Params create = {};
 	create.Feature.InWidth = in_width;
 	create.Feature.InHeight = in_height;

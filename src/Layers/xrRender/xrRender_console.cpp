@@ -63,6 +63,16 @@ xr_token upscaler_token[] = {
 	{ 0, 0 }
 };
 
+u32 ps_r__upscaler_preset = 0;
+xr_token upscaler_preset_token[] = {
+	{ "default", 0 },
+	{ "j", 1 },
+	{ "k", 2 },
+	{ "l", 3 },
+	{ "m", 4 },
+	{ 0, 0 }
+};
+
 u32 ps_r_ssao = 3;
 xr_token qssao_token [ ] = {
 	{"st_opt_off", 0},
@@ -1748,6 +1758,7 @@ void xrRender_initconsole()
 	CMD3(CCC_Token, "r2_smaa", &ps_smaa_quality, smaa_quality_token);
 #ifdef USE_DX11
 	CMD3(CCC_Token, "r__upscaler", &ps_r__upscaler, upscaler_token); // applies on vid_restart
+	CMD3(CCC_Token, "r__upscaler_preset", &ps_r__upscaler_preset, upscaler_preset_token); // applies on vid_restart
 #endif
 	CMD3(CCC_Mask,		"r2_gi",				&ps_r2_ls_flags,			R2FLAG_GI);
 	CMD4(CCC_Float,		"r2_gi_clip",			&ps_r2_GI_clip,				EPS,	0.1f	);

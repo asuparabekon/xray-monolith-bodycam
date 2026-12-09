@@ -5,6 +5,8 @@ class CRenderTarget;
 
 // r__upscaler: 0 off, 1 DLAA, 2 quality, 3 balanced, 4 performance
 extern u32 ps_r__upscaler;
+// r__upscaler_preset: 0 default, 1 J, 2 K, 3 L, 4 M
+extern u32 ps_r__upscaler_preset;
 
 namespace Upscaler
 {

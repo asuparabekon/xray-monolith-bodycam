@@ -25,9 +25,9 @@ public:
 
 	~Dlss() { Shutdown(); }
 	bool Initialize(ID3D11Device* device, const wchar_t* cache_path);
-	// mode is an r__upscaler value other than off
+	// mode is an r__upscaler value other than off; preset is r__upscaler_preset
 	bool OptimalSize(u32 mode, u32 width, u32 height, u32& render_width, u32& render_height);
-	bool Create(u32 mode, u32 render_width, u32 render_height, u32 width, u32 height);
+	bool Create(u32 mode, u32 preset, u32 render_width, u32 render_height, u32 width, u32 height);
 	bool Evaluate(const Frame& frame);
 	void ReleaseFeature();
 	void Shutdown();
