@@ -188,8 +188,10 @@ detail. Textures out of view drop back to their small mip after 5 seconds.
 A single-mip texture has no smaller level to start from, and videos, generated textures, render
 targets, and 3DSS/optic bitmap reticles and crosshairs (`scope_reticles`, `wpn_crosshair`, etc.)
 do not stream. Those load straight into video memory at full detail so fine reticle lines never blur
-at the 256 px base mip; no texture keeps a copy in system memory. Detail on streamed textures can
-appear a moment late.
+at the 256 px base mip; no texture keeps a copy in system memory. Block-compressed (BC/DXT) DDS
+textures only stream to mip levels whose width and height are multiples of 4 (required by Direct3D 11
+for top-level BC textures), falling back to the legacy loader if mip 0 itself is not 4-aligned. Detail
+on streamed textures can appear a moment late.
 
 **VRAM budget.** Every 250 ms the engine reads the video memory budget the driver gives the game
 (DXGI 1.4, `VK_EXT_memory_budget` under DXVK). Above `r__tex_stream_vram_pct` percent of it

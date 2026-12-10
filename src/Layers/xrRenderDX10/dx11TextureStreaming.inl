@@ -214,6 +214,35 @@ struct product
 		_RELEASE(texture);
 	}
 };
+bool is_block_compressed(u32 format)
+{
+	return (format >= 70 && format <= 84) || (format >= 94 && format <= 99);
+}
+// Direct3D 11 requires the top-level mip of a block-compressed (BC1-BC7) texture to have
+// width and height multiples of 4. Non-power-of-two BC textures (e.g. 8492x8492) have
+// intermediate mips (4246/2123/1061/530/265) that fail CreateTexture2D if used as top mip.
+u32 valid_top_mips(const dds_layout& layout)
+{
+	const bool bc = is_block_compressed(layout.format);
+	u32 mask = 0;
+	for (u32 m = 0; m < layout.count; ++m)
+		if (!bc || ((layout.mips[m].width % 4) == 0 && (layout.mips[m].height % 4) == 0))
+			mask |= 1u << m;
+	return mask;
+}
+u32 snap_mip_up(u32 valid_mips, u32 mip, u32 minimum)
+{
+	while (mip > minimum && !(valid_mips & (1u << mip)))
+		--mip;
+	return mip;
+}
+u32 snap_mip_down(u32 valid_mips, u32 mip, u32 count, u32 minimum)
+{
+	for (u32 m = mip; m < count; ++m)
+		if (valid_mips & (1u << m))
+			return m;
+	return snap_mip_up(valid_mips, mip, minimum);
+}
 // Creates the texture for mips [first, count). A base (upgrade == false) is created with
 // its initial data on the loading thread; an upgrade also gets a view, and payloads over
 // 2 MiB are recorded as command lists that tick() submits one per frame.
@@ -330,7 +359,7 @@ bool create_product(input_file& file, const dds_layout& layout, u32 first, produ
 				_RELEASE(command);
 			queued_bytes = 0;
 		};
-		const u32 block_height = (layout.format >= 70 && layout.format <= 84) || (layout.format >= 94 && layout.format <= 99) ? 4 : 1;
+		const u32 block_height = is_block_compressed(layout.format) ? 4 : 1;
 		for (u32 a = 0; a < layout.arrays && SUCCEEDED(record_hr); ++a)
 			for (u32 m = first; m < layout.count && SUCCEEDED(record_hr); ++m)
 			{
@@ -682,7 +711,7 @@ u32 visible_demand(const CTexture& t, float pixels)
 	u32 demand = t.streamMinimumMip;
 	while (demand < t.streamBaseMip && size / float(1u << (demand - t.streamMinimumMip)) > pixels)
 		++demand;
-	return demand;
+	return snap_mip_up(t.streamValidMips, demand, t.streamMinimumMip);
 }
 }
 // Over the VRAM budget only full-detail demand (UI, sky, the HUD weapon) is upgraded; the rest waits until textures out
@@ -1166,10 +1195,22 @@ ID3DBaseTexture* CTexture::TryLoadStreamBase(u32& bytes)
 	product base;
 	u32 minimum = 0;
 	u32 first = 0;
+	u32 validMips = 0;
 	if (direct)
 	{
+		validMips = valid_top_mips(layout);
+		if (!(validMips & 1u))
+		{
+			// Even mip 0 is not 4-aligned for this block-compressed DDS: fall back to the legacy loader.
+			++fallbacks;
+			if (perf_capture::enabled())
+				Msg("[TEXTURE-STREAM-COVERAGE] path=original reason=bc_unaligned_mip0 format=%u width=%u height=%u name=%s",
+					layout.format, layout.mips[0].width, layout.mips[0].height, *cName);
+			return nullptr;
+		}
 		minimum = layout.cube ? 0u : (std::min)(u32(get_texture_load_lod(path)), layout.count - 1);
-		first = layout.first_at_most(256, minimum);
+		minimum = snap_mip_up(validMips, minimum, 0);
+		first = snap_mip_down(validMips, layout.first_at_most(256, minimum), layout.count, minimum);
 		if (!create_product(input, layout, first, base, false))
 		{
 			++fallbacks;
@@ -1188,9 +1229,11 @@ ID3DBaseTexture* CTexture::TryLoadStreamBase(u32& bytes)
 		}
 		minimum = layout.cube ? 0u : (std::min)(u32(get_texture_load_lod(path)), layout.count - 1);
 		first = base.mip;
+		validMips = (1u << layout.count) - 1u;
 	}
 	streamMip = streamBaseMip = first;
 	streamMinimumMip = minimum;
+	streamValidMips = validMips;
 	streamDemand = minimum;
 	streamSourceKey = key;
 	streamStableDemand = minimum;

@@ -47,6 +47,7 @@ public:
     u32 streamMip = 0; // most detailed resident mip
     u32 streamMinimumMip = 0;
     u32 streamBaseMip = 0;
+    u32 streamValidMips = 0; // bitmask of D3D11-valid top mips (BC formats require 4x4 alignment)
     u32 streamDemand = 0;
     u32 streamStableDemand = 0;
     u32 streamDemandSince = 0;

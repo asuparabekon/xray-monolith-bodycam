@@ -99,7 +99,7 @@ void CTexture::CancelStreaming()
         streamAccountedBytes = 0;
     }
     streamSourceKey = 0;
-    streamMip = streamMinimumMip = streamBaseMip = streamDemand = 0;
+    streamMip = streamMinimumMip = streamBaseMip = streamValidMips = streamDemand = 0;
     streamFade = 0.f;
 }
 #endif
