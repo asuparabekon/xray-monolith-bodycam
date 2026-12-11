@@ -243,14 +243,6 @@ u32 snap_mip_down(u32 valid_mips, u32 mip, u32 count, u32 minimum)
 			return m;
 	return snap_mip_up(valid_mips, mip, minimum);
 }
-// The valid mip closest to mip, the more detailed one on a tie: 600 px keeps 300 px rather than 4 px, 8492 px keeps
-// 132 px rather than the whole chain.
-u32 snap_mip_nearest(u32 valid_mips, u32 mip, u32 count, u32 minimum)
-{
-	const u32 up = snap_mip_up(valid_mips, mip, minimum);
-	const u32 down = snap_mip_down(valid_mips, mip, count, minimum);
-	return (valid_mips & (1u << up)) && mip - up <= down - mip ? up : down;
-}
 // Creates the texture for mips [first, count). A base (upgrade == false) is created with
 // its initial data on the loading thread; an upgrade also gets a view, and payloads over
 // 2 MiB are recorded as command lists that tick() submits one per frame.
@@ -373,6 +365,22 @@ bool create_product(input_file& file, const dds_layout& layout, u32 first, produ
 			{
 				const auto& span = layout.mips[m];
 				const auto& sub = initial[a * mips + m - first];
+				const u32 subresource = a * mips + m - first;
+				// Native Windows D3D11 silently drops UpdateSubresource1 calls on BC sub-mips when pDstBox
+				// has non-multiple-of-4 right/bottom (e.g. 4246x4246 Mip 1 of an 8492x8492 DDS), leaving
+				// those sub-mips zeroed (invisible). Upload unaligned BC sub-mips with a null box instead.
+				if (block_height == 4 && ((span.width & 3u) != 0 || (span.height & 3u) != 0))
+				{
+					if (queued_bytes && queued_bytes + span.bytes > 2u * 1024u * 1024u)
+						finish();
+					if (FAILED(record_hr))
+						break;
+					deferred->UpdateSubresource1(out.texture, subresource, nullptr, sub.pSysMem, span.pitch, span.slice, 0);
+					queued_bytes += span.bytes;
+					if (queued_bytes >= 2u * 1024u * 1024u)
+						finish();
+					continue;
+				}
 				const u32 rows = (span.height + block_height - 1) / block_height;
 				const u32 batch_rows = (std::max)(1u, (2u * 1024u * 1024u) / span.pitch);
 				for (u32 z = 0; z < span.depth && SUCCEEDED(record_hr); ++z)
@@ -387,7 +395,7 @@ bool create_product(input_file& file, const dds_layout& layout, u32 first, produ
 						const D3D11_BOX box = { 0, y * block_height, z, span.width, (std::min)(span.height, (y + n) * block_height),
 							z + 1 };
 						const auto* source = static_cast<const u8*>(sub.pSysMem) + size_t(z) * span.slice + size_t(y) * span.pitch;
-						deferred->UpdateSubresource1(out.texture, a * mips + m - first, &box, source, span.pitch, span.slice, 0);
+						deferred->UpdateSubresource1(out.texture, subresource, &box, source, span.pitch, span.slice, 0);
 						queued_bytes += part;
 						y += n;
 					}
@@ -639,23 +647,11 @@ struct state
 	u64 queue_verified = 0;
 	float frame_average = .0167f;
 	float create_average = 1.f;
-	u32 clock = 0, clock_frame = u32(-1);
 };
 state& current()
 {
 	static state value;
 	return value;
-}
-// timeGetTime once per frame: a request sees the frame's time (the hold windows are seconds), and under Wine each
-// clock read costs about a microsecond of the frame's thousands of requests.
-u32 frame_clock(state& s)
-{
-	if (s.clock_frame != RDEVICE.dwFrame)
-	{
-		s.clock = timeGetTime();
-		s.clock_frame = RDEVICE.dwFrame;
-	}
-	return s.clock;
 }
 void memory_report(const char* event)
 {
@@ -731,9 +727,7 @@ u32 visible_demand(const CTexture& t, float pixels)
 	u32 demand = t.streamMinimumMip;
 	while (demand < t.streamBaseMip && size / float(1u << (demand - t.streamMinimumMip)) > pixels)
 		++demand;
-	// Over the VRAM budget a snap must not reach full detail, which upgrade_allowed lets through.
-	return vram().over ? snap_mip_down(t.streamValidMips, demand, t.streamBaseMip + 1, t.streamMinimumMip)
-					   : snap_mip_up(t.streamValidMips, demand, t.streamMinimumMip);
+	return snap_mip_up(t.streamValidMips, demand, t.streamMinimumMip);
 }
 }
 // Over the VRAM budget only full-detail demand (UI, sky, the HUD weapon) is upgraded; the rest waits until textures out
@@ -742,27 +736,23 @@ bool upgrade_allowed(const CTexture& t)
 {
 	return !ps_r__tex_stream || !vram().over || t.streamDemand == t.streamMinimumMip;
 }
-void request(CTexture& t)
+void request(const ref_texture& texture)
 {
-	if (!t.streamSourceKey)
+	if (!texture || !texture->streamSourceKey)
 		return;
+	auto& t = *texture;
 	auto& s = current();
 	if (!t.streamTracked)
 	{
-		s.residents.push_back(ref_texture(&t));
+		s.residents.push_back(texture);
 		t.streamTracked = true;
 	}
 	// Without a geometry hint in the last two frames (UI, sky, LOD billboard atlases, grass, postprocessing) demand full detail.
 	if (RDEVICE.dwFrame - t.streamHintFrame > 2)
 		t.streamDemand = t.streamMinimumMip;
-	t.streamLastVisible = frame_clock(s);
+	t.streamLastVisible = timeGetTime();
 	if (t.streamMip > t.streamDemand && upgrade_allowed(t))
-		queue(ref_texture(&t));
-}
-void request(const ref_texture& texture)
-{
-	if (texture)
-		request(*texture);
+		queue(texture);
 }
 void hint(Shader* shader, float ssa, bool hud)
 {
@@ -787,15 +777,20 @@ void hint(Shader* shader, float ssa, bool hud)
 	{
 		if (verify && s.hint_verified < 4096)
 		{
-			for (CTexture* t : shader->streamTextures)
-			{
-								if (t->IsLoading() || !t->streamSourceKey)
+			for (auto& e : shader->E)
+				if (e)
+					for (auto& pass : e->passes)
+						if (pass && pass->T)
+							for (auto& b : *pass->T)
+							{
+								auto& t = b.second;
+								if (!t || t->IsLoading() || !t->streamSourceKey)
 									continue;
 								const u32 demand = fullDemand ? t->streamMinimumMip : visible_demand(*t, pixels);
 								R_ASSERT2(
 									t->streamHintFrame == RDEVICE.dwFrame && t->streamDemand <= demand && t->streamPriority >= priority,
 									"Coalesced texture hint lost demand/priority");
-			}
+							}
 			++s.hint_verified;
 		}
 		++s.hint_skips;
@@ -815,17 +810,24 @@ void hint(Shader* shader, float ssa, bool hud)
 	}
 	shader->streamHintFrame = RDEVICE.dwFrame;
 	bool pending = false;
-	for (CTexture* texture : shader->streamTextures)
+	for (auto& element : shader->E)
+		if (element)
+			for (auto& pass : element->passes)
+				if (pass && pass->T)
+					for (auto& binding : *pass->T)
 					{
 						++s.hint_bindings;
-						if (texture->IsLoading())
+						auto& ref = binding.second;
+						if (!ref)
+							continue;
+						if (ref->IsLoading())
 						{
 							pending = true;
 							continue;
 						}
-						if (!texture->streamSourceKey)
+						if (!ref->streamSourceKey)
 							continue;
-						auto& t = *texture;
+						auto& t = *ref;
 						const u32 demand = fullDemand ? t.streamMinimumMip : visible_demand(t, pixels);
 						if (t.streamHintFrame != RDEVICE.dwFrame)
 						{
@@ -840,7 +842,7 @@ void hint(Shader* shader, float ssa, bool hud)
 						if (t.streamRequested)
 							s.queue_floor = (std::min)(s.queue_floor, t.streamPriority);
 						t.streamHintFrame = RDEVICE.dwFrame;
-						request(t); // prewarm geometry before its draw/occlusion result
+						request(ref); // prewarm geometry before its draw/occlusion result
 					}
 	if (pending)
 		shader->streamHintFrame = u32(-1); // recheck resources completing within this frame
@@ -850,8 +852,6 @@ void tick()
 	PERF_SCOPE("texture_stream_tick", "frame_boundary", RDEVICE.dwFrame);
 	auto& s = current();
 	const u32 now = timeGetTime();
-	s.clock = now;
-	s.clock_frame = RDEVICE.dwFrame;
 	update_vram(now);
 	constexpr u32 hold = 5000; // ms unseen, or at a lower stable demand, before a downgrade
 	static u32 last_report = 0;
@@ -1169,13 +1169,11 @@ bool contains_icase(LPCSTR haystack, LPCSTR needle)
 
 bool is_stream_excluded(LPCSTR name)
 {
-	// 3DSS/optic bitmap reticles, crosshairs, and UI textures (e.g. icon atlases exported with mipmaps)
-	// smear at the 256 px stream base mip.
+	// 3DSS and optic bitmap reticles/crosshairs have fine lines that smear at the 256 px stream base mip.
 	// Skip bump maps so weapon parts whose brand name happens to contain "crosshair" still stream.
 	if (contains_icase(name, "_bump"))
 		return false;
-	return _strnicmp(name, "ui\\", 3) == 0 || _strnicmp(name, "ui/", 3) == 0 ||
-		contains_icase(name, "scope_reticles\\") || contains_icase(name, "scope_reticles/") ||
+	return contains_icase(name, "scope_reticles\\") || contains_icase(name, "scope_reticles/") ||
 		contains_icase(name, "wpn_crosshair") || contains_icase(name, "\\crosshair_") || contains_icase(name, "/crosshair_") ||
 		contains_icase(name, "addon_crosshair") || contains_icase(name, "holo_crosshair") || contains_icase(name, "crosshair_dot");
 }
@@ -1227,9 +1225,8 @@ ID3DBaseTexture* CTexture::TryLoadStreamBase(u32& bytes)
 			return nullptr;
 		}
 		minimum = layout.cube ? 0u : (std::min)(u32(get_texture_load_lod(path)), layout.count - 1);
-		// The texture quality setting caps detail, so its mip snaps toward less.
-		minimum = snap_mip_down(validMips, minimum, layout.count, 0);
-		first = snap_mip_nearest(validMips, layout.first_at_most(256, minimum), layout.count, minimum);
+		minimum = snap_mip_up(validMips, minimum, 0);
+		first = snap_mip_down(validMips, layout.first_at_most(256, minimum), layout.count, minimum);
 		if (!create_product(input, layout, first, base, false))
 		{
 			++fallbacks;
