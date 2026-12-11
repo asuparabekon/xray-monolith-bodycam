@@ -5,6 +5,34 @@ S.T.A.L.K.E.R. Anomaly and G.A.M.M.A. It adds a bodycam camera and weapon-handli
 true picture-in-picture scopes, vector reticles, Steam Audio spatial sound, faster loading and
 faster grass. DX11 only.
 
+## What's new in v0.4.1
+
+- **Scope DLSS.** With `r__upscaler` on, a magnified scope gets its own DLSS upscale inside the eyepiece,
+  with sub-pixel jitter and edge anti-aliasing. The scope image is half the display height; larger
+  eyepieces magnify it slightly. It is created with the main view's, so aiming never rebuilds it.
+- **DLSS preset.** `r__upscaler_preset` (Video options) picks the DLSS render preset: Default, J, K, L or
+  M, applied on video restart. Thanks to Trohmm.
+- **Faster scopes.** While aimed, the main view no longer draws the distant objects only the magnified
+  scope resolves, and the scope culls everything to its own view cone and skips the area outside the
+  eyepiece. Circling with a magnified scope at the Clear Sky base (1440p, 60 fps cap), frames over 20 ms
+  went from 11.6% to 5.6% in the last step alone. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md#scopes-pip).
+- **Faster frames.** The main thread's render walks (constant buffers, texture streaming hints, grass,
+  spatial queries) do less work per frame, and switching between the main and scope views no longer
+  creates texture views. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md#frame-time).
+- **Reference lens.** Water, the sun, SSR, rain, lightning, window glass, other see-through objects and
+  screen-space sunshafts now show through the lens; the lens tint reacts to the scene's exposure; scope
+  water reflects the sky by default (`r__svp_skip_ssr 0`).
+- **Texture streaming.** Non-power-of-two compressed textures (for example reeds) no longer get stuck at
+  their lowest detail when an upgrade fails, and UI textures are no longer streamed, so inventory icons
+  stay sharp. Thanks to Trohmm.
+- **Fixes.**
+  - Changing the hands models while a Reference scope is active no longer reads freed memory.
+  - A script asking for an NPC item's bones no longer loads its first-person model (spawn stutter).
+  - The gunfire echo no longer keeps its outdoor value after you step through a doorway.
+  - A new scope size no longer stalls for about 200 ms.
+
+Update the core and Bodycam GAMMA Patch 2.2 together.
+
 ## What's new in v0.4
 
 - **Steam Audio.** On by default (`snd_steam_audio`), sound plays through Valve's Steam Audio. Walls between you and a
@@ -164,8 +192,9 @@ Overhaul. It works with either motion mode, or with the bodycam layer off. See
 ### Upscaling
 
 `r__upscaler` renders the scene below display size and rebuilds it with NVIDIA DLSS (`quality`,
-`balanced`, `performance`), or uses DLSS as anti-aliasing at full size (`dlaa`). Post-processing,
-the scope image and the UI stay at display size. Needs an RTX GPU and Screen Space Shaders; see
+`balanced`, `performance`), or uses DLSS as anti-aliasing at full size (`dlaa`). Post-processing
+and the UI stay at display size; a magnified scope gets its own DLSS upscale at half the display
+height. Needs an RTX GPU and Screen Space Shaders; see
 [docs/UPSCALER.md](docs/UPSCALER.md).
 
 ### Grass

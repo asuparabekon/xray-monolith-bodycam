@@ -1319,8 +1319,7 @@ void CLevel::OnFrame()
 	if (!defer_ph_commander)
 	{
 		PROF_EVENT("m_ph_commander", PROF_CAT(Script));
-		if (CScriptProcess* sp = ai().script_engine().script_process(ScriptEngine::eScriptProcessorLevel))
-			sp->update();
+		ai().script_engine().script_process(ScriptEngine::eScriptProcessorLevel)->update();
 
 		{
 			PROF_EVENT("ph_commander", PROF_CAT(Physics));
@@ -1386,8 +1385,7 @@ void CLevel::script_gc()
 		PROF_EVENT("m_ph_commander", PROF_CAT(Script));
 		{
 			PERF_SCOPE("script_process", "CLevel::script_gc");
-			if (CScriptProcess* sp = ai().script_engine().script_process(ScriptEngine::eScriptProcessorLevel))
-				sp->update();
+			ai().script_engine().script_process(ScriptEngine::eScriptProcessorLevel)->update();
 		}
 
 		{

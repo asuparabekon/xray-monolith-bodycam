@@ -243,6 +243,14 @@ u32 snap_mip_down(u32 valid_mips, u32 mip, u32 count, u32 minimum)
 			return m;
 	return snap_mip_up(valid_mips, mip, minimum);
 }
+// The valid mip closest to mip, the more detailed one on a tie: 600 px keeps 300 px rather than 4 px, 8492 px keeps
+// 132 px rather than the whole chain.
+u32 snap_mip_nearest(u32 valid_mips, u32 mip, u32 count, u32 minimum)
+{
+	const u32 up = snap_mip_up(valid_mips, mip, minimum);
+	const u32 down = snap_mip_down(valid_mips, mip, count, minimum);
+	return (valid_mips & (1u << up)) && mip - up <= down - mip ? up : down;
+}
 // Creates the texture for mips [first, count). A base (upgrade == false) is created with
 // its initial data on the loading thread; an upgrade also gets a view, and payloads over
 // 2 MiB are recorded as command lists that tick() submits one per frame.
@@ -631,11 +639,23 @@ struct state
 	u64 queue_verified = 0;
 	float frame_average = .0167f;
 	float create_average = 1.f;
+	u32 clock = 0, clock_frame = u32(-1);
 };
 state& current()
 {
 	static state value;
 	return value;
+}
+// timeGetTime once per frame: a request sees the frame's time (the hold windows are seconds), and under Wine each
+// clock read costs about a microsecond of the frame's thousands of requests.
+u32 frame_clock(state& s)
+{
+	if (s.clock_frame != RDEVICE.dwFrame)
+	{
+		s.clock = timeGetTime();
+		s.clock_frame = RDEVICE.dwFrame;
+	}
+	return s.clock;
 }
 void memory_report(const char* event)
 {
@@ -711,7 +731,9 @@ u32 visible_demand(const CTexture& t, float pixels)
 	u32 demand = t.streamMinimumMip;
 	while (demand < t.streamBaseMip && size / float(1u << (demand - t.streamMinimumMip)) > pixels)
 		++demand;
-	return snap_mip_up(t.streamValidMips, demand, t.streamMinimumMip);
+	// Over the VRAM budget a snap must not reach full detail, which upgrade_allowed lets through.
+	return vram().over ? snap_mip_down(t.streamValidMips, demand, t.streamBaseMip + 1, t.streamMinimumMip)
+					   : snap_mip_up(t.streamValidMips, demand, t.streamMinimumMip);
 }
 }
 // Over the VRAM budget only full-detail demand (UI, sky, the HUD weapon) is upgraded; the rest waits until textures out
@@ -720,23 +742,27 @@ bool upgrade_allowed(const CTexture& t)
 {
 	return !ps_r__tex_stream || !vram().over || t.streamDemand == t.streamMinimumMip;
 }
-void request(const ref_texture& texture)
+void request(CTexture& t)
 {
-	if (!texture || !texture->streamSourceKey)
+	if (!t.streamSourceKey)
 		return;
-	auto& t = *texture;
 	auto& s = current();
 	if (!t.streamTracked)
 	{
-		s.residents.push_back(texture);
+		s.residents.push_back(ref_texture(&t));
 		t.streamTracked = true;
 	}
 	// Without a geometry hint in the last two frames (UI, sky, LOD billboard atlases, grass, postprocessing) demand full detail.
 	if (RDEVICE.dwFrame - t.streamHintFrame > 2)
 		t.streamDemand = t.streamMinimumMip;
-	t.streamLastVisible = timeGetTime();
+	t.streamLastVisible = frame_clock(s);
 	if (t.streamMip > t.streamDemand && upgrade_allowed(t))
-		queue(texture);
+		queue(ref_texture(&t));
+}
+void request(const ref_texture& texture)
+{
+	if (texture)
+		request(*texture);
 }
 void hint(Shader* shader, float ssa, bool hud)
 {
@@ -761,20 +787,15 @@ void hint(Shader* shader, float ssa, bool hud)
 	{
 		if (verify && s.hint_verified < 4096)
 		{
-			for (auto& e : shader->E)
-				if (e)
-					for (auto& pass : e->passes)
-						if (pass && pass->T)
-							for (auto& b : *pass->T)
-							{
-								auto& t = b.second;
-								if (!t || t->IsLoading() || !t->streamSourceKey)
+			for (CTexture* t : shader->streamTextures)
+			{
+								if (t->IsLoading() || !t->streamSourceKey)
 									continue;
 								const u32 demand = fullDemand ? t->streamMinimumMip : visible_demand(*t, pixels);
 								R_ASSERT2(
 									t->streamHintFrame == RDEVICE.dwFrame && t->streamDemand <= demand && t->streamPriority >= priority,
 									"Coalesced texture hint lost demand/priority");
-							}
+			}
 			++s.hint_verified;
 		}
 		++s.hint_skips;
@@ -794,24 +815,17 @@ void hint(Shader* shader, float ssa, bool hud)
 	}
 	shader->streamHintFrame = RDEVICE.dwFrame;
 	bool pending = false;
-	for (auto& element : shader->E)
-		if (element)
-			for (auto& pass : element->passes)
-				if (pass && pass->T)
-					for (auto& binding : *pass->T)
+	for (CTexture* texture : shader->streamTextures)
 					{
 						++s.hint_bindings;
-						auto& ref = binding.second;
-						if (!ref)
-							continue;
-						if (ref->IsLoading())
+						if (texture->IsLoading())
 						{
 							pending = true;
 							continue;
 						}
-						if (!ref->streamSourceKey)
+						if (!texture->streamSourceKey)
 							continue;
-						auto& t = *ref;
+						auto& t = *texture;
 						const u32 demand = fullDemand ? t.streamMinimumMip : visible_demand(t, pixels);
 						if (t.streamHintFrame != RDEVICE.dwFrame)
 						{
@@ -826,7 +840,7 @@ void hint(Shader* shader, float ssa, bool hud)
 						if (t.streamRequested)
 							s.queue_floor = (std::min)(s.queue_floor, t.streamPriority);
 						t.streamHintFrame = RDEVICE.dwFrame;
-						request(ref); // prewarm geometry before its draw/occlusion result
+						request(t); // prewarm geometry before its draw/occlusion result
 					}
 	if (pending)
 		shader->streamHintFrame = u32(-1); // recheck resources completing within this frame
@@ -836,6 +850,8 @@ void tick()
 	PERF_SCOPE("texture_stream_tick", "frame_boundary", RDEVICE.dwFrame);
 	auto& s = current();
 	const u32 now = timeGetTime();
+	s.clock = now;
+	s.clock_frame = RDEVICE.dwFrame;
 	update_vram(now);
 	constexpr u32 hold = 5000; // ms unseen, or at a lower stable demand, before a downgrade
 	static u32 last_report = 0;
@@ -1211,8 +1227,9 @@ ID3DBaseTexture* CTexture::TryLoadStreamBase(u32& bytes)
 			return nullptr;
 		}
 		minimum = layout.cube ? 0u : (std::min)(u32(get_texture_load_lod(path)), layout.count - 1);
-		minimum = snap_mip_up(validMips, minimum, 0);
-		first = snap_mip_down(validMips, layout.first_at_most(256, minimum), layout.count, minimum);
+		// The texture quality setting caps detail, so its mip snaps toward less.
+		minimum = snap_mip_down(validMips, minimum, layout.count, 0);
+		first = snap_mip_nearest(validMips, layout.first_at_most(256, minimum), layout.count, minimum);
 		if (!create_product(input, layout, first, base, false))
 		{
 			++fallbacks;

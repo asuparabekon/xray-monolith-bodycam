@@ -491,7 +491,8 @@ into it.
 
 Internal Image Ghosts scales the secondary copies of the scene image on
 the physical PiP route; Light Highlights controls environmental-light highlights on the glass
-separately, and neither changes reticle ghosting. Particle colours are reconstructed through the
+separately, and neither changes reticle ghosting. What the scope view draws after its lighting
+(reflections, water, rain, glass, particles, volumetric light, sunshafts) is reconstructed through the
 installed tone curve. With a curve that clips at display white, clipped pixels cannot recover their
 HDR energy, which keeps near-white fire particles from turning a false colour. With ADS Reflection
 at 0, environment reflections disappear during ADS and direct glass highlights

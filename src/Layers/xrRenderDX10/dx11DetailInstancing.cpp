@@ -1305,13 +1305,7 @@ void CDetailManager::inst_Build()
 			for (u32 k = 0; k < vis.size(); k++)
 			{
 				SlotItemVec* items = vis[k];
-				InstSpan span = { items, total, 0, rows_obj ? m_vis_rows[v][O][k] : u32(-1), { 0, 0, 0 }, 0 };
-				if (!items->empty())
-				{
-					span.P = items->front()->position;
-					span.distance = items->front()->distance;
-				}
-				m_inst_spans.push_back(span);
+				m_inst_spans.push_back({ items, total, 0, rows_obj ? m_vis_rows[v][O][k] : u32(-1), { 0, 0, 0 }, 0 });
 				total += u32(items->size());
 			}
 		}
@@ -1319,6 +1313,17 @@ void CDetailManager::inst_Build()
 	}
 
 	const u32 spans = u32(m_inst_spans.size());
+	// Each span's first item is a cache miss of its own: read them on the workers, not in the loop above.
+	xr_parallel_for(0u, spans,
+		[&](u32 s)
+		{
+			InstSpan& span = m_inst_spans[s];
+			if (!span.items->empty())
+			{
+				span.P = span.items->front()->position;
+				span.distance = span.items->front()->distance;
+			}
+		});
 	if (res_On() && !m_res_off && total && total + (spans + 4) / 4 <= (1u << 24) && res_Create(total))
 	{
 		const u32 lists = u32(m_rows.size()) * (dm_obj_in_slot * 3);

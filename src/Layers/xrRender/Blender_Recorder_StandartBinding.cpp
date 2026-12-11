@@ -886,6 +886,11 @@ static class dev_param_8 : public R_constant_setup
 		if (ps_r__svp_nvg_objective && Device.true_pip_on && x >= 1.f
 			&& CRender::svp_pass_now())
 			x = floorf(x) + 0.10f;
+#if RENDER == R_R4
+		// the Reference capture takes the scope scene without night vision; the main view encodes the lens once
+		if (CRender::svp_pass_now() && RImplementation.Target->scope_reference_capture_admitted())
+			x = 0.f;
+#endif
 		RCache.set_c(C, x, ps_dev_param_8.y, ps_dev_param_8.z, ps_dev_param_8.w);
 	}
 }    dev_param_8;

@@ -39,8 +39,7 @@ void LoadConfig()
 	g_config.loaded = true;
 	LPCSTR section = "gunfire_tails";
 	g_config.outdoor = SteamAudio::SplitList(pSettings->r_string(section, "outdoor"));
-	const xr_vector<xr_string> indoor_list = SteamAudio::SplitList(pSettings->r_string(section, "indoor"));
-	g_config.indoor = indoor_list.empty() ? "" : indoor_list.front();
+	g_config.indoor = pSettings->r_string(section, "indoor");
 	g_config.npc = SteamAudio::SplitList(pSettings->r_string(section, "npc"));
 	g_config.echo = SteamAudio::SplitList(pSettings->r_string(section, "echo"));
 	g_config.npc_range = pSettings->r_fvector2(section, "npc_range");
@@ -74,14 +73,11 @@ xr_string IndoorTake(const xr_string& tail_class, int n)
 bool Solid(u16 index)
 {
 	static std::array<std::atomic<s8>, 1u << 14> known{}; // 0 not yet, 1 solid, 2 left out; CDB::TRI::material is 14 bits
-	if (index >= known.size() || index >= GMLib.CountMaterial())
-		return false;
+	VERIFY(index < GMLib.CountMaterial());
 	s8 value = known[index].load(std::memory_order_relaxed);
 	if (!value)
 	{
 		const SGameMtl* material = GMLib.GetMaterialByIdx(index);
-		if (!material)
-			return false;
 		string256 name;
 		xr_strcpy(name, material->m_Name.c_str());
 		xr_strlwr(name);
@@ -137,28 +133,15 @@ float Measure(const Fvector& p)
 	return 0.7f * up_hits / up_rays + 0.3f * around / 12.f;
 }
 
-// 0 under open sky, 1 enclosed, round the camera; re-measured only when the camera moves >= 0.5 m or level changes.
+// 0 under open sky, 1 enclosed, round the camera; measured at most once a frame.
 float Enclosure()
 {
 	static float value = 0.f;
-	static Fvector last_pos{};
-	static const void* last_level = nullptr;
-	static const void* last_model = nullptr;
-	static shared_str last_name;
+	static u32 frame = u32(-1);
 	if (!g_pGameLevel)
 		return 0.f;
-	const void* model = g_pGameLevel->ObjectSpace.GetStaticModel();
-	const shared_str& name = g_pGameLevel->name();
-	const Fvector& p = Device.frame_camera.position;
-	if (last_level != g_pGameLevel || last_model != model || last_name != name ||
-		last_pos.distance_to_sqr(p) >= 0.5f * 0.5f)
-	{
-		value = Measure(p);
-		last_pos = p;
-		last_level = g_pGameLevel;
-		last_model = model;
-		last_name = name;
-	}
+	if (frame != Device.dwFrame)
+		value = Measure(Device.frame_camera.position), frame = Device.dwFrame;
 	return value;
 }
 

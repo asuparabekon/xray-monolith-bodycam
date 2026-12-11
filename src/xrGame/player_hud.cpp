@@ -1228,6 +1228,7 @@ bool player_hud::set_hands_visuals(LPCSTR right_visual, LPCSTR left_visual)
 		return false;
 	}
 
+	UnbindReferenceWeapon();
 	if (m_model)
 	{
 		IRenderVisual* v = m_model->dcast_RenderVisual();

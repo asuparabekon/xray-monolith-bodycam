@@ -367,7 +367,7 @@ bool CRenderTarget::draw_hybrid_reflex()
 		const bool reference = M && M->scope_reference_current() && scope_reference_raw_frame == Device.dwFrame &&
 			scope_reference_raw_stamp == M->scope_reference_packet.Stamp();
 		reticle_capture_begin(reference);
-		u_setrt(Width, Height, (reference ? rt_reticle_capture_light : rt_secondVP)->pRT, nullptr, nullptr, nullptr);
+		u_setrt(PostWidth, PostHeight, (reference ? rt_reticle_capture_light : rt_secondVP)->pRT, nullptr, nullptr, nullptr);
 		RCache.set_CullMode(CULL_CCW);
 		RCache.set_Stencil(FALSE);
 		RCache.set_ColorWriteEnable();

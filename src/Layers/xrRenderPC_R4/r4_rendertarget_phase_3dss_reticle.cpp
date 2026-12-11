@@ -64,7 +64,8 @@ public:
 	}
 };
 
-// the glow reach mask: element 0 tiles both glow sources, 1 dilates the mask into its spare, 2 dilates it back
+// the glow reach mask: element 3 marks 4 px blocks of both glow sources, 0 reduces them to 16 px tiles, 1 dilates
+// the mask into its spare, 2 dilates it back
 class CBlender_reticle_glow_mask : public IBlender
 {
 public:
@@ -75,11 +76,16 @@ public:
 	void Compile(CBlender_Compile& C) override
 	{
 		IBlender::Compile(C);
-		if (C.iElement == 0)
+		if (C.iElement == 3)
 		{
-			C.r_Pass("stub_screen_space", "reticle_glow_tile", FALSE, FALSE, FALSE);
+			C.r_Pass("stub_screen_space", "reticle_glow_quad", FALSE, FALSE, FALSE);
 			C.r_dx10Texture("s_glow_cores", "$user$reticle_emission");
 			C.r_dx10Texture("s_glow_fibre", "$user$reticle_glow_source");
+		}
+		else if (C.iElement == 0)
+		{
+			C.r_Pass("stub_screen_space", "reticle_glow_tile", FALSE, FALSE, FALSE);
+			C.r_dx10Texture("s_glow_quads", "$user$reticle_glow_quad");
 		}
 		else
 		{
@@ -102,6 +108,7 @@ void CRenderTarget::reticle_glow_create()
 	// one texel per 16 px tile (reticle_glow_tile.ps)
 	rt_reticle_glow_mask[0].create("$user$reticle_glow_mask", (PostWidth + 15) / 16, (PostHeight + 15) / 16, D3DFMT_A8R8G8B8);
 	rt_reticle_glow_mask[1].create("$user$reticle_glow_mask_tmp", (PostWidth + 15) / 16, (PostHeight + 15) / 16, D3DFMT_A8R8G8B8);
+	rt_reticle_glow_quad.create("$user$reticle_glow_quad", (PostWidth + 3) / 4, (PostHeight + 3) / 4, D3DFMT_A8R8G8B8);
 	static CBlender_reticle_glow_mask mask;
 	s_reticle_glow_mask.create(&mask, "reticle_glow_mask");
 	rt_tube_source.create("$user$tube_source", 1, 1, D3DFMT_A16B16G16R16F);
@@ -423,9 +430,8 @@ void CRenderTarget::reticle_glow_composite(const ref_rt& target, bool night_visi
 		const float reach_m = 2.f * taps(size.y * pmax / 2.f) + 6.f;
 		const float reach_w = 4.f * taps(size.z * pmax / 4.f) + 12.f;
 		auto tiles = [](float reach) { return ceilf(reach / 16.f) + 1.f; };
-		const u32 mw = rt_reticle_glow_mask[0]->dwWidth, mh = rt_reticle_glow_mask[0]->dwHeight;
 		auto mask_pass = [&](u32 element, const ref_rt& out, float ax, float ay) {
-			set_viewport_size(HW.pContext, float(mw), float(mh));
+			set_viewport_size(HW.pContext, float(out->dwWidth), float(out->dwHeight));
 			u_setrt(out, nullptr, nullptr, nullptr);
 			RCache.set_Element(s_reticle_glow_mask->E[element]);
 			RCache.set_c("reticle_glow_dilate", ax, ay, 0.f, 0.f);
@@ -435,6 +441,7 @@ void CRenderTarget::reticle_glow_composite(const ref_rt& target, bool night_visi
 			RCache.set_Stencil(FALSE);
 			RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
 		};
+		mask_pass(3, rt_reticle_glow_quad, 0.f, 0.f);
 		mask_pass(0, rt_reticle_glow_mask[0], 0.f, 0.f);
 		mask_pass(1, rt_reticle_glow_mask[1], 1.f, 0.f);
 		mask_pass(2, rt_reticle_glow_mask[0], 0.f, 1.f);

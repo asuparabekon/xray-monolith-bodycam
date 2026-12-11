@@ -166,9 +166,6 @@ void CRender::renderViewports(BOOL bSUN)
 		TargetMain->svp_objective_hud_report();
 		svp_stats::cpu_end(svp_stats::CPU_HUD);
 		svp_stats::cpu_begin(svp_stats::CPU_REPLAY);
-		// pip stencil the dead corners after the native scope draw
-		if (!RImplementation.o.dx10_msaa && TargetSVP)
-			TargetSVP->stamp_svp_corner_mask();
 		TargetMain->SetActive(); // shadow generation + main accumulation run on the main target
 		svp_stats::cpu_end(svp_stats::CPU_REPLAY);
 

@@ -526,27 +526,13 @@ AuthoredMotionProfile MeasureAuthoredMotion(IKinematicsAnimated* const (&models)
 	u16 lead_bone, MotionID motion)
 {
 	AuthoredMotionProfile profile;
-	if (!models[kRightArm] || !models[kLeftArm])
-		return profile;
-	const CMotion* lead_motion = models[kRightArm]->LL_GetMotion(motion, lead_bone);
-	const u32 key_count = lead_motion ? lead_motion->get_count() : 0;
+	const u32 key_count = models[kRightArm]->LL_GetMotion(motion, lead_bone)->get_count();
 	if (!key_count)
 		return profile;
-	// Cap pairwise O(N^2) comparison to <= 32 evenly distributed keys across the cycle to avoid first-equip hitches.
-	constexpr u32 kMaxSamples = 32;
-	const u32 sample_count = std::min(key_count, kMaxSamples);
 	xr_vector<Fmatrix> lead;
 	xr_vector<Fmatrix> wrist[kArmCount], forearm[kArmCount], upperarm[kArmCount];
-	lead.reserve(sample_count);
-	for (unsigned side = 0; side < kArmCount; ++side)
+	for (u32 key = 0; key < key_count; ++key)
 	{
-		wrist[side].reserve(sample_count);
-		forearm[side].reserve(sample_count);
-		upperarm[side].reserve(sample_count);
-	}
-	for (u32 i = 0; i < sample_count; ++i)
-	{
-		const u32 key = sample_count > 1 ? (i * (key_count - 1)) / (sample_count - 1) : 0;
 		CBlend moment{};
 		moment.timeCurrent = float(key) / SAMPLE_FPS;
 		lead.push_back(BodycamAuthoredBoneTransform(models[kRightArm], motion, moment, lead_bone));
@@ -574,7 +560,7 @@ AuthoredMotionProfile MeasureAuthoredMotion(IKinematicsAnimated* const (&models)
 	profile.metrics.forearm_rotation = arm_extent(forearm);
 	profile.metrics.upperarm_rotation = arm_extent(upperarm);
 	profile.gains = CalculateAuthoredMotionGains(profile.metrics);
-	profile.sample_count = u32(lead.size());
+	profile.sample_count = key_count;
 	profile.valid = true;
 	return profile;
 }
@@ -930,32 +916,22 @@ void HudArms::State::Reset()
 	m_arm_ik = {};
 	m_chain = {};
 
-	IKinematics* right_model = m_hud.m_model ? m_hud.m_model->dcast_PKinematics() : nullptr;
-	if (right_model)
-	{
-		HudArmChain& right = m_arms[kRightArm];
-		right.clavicle = ResolveArmBone(right_model, "r_clavicle", "bip01_r_clavicle");
-		right.upperarm = ResolveArmBone(right_model, "r_upperarm", "bip01_r_upperarm");
-		right.forearm = ResolveArmBone(right_model, "r_forearm", "bip01_r_forearm");
-		right.twist = ResolveArmBone(right_model, "r_forearm_twist", "bip01_r_forearm_twist");
-		right.hand = ResolveArmBone(right_model, "r_hand", "bip01_r_hand");
-		m_primary_anchor = ResolveArmBone(right_model, "lead_gun", "ancor_0");
-	}
-	else
-	{
-		m_primary_anchor = BI_NONE;
-	}
+	IKinematics* right_model = m_hud.m_model->dcast_PKinematics();
+	HudArmChain& right = m_arms[kRightArm];
+	right.clavicle = ResolveArmBone(right_model, "r_clavicle", "bip01_r_clavicle");
+	right.upperarm = ResolveArmBone(right_model, "r_upperarm", "bip01_r_upperarm");
+	right.forearm = ResolveArmBone(right_model, "r_forearm", "bip01_r_forearm");
+	right.twist = ResolveArmBone(right_model, "r_forearm_twist", "bip01_r_forearm_twist");
+	right.hand = ResolveArmBone(right_model, "r_hand", "bip01_r_hand");
+	m_primary_anchor = ResolveArmBone(right_model, "lead_gun", "ancor_0");
 
-	IKinematics* left_model = m_hud.m_model_2 ? m_hud.m_model_2->dcast_PKinematics() : nullptr;
-	if (left_model)
-	{
-		HudArmChain& left = m_arms[kLeftArm];
-		left.clavicle = ResolveArmBone(left_model, "l_clavicle", "bip01_l_clavicle");
-		left.upperarm = ResolveArmBone(left_model, "l_upperarm", "bip01_l_upperarm");
-		left.forearm = ResolveArmBone(left_model, "l_forearm", "bip01_l_forearm");
-		left.twist = ResolveArmBone(left_model, "l_forearm_twist", "bip01_l_forearm_twist");
-		left.hand = ResolveArmBone(left_model, "l_hand", "bip01_l_hand");
-	}
+	IKinematics* left_model = m_hud.m_model_2->dcast_PKinematics();
+	HudArmChain& left = m_arms[kLeftArm];
+	left.clavicle = ResolveArmBone(left_model, "l_clavicle", "bip01_l_clavicle");
+	left.upperarm = ResolveArmBone(left_model, "l_upperarm", "bip01_l_upperarm");
+	left.forearm = ResolveArmBone(left_model, "l_forearm", "bip01_l_forearm");
+	left.twist = ResolveArmBone(left_model, "l_forearm_twist", "bip01_l_forearm_twist");
+	left.hand = ResolveArmBone(left_model, "l_hand", "bip01_l_hand");
 
 	OnWeaponChanged(m_hud.attached_item(0));
 }
@@ -1266,10 +1242,7 @@ bool HudArms::State::FullLoweringInfluence() const
 // attachment out of it.
 Fmatrix HudArms::State::ClassicParentFrame() const
 {
-	CActor* actor = Actor();
-	if (!actor || !actor->cam_FirstEye())
-		return Fidentity;
-	Fmatrix eye = Device.world_to_hud_frame(EyeFrame(*actor->cam_FirstEye())); // F8: m_transform is HUD frame
+	Fmatrix eye = Device.world_to_hud_frame(EyeFrame(*Actor()->cam_FirstEye())); // F8: m_transform is HUD frame
 	eye.i.normalize_safe();
 	eye.j.crossproduct(eye.k, eye.i);
 	eye.j.normalize_safe();

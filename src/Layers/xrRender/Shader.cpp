@@ -121,7 +121,6 @@ ShaderElement::ShaderElement()
 
 	flags.iScopeLense = 0; 	//  Redotix99: for 3D Shader Based Scopes
 	flags.bScopePhysicalGlass = FALSE;
-	flags.bScopeParticleTransfer = FALSE;
 	//	0 = eNoLense, 
 	//  1 = eBackLense, 
 	//  2 = eZwriteLense, 
@@ -234,7 +233,24 @@ void Shader::_copy(Shader& Other)
 	{
 		E[i] = Other.E[i];
 	}
+#ifdef USE_DX11
+	stream_collect_textures();
+#endif
 }
+
+#ifdef USE_DX11
+void Shader::stream_collect_textures()
+{
+	streamTextures.clear();
+	for (auto& element : E)
+		if (element)
+			for (auto& pass : element->passes)
+				if (pass && pass->T)
+					for (auto& binding : *pass->T)
+						if (CTexture* t = binding.second._get(); t && std::find(streamTextures.begin(), streamTextures.end(), t) == streamTextures.end())
+							streamTextures.push_back(t);
+}
+#endif
 
 //SConstantList::SConstantList()
 //{

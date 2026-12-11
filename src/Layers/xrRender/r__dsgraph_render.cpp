@@ -128,7 +128,9 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 		// after an Invalidate, a null input signature at the draw), as with a 3DSS overlay element on a magnifier flip-in
 		if (!item.pSE || item.pSE->passes.empty() || !item.pSE->passes[0])
 			continue;
-		if (svp_cull_reject(item.pVisual, item.pMatrix))
+		if (item.scope_only && !CRender::svp_pass_now())
+			continue;
+		if (svp_cull_reject(item.pVisual, item.pMatrix, item.pObject))
 		{
 			// pip skip off-cone SVP geometry
 			if (ps_r__svp_stats)
@@ -152,8 +154,6 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 #endif
 		VERIFY(V && V->shader._get());
 		if (svp_objective_hides(item))
-			continue;
-		if (g_svp_reference_particle_replay && svp_culls_apply() && !item.pSE->flags.bScopeParticleTransfer)
 			continue;
 #if RENDER == R_R4
 		const bool physicalGlass = item.pSE->flags.bScopePhysicalGlass;
@@ -190,7 +190,6 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 			}
 		}
 #endif
-		reference_particle_bind();
 #if defined(USE_DX10) || defined(USE_DX11)
 		if constexpr (BusMask)
 			bus_mask_apply(item.bus_tag);
@@ -320,9 +319,9 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 					continue;
 			}
 #endif
-			if (g_svp_reference_particle_replay && svp_culls_apply() && !reference_particle_shader(packet.pCS))
+			if (packet.item.scope_only && !CRender::svp_pass_now())
 				continue;
-			if (svp_cull_reject(packet.item.pVisual, packet.item.pMatrix))
+			if (svp_cull_reject(packet.item.pVisual, packet.item.pMatrix, packet.item.pObject))
 			{
 				// pip skip off-cone SVP geometry
 				if (ps_r__svp_stats)
@@ -424,7 +423,6 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
                 RImplementation.apply_lmaterial();
             }
 
-            reference_particle_bind();
 			auto& item = packet.item;
 #ifdef USE_DX11
             if(CRender::svp_pass_now()) texture_stream::hint(item.pVisual->shader._get(), item.ssa, item.b_hud_mode);
@@ -675,15 +673,15 @@ void CDSGraphManager::r_dsgraph_bus_keep_forward()
 	bus_forward_xforms.clear();
 	u32 count = 0;
 	for (auto& packet : RGraph.mapDynamicPasses[1][0])
-		count += packet.item.bus_tag != 0;
+		count += packet.item.bus_tag && !packet.item.scope_only;
 	for (auto* sorted : { &RGraph.mapDynamicSorted.Sorted, &RGraph.mapCustomFOVSorted.Sorted })
 		for (auto& item : *sorted)
-			count += item.bus_tag != 0;
+			count += item.bus_tag && !item.scope_only;
 	if (!count)
 		return;
 	bus_forward_xforms.reserve(count);
 	for (auto& packet : RGraph.mapDynamicPasses[1][0])
-		if (packet.item.bus_tag)
+		if (packet.item.bus_tag && !packet.item.scope_only)
 		{
 			bus_forward_xforms.push_back(*packet.item.pMatrix);
 			packet.item.pMatrix = &bus_forward_xforms.back();
@@ -691,7 +689,7 @@ void CDSGraphManager::r_dsgraph_bus_keep_forward()
 		}
 	for (auto* sorted : { &RGraph.mapDynamicSorted.Sorted, &RGraph.mapCustomFOVSorted.Sorted })
 		for (auto& item : *sorted)
-			if (item.bus_tag)
+			if (item.bus_tag && !item.scope_only)
 			{
 				bus_forward_xforms.push_back(*item.pMatrix);
 				item.pMatrix = &bus_forward_xforms.back();
@@ -965,7 +963,7 @@ void CDSGraphManager::r_dsgraph_render_sorted(bool render_hud)
 		r_dsgraph_render_sorted_hud();
 
 	// Camera Script Attachments
-	if (!g_svp_reference_particle_replay && RGraph.mapCamAttachedSorted.Sorted.size())
+	if (RGraph.mapCamAttachedSorted.Sorted.size())
 	{
 		RImplementation.rmNear();
 		// Change projection
@@ -1083,6 +1081,8 @@ void CDSGraphManager::r_dsgraph_render_water_ssr()
 	{
 		dxRender_Visual* V = N.pVisual;
 		VERIFY(V);
+		if (svp_cull_reject(V, N.pMatrix))
+			continue;
 
 		RCache.set_Shader(RImplementation.Target->s_ssfx_water_ssr);
 
@@ -1114,6 +1114,8 @@ void CDSGraphManager::r_dsgraph_render_water(bool clearGraph)
 	{
 		dxRender_Visual* V = N.pVisual;
 		VERIFY(V);
+		if (svp_cull_reject(V, N.pMatrix))
+			continue;
 
 #ifdef USE_DX11
 		if (RImplementation.o.ssfx_water)

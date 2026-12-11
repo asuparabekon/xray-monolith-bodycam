@@ -387,14 +387,14 @@ void UpdateArmIk(const ArmIkSettings& settings, ArmIkState& state, const Simulat
 	wrist_rot_target = LimitArmRotation(wrist_rot_target, settings);
 	const float tension = ArmIkTension(settings, input);
 	UpdateArmPoseSpring(
-		state.wrist_rot, state.wrist_rot_vel, wrist_rot_target, settings.wrist_settle_time, kWristDefaultSettle, 20.f * .12f, tension, input.dt);
+		state.wrist_rot, state.wrist_rot_vel, wrist_rot_target, settings.wrist_settle_time, kWristReferenceSettle, 20.f * .12f, tension, input.dt);
 
 	SVec3 arm_follow_target = wrist_rot_target;
 	arm_follow_target.Mul(settings.arm_follow_scale);
 	arm_follow_target.Add(0.f, pitch_throw * settings.mouse_pitch * mouse_weight, 0.f);
 	arm_follow_target = LimitArmRotation(arm_follow_target, settings);
 	UpdateArmPoseSpring(
-		state.arm_follow_rot, state.arm_follow_rot_vel, arm_follow_target, settings.follow_settle_time, kFollowDefaultSettle, 1.f, tension, input.dt);
+		state.arm_follow_rot, state.arm_follow_rot_vel, arm_follow_target, settings.follow_settle_time, kFollowReferenceSettle, 1.f, tension, input.dt);
 
 	output.arm_ik_active =
 		state.weight > kArmIdle || state.wrist_rot.Magnitude() > kArmIdle || state.arm_follow_rot.Magnitude() > kArmIdle;

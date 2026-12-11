@@ -76,21 +76,92 @@ bool CSkeletonX::SVP_BoneCornersWorld(u16 bone, const Fmatrix& pose, Fvector* co
 	return true;
 }
 
-// pip posed world verts of the flagged bones, the same palette composition as the bone corners
-u32 CSkeletonX::SVP_MeshVertsWorld(const Fmatrix& pose, const xr_vector<u8>& through, xr_vector<Fvector>& out)
+// pip the near measure's vertex chunks: each bone's verts in Morton order within the bone's bounds, so a chunk is a
+// compact patch whose box rejects it whole when it is behind, outside the cone, or no nearer than the best found
+void CSkeletonX::SVP_BuildMeshChunks()
 {
-	if (!Parent || through.empty())
-		return 0;
-	// render thread scratch, measured every frame, so the buffers keep their capacity
-	static xr_vector<Fvector> bind;
-	static xr_vector<u16> bone;
-	static xr_vector<Fmatrix> palette;
-	static xr_vector<u8> ok;
-	bind.clear();
-	bone.clear();
+	constexpr u32 chunk_verts = 128;
+	xr_vector<Fvector> bind;
+	xr_vector<u16> bone;
 	SVP_GatherVerts(bind, bone);
 	if (bind.empty())
-		return 0;
+		return;
+	const u32 bone_slots = u32(*std::max_element(bone.begin(), bone.end())) + 1;
+	xr_vector<u32> start;
+	start.assign(bone_slots + 1, 0);
+	for (const u16 b : bone)
+		++start[b + 1];
+	for (u32 b = 0; b < bone_slots; ++b)
+		start[b + 1] += start[b];
+	svp_bone_verts.resize(bind.size());
+	{
+		xr_vector<u32> cursor;
+		cursor.assign(start.begin(), start.end() - 1);
+		for (u32 i = 0; i < bind.size(); ++i)
+			svp_bone_verts[cursor[bone[i]]++] = bind[i];
+	}
+	// 10 bits per axis interleaved: nearby verts get nearby codes
+	auto spread = [](u32 v)
+	{
+		v = (v | (v << 16)) & 0x030000FF;
+		v = (v | (v << 8)) & 0x0300F00F;
+		v = (v | (v << 4)) & 0x030C30C3;
+		v = (v | (v << 2)) & 0x09249249;
+		return v;
+	};
+	xr_vector<std::pair<u32, Fvector>> keyed;
+	svp_bone_chunk.assign(bone_slots + 1, 0);
+	svp_chunk_vert.clear();
+	svp_chunk_box.clear();
+	for (u32 b = 0; b < bone_slots; ++b)
+	{
+		svp_bone_chunk[b] = (u32)svp_chunk_box.size();
+		if (start[b] == start[b + 1])
+			continue;
+		Fbox bounds;
+		bounds.invalidate();
+		for (u32 i = start[b]; i < start[b + 1]; ++i)
+			bounds.modify(svp_bone_verts[i]);
+		Fvector size;
+		bounds.getsize(size);
+		keyed.clear();
+		for (u32 i = start[b]; i < start[b + 1]; ++i)
+		{
+			const Fvector& v = svp_bone_verts[i];
+			auto q = [](float x, float lo, float span) { return span > EPS_S ? u32(clampr((x - lo) / span, 0.f, 1.f) * 1023.f) : 0u; };
+			const u32 code = spread(q(v.x, bounds.min.x, size.x)) | (spread(q(v.y, bounds.min.y, size.y)) << 1)
+				| (spread(q(v.z, bounds.min.z, size.z)) << 2);
+			keyed.emplace_back(code, v);
+		}
+		std::sort(keyed.begin(), keyed.end(), [](const auto& l, const auto& r) { return l.first < r.first; });
+		for (u32 i = 0; i < keyed.size(); ++i)
+		{
+			if (i % chunk_verts == 0)
+			{
+				svp_chunk_vert.push_back(start[b] + i);
+				svp_chunk_box.emplace_back().invalidate();
+			}
+			svp_bone_verts[start[b] + i] = keyed[i].second;
+			svp_chunk_box.back().modify(keyed[i].second);
+		}
+	}
+	svp_bone_chunk[bone_slots] = (u32)svp_chunk_box.size();
+	svp_chunk_vert.push_back((u32)svp_bone_verts.size());
+}
+
+float CSkeletonX::SVP_MeshNearAxial(
+	const Fmatrix& pose, const xr_vector<u8>& through, const Fvector& apex, const Fvector& axis, float tan_half, u32& tested)
+{
+	tested = 0;
+	if (!Parent || through.empty())
+		return flt_max;
+	if (svp_bone_chunk.empty())
+		SVP_BuildMeshChunks();
+	if (svp_bone_chunk.empty())
+		return flt_max;
+	// render thread scratch, measured every frame, so the buffers keep their capacity
+	static xr_vector<Fmatrix> palette;
+	static xr_vector<u8> ok;
 	palette.resize(through.size());
 	ok.assign(through.size(), 0);
 	{
@@ -107,21 +178,78 @@ u32 CSkeletonX::SVP_MeshVertsWorld(const Fmatrix& pose, const xr_vector<u8>& thr
 			ok[b] = 1;
 		}
 	}
-	u32 added = 0;
-	for (u32 i = 0; i < bind.size(); ++i)
+	// a chunk is skipped only when its posed box proves no vert in it can pass the per-vert test below: all corners
+	// behind the apex plane, all past one tangent plane of the (convex) cone, or none nearer than the best so far;
+	// the margin keeps rounding between corner and vert transforms on the testing side
+	constexpr float margin = 1e-4f;
+	const float cos_half = 1.f / _sqrt(1.f + tan_half * tan_half);
+	const float sin_half = tan_half * cos_half;
+	float best = flt_max;
+	const u32 bones = _min((u32)through.size(), (u32)svp_bone_chunk.size() - 1);
+	for (u32 b = 0; b < bones; ++b)
 	{
-		const u16 b = bone[i];
-		if (b >= (u16)through.size() || !ok[b])
+		if (!ok[b])
 			continue;
-		Fvector w;
-		palette[b].transform_tiny(w, bind[i]);
-		if (_valid(w))
+		const Fmatrix& X = palette[b];
+		for (u32 c = svp_bone_chunk[b]; c < svp_bone_chunk[b + 1]; ++c)
 		{
-			out.push_back(w);
-			++added;
+			Fvector corner[8], center;
+			for (u32 k = 0; k < 8; ++k)
+			{
+				Fvector local;
+				svp_chunk_box[c].getpoint(k, local);
+				X.transform_tiny(corner[k], local);
+				corner[k].sub(apex);
+			}
+			float lo = flt_max, hi = -flt_max;
+			for (const Fvector& o : corner)
+			{
+				const float a = o.dotproduct(axis);
+				lo = _min(lo, a);
+				hi = _max(hi, a);
+			}
+			if (!(hi + margin > EPS) || lo - margin >= best)
+				continue;
+			// the tangent plane through the apex nearest the box centre: the cone lies on its inner side
+			center.set(0.f, 0.f, 0.f);
+			for (const Fvector& o : corner)
+				center.add(o);
+			center.mul(0.125f);
+			Fvector radial;
+			radial.mad(center, axis, -center.dotproduct(axis));
+			const float radial_len = radial.magnitude();
+			if (radial_len > EPS_L)
+			{
+				radial.div(radial_len);
+				Fvector n;
+				n.mul(radial, cos_half).mad(axis, -sin_half);
+				bool outside = true;
+				for (const Fvector& o : corner)
+					outside = outside && o.dotproduct(n) > margin;
+				if (outside)
+					continue;
+			}
+			for (u32 i = svp_chunk_vert[c]; i < svp_chunk_vert[c + 1]; ++i)
+			{
+				Fvector w;
+				X.transform_tiny(w, svp_bone_verts[i]);
+				if (!_valid(w))
+					continue;
+				++tested;
+				Fvector o;
+				o.sub(w, apex);
+				const float a = o.dotproduct(axis);
+				if (!(a > EPS))
+					continue;
+				Fvector r;
+				r.mad(o, axis, -a);
+				const float tan_t = r.magnitude() / a;
+				if (_valid(tan_t) && _valid(a) && tan_t < tan_half)
+					best = _min(best, a);
+			}
 		}
 	}
-	return added;
+	return best;
 }
 
 // pip lens bone visibility, hidden markswitch lens meshes must not win the eyepiece pick
@@ -700,30 +828,59 @@ float svp_hud_near_clearance(
 	// verts stand in for the boxes the axis disqualifies, posed from this frame's palette
 	auto mesh_near = [&](CSkeletonX* sk, const Fmatrix& pose, const xr_vector<u8>& through, u32& vert_count) -> float
 	{
-		static xr_vector<Fvector> verts; // render thread scratch, keeps its capacity across frames
-		verts.clear();
 		vert_count = 0;
 		if (!cone_tan_ok)
 			return -1.f;
-		sk->SVP_MeshVertsWorld(pose, through, verts);
-		vert_count = (u32)verts.size();
 		Fvector apex;
 		apex.mad(cone_origin, cone_axis, measure_front);
-		float best = flt_max;
-		for (const Fvector& w : verts)
+		const float best = sk->SVP_MeshNearAxial(pose, through, apex, cone_axis, tan_half, vert_count);
+		return (_valid(best) && best < flt_max) ? _max(best, 0.f) : -1.f;
+	};
+	enum : u8
+	{
+		verdict_unseen,
+		verdict_hidden, // no visible bone, it constrains nothing
+		verdict_behind, // wholly behind the plane by its box: its verts arbitrate
+		verdict_axis, // the sight axis passes through it: housing, its verts arbitrate
+		verdict_missed, // ahead but no visible part by its box: its verts arbitrate
+		verdict_used, // its box floored the near measure
+	};
+	struct bone_verdicts
+	{
+		const void* owner;
+		const Fmatrix* pose;
+		xr_vector<u8> bone;
+	};
+	static xr_vector<bone_verdicts> verdict_sets; // render thread scratch, keeps its capacity across frames
+	u32 verdict_count = 0;
+	auto bone_verdict = [&](CSkeletonX* sk, u16 b, const Fmatrix& pose, Fvector* bc, LPCSTR rn, dxRender_Visual* V) -> u8
+	{
+		if (!sk->SVP_BoneCornersWorld(b, pose, bc))
+			return verdict_hidden;
+		float lo = flt_max;
+		float hi = -flt_max;
+		for (u32 c = 0; c < 8; ++c)
 		{
 			Fvector o;
-			o.sub(w, apex);
-			const float axial = o.dotproduct(cone_axis);
-			if (!(axial > EPS))
-				continue;
-			Fvector radial;
-			radial.mad(o, cone_axis, -axial);
-			const float tan_t = radial.magnitude() / axial;
-			if (_valid(tan_t) && _valid(axial) && tan_t < tan_half)
-				best = _min(best, axial);
+			o.sub(bc[c], cone_origin);
+			const float d = o.dotproduct(cone_axis);
+			lo = _min(lo, d);
+			hi = _max(hi, d);
 		}
-		return (_valid(best) && best < flt_max) ? _max(best, 0.f) : -1.f;
+		// a behind verdict from a lying obb hides forward children, the verts arbitrate
+		if (hi <= measure_front)
+			return verdict_behind;
+		if (axis_through_box(bc))
+		{
+			if (near_dump)
+				PipMsg("[SVP-NEARDUMP] %s vis=%p bone=%u lo=%.3f hi=%.3f axis mesh", rn, (void*)V, b, lo - tube, hi - tube);
+			return verdict_axis;
+		}
+		// a bone obb can undercover the rigid children riding it, the verts arbitrate
+		const float fv = fold_near(bc, lo, hi);
+		if (near_dump)
+			PipMsg("[SVP-NEARDUMP] %s vis=%p bone=%u lo=%.3f hi=%.3f v=%.3f", rn, (void*)V, b, lo - tube, hi - tube, fv);
+		return fv >= 0.f ? verdict_used : verdict_missed;
 	};
 	auto measure_near = [&](dxRender_Visual* V, Fmatrix* M, const CDSGraphManager::SSvpHudAdmission& a, u8 role)
 	{
@@ -742,52 +899,40 @@ float svp_hud_near_clearance(
 		{
 			const Fmatrix& pose = *graph.svp_pose_of(M);
 			const u16 count = sk->SVP_MeasureBoneCount();
+			// the mesh pieces of one skeleton share its bones: each bone's box verdict depends only on the skeleton
+			// and the pose, so it is measured once per frame and replayed for the other pieces
+			bone_verdicts* verdicts = nullptr;
+			for (u32 i = 0; i < verdict_count && !verdicts; ++i)
+				if (verdict_sets[i].owner == sk->SVP_SkeletonOwner() && verdict_sets[i].pose == &pose)
+					verdicts = &verdict_sets[i];
+			if (!verdicts)
+			{
+				if (verdict_count == verdict_sets.size())
+					verdict_sets.emplace_back();
+				verdicts = &verdict_sets[verdict_count++];
+				verdicts->owner = sk->SVP_SkeletonOwner();
+				verdicts->pose = &pose;
+				verdicts->bone.assign(count, verdict_unseen);
+			}
 			Fvector bc[8];
 			xr_vector<u8> through;
 			for (u16 b = 0; b < count; ++b)
 			{
-				if (!sk->SVP_BoneCornersWorld(b, pose, bc))
+				u8& verdict = verdicts->bone[b];
+				if (verdict == verdict_unseen)
+					verdict = bone_verdict(sk, b, pose, bc, rn, V);
+				if (verdict == verdict_hidden)
 					continue;
-				float lo = flt_max;
-				float hi = -flt_max;
-				for (u32 c = 0; c < 8; ++c)
-				{
-					Fvector o;
-					o.sub(bc[c], cone_origin);
-					const float d = o.dotproduct(cone_axis);
-					lo = _min(lo, d);
-					hi = _max(hi, d);
-				}
-				if (hi <= measure_front)
-				{
-					// a behind verdict from a lying obb hides forward children, the verts arbitrate
-					if (through.empty())
-						through.resize(count, 0);
-					through[b] = 1;
-					continue;
-				}
-				if (axis_through_box(bc))
-				{
+				if (verdict == verdict_axis)
 					++axis_bones;
-					if (through.empty())
-						through.resize(count, 0);
-					through[b] = 1;
-					if (near_dump)
-						PipMsg("[SVP-NEARDUMP] %s vis=%p bone=%u lo=%.3f hi=%.3f axis mesh", rn, (void*)V, b, lo - tube, hi - tube);
-					continue;
-				}
-				const float fv = fold_near(bc, lo, hi);
-				if (fv >= 0.f)
+				else if (verdict == verdict_used)
 					++used;
-				else
+				if (verdict != verdict_used)
 				{
-					// a bone obb can undercover the rigid children riding it, the verts arbitrate
 					if (through.empty())
 						through.resize(count, 0);
 					through[b] = 1;
 				}
-				if (near_dump)
-					PipMsg("[SVP-NEARDUMP] %s vis=%p bone=%u lo=%.3f hi=%.3f v=%.3f", rn, (void*)V, b, lo - tube, hi - tube, fv);
 			}
 			if (!through.empty())
 			{

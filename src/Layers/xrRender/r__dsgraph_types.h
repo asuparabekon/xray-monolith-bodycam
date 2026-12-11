@@ -81,6 +81,9 @@ namespace R_dsgraph
 		float fov = 0.f;
 		u8 hud_role = 0;
 		u32 bus_tag = 0;
+		// in the shared main-view graph only because the magnified scope relaxed the small-object discard: the
+		// scope pass draws it, the main view skips it as it would without the scope
+		bool scope_only = false;
 
         DSGraphItem(T key, float _ssa, IRenderable* obj, dxRender_Visual* vis,
             Fmatrix* mat, ShaderElement* se, bool hud, float custom_fov = 0.f, u8 role = 0, u32 tag = 0)

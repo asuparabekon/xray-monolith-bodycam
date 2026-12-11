@@ -186,7 +186,6 @@ ShaderElement* CResourceManager::_CreateElement(ShaderElement& S)
 		if (R_constant_table* constants = N->passes[0]->constants._get())
 		{
 			N->flags.bScopePhysicalGlass = constants->get("scope_reference_physical_glass") != nullptr;
-			N->flags.bScopeParticleTransfer = constants->get("scope_reference_particle_transfer") != nullptr;
 		}
 	}
 	v_elements.push_back(N);
@@ -582,6 +581,9 @@ Shader* CResourceManager::_CreateShader(Shader* InShader)
 	// Create _new_ entry
 	Shader* N = xr_new<Shader>(*InShader);
 	//N->_copy(*InShader);
+#ifdef USE_DX11
+	N->stream_collect_textures();
+#endif
 	N->dwFlags |= xr_resource_flagged::RF_REGISTERED;
 	v_shaders.push_back(N);
 

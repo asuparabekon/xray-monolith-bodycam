@@ -67,7 +67,7 @@ public:
 		}
 
 		// test items
-		for (ISpatialShared S : N->items)
+		for (const ISpatialShared& S : N->items) // the shared db_lock keeps the node and its items
 		{
 			if (!S.get()) continue;
 			if (mask != (S->spatial.type & mask)) continue;

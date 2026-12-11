@@ -6,12 +6,12 @@
 #if defined(USE_DX11)
 
 // pip near-field defocus pass, true when it dispatched else the caller copies
-bool CRenderTarget::svp_nearblur_pass()
+bool CRenderTarget::svp_nearblur_pass(const ref_rt& destination)
 {
 	// pip near-field defocus replaces the plain copy in the realism mode, an uncoupled display
 	// and a live thermal sensor keep full depth of field so they take the plain copy
 	if (ps_r__svp_near_blur > 0.01f && scope_svp_enabled >= 2 && svp_optic_eye_coupled() && !svp_thermal_overlay_active() && rt_Position &&
-		rt_secondVP->pRT)
+		destination->pRT)
 	{
 		EnsureScopeShaders();
 		// the gather reads the z copy and the per-tile reach, without either it takes the plain copy
@@ -118,7 +118,7 @@ bool CRenderTarget::svp_nearblur_pass()
 					RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 3, 0, 1);
 				}
 			}
-			u_setrt(Width, Height, rt_secondVP->pRT, nullptr, nullptr, nullptr);
+			u_setrt(Width, Height, destination->pRT, nullptr, nullptr, nullptr);
 			const u32 Offset = draw(s_svp_nearblur->E[1], w, h);
 			// set_c is stateful, screen_res must be the SVP dims for the SV_Position uv
 			RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);

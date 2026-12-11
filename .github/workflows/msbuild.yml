@@ -1,8 +1,9 @@
 name: MSBuild
 
+# Builds and releases only when a version tag is pushed (e.g. 2026.12.11-bodycam-mt); pushes to the branch build nothing.
 on:
   push:
-    branches: [ "bodycam-mt" ]
+    tags: [ "*-bodycam-mt" ]
   workflow_dispatch:
 
 permissions:
@@ -98,6 +99,7 @@ jobs:
         retention-days: 1
 
   release:
+    if: startsWith(github.ref, 'refs/tags/')
     needs: [pack_gamedata, build_mt]
     name: Release
     runs-on: ubuntu-latest
@@ -107,9 +109,9 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Get Datetime
-      id: datetime
-      run: echo "today=$(date +'%-Y.%-m.%-d')" >> "$GITHUB_OUTPUT"
+    - name: Version from the tag
+      id: version
+      run: echo "version=${GITHUB_REF_NAME%-bodycam-mt}" >> "$GITHUB_OUTPUT"
 
     - name: Download artifacts
       uses: actions/download-artifact@v4.1.8
@@ -126,8 +128,8 @@ jobs:
         unzip ${{env.BUILD_CONF}}_mt_pdb/*.zip -d release_mt/bin
 
         cd release_mt
-        zip -r 'STALKER-Anomaly-modded-exes-MT-TEST_DX11-AVX_${{steps.datetime.outputs.today}}.zip' ./*
-        mv 'STALKER-Anomaly-modded-exes-MT-TEST_DX11-AVX_${{steps.datetime.outputs.today}}.zip' ../
+        zip -r 'STALKER-Anomaly-modded-exes-MT-TEST_DX11-AVX_${{steps.version.outputs.version}}.zip' ./*
+        mv 'STALKER-Anomaly-modded-exes-MT-TEST_DX11-AVX_${{steps.version.outputs.version}}.zip' ../
 
     - name: Move PDBs to folder
       run: |
@@ -140,8 +142,8 @@ jobs:
         files: |
           *.zip
           pdb/*.zip
-        tag_name: "${{steps.datetime.outputs.today}}-bodycam-mt"
-        name: "${{steps.datetime.outputs.today}} Bodycam MT"
+        tag_name: "${{ github.ref_name }}"
+        name: "${{steps.version.outputs.version}} Bodycam MT"
         token: "${{ secrets.GITHUB_TOKEN }}"
 
     # Artifact retention is set on uploads; repository-wide cleanup can delete

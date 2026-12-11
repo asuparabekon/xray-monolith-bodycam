@@ -131,11 +131,12 @@ public:
 
 	// pip SVP geometry cull, active only between begin/end which renderGBuffer brackets around the SVP pass
 	static void svp_cull_begin(Fmatrix& full_xform, bool cull_world);
+	static bool svp_cull_scope_pass(); // arm the scope cone for a scope-pass drain of a shared list, true when armed
 	static void svp_cull_end();
 	static bool svp_cull_active();
 	static void svp_set_lod_scale(float s); // pip SVP LOD: scale captured ssa to the SVP's pixel coverage
 	static void svp_set_ssa_cull(float strength, float cov); // pip SVP small-object cull threshold
-	static bool svp_cull_reject(dxRender_Visual* V, Fmatrix* M);
+	static bool svp_cull_reject(dxRender_Visual* V, Fmatrix* M, IRenderable* O = nullptr);
 	static float svp_drain_lod(float ssa, float R); // pip lod for the drained weapon via the inline lod helpers
 #ifdef USE_DX11
 	static void tree_inst_release(); // drops the instanced-tree VS twins and instance buffer

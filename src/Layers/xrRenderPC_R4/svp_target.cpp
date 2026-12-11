@@ -9,13 +9,12 @@
 #include "../../xrEngine/igame_persistent.h"
 
 extern float ps_r__svp_adaptive_res;
-extern int ps_r__svp_adaptive_grow;
 
 namespace
 {
 svp::TargetSettings target_settings()
 {
-	return { svp_flat_window(), ps_r__svp_adaptive_grow != 0, ps_r__svp_adaptive_res, ps_r__svp_supersample };
+	return { svp_flat_window(), ps_r__svp_adaptive_res };
 }
 
 // half the main view's display height per side; UPSCALER: Device.dwHeight is the render size during the main scene
@@ -26,37 +25,37 @@ svp::TargetFrame target_frame()
 }
 }
 
-// pip allocate the square SVP target the first time an SVP pass runs, with PiP off this is never
-// called so the SVP RTs cost nothing
+// pip the scope target: created with the renderer while PiP is on (r4.cpp), or at the first scope frame after PiP is
+// switched on; a new lens resizes it. With PiP off it is never created.
 void CRender::EnsureTargetSVP()
 {
 	PERF_SCOPE("svp_target_prepare", "EnsureTargetSVP", Device.dwFrame);
 	if (TargetMain)
 		TargetMain->EnsureScopeShaders(); // pip load the lens glue shaders on first aim (idempotent)
-	const auto size = svp::Size(target_settings(), target_frame());
-	const u32 svp_w = size.width;
-	const u32 svp_h = size.height;
-	const u32 old_width = TargetSVP ? TargetSVP->Width : 0;
-	const u32 old_height = TargetSVP ? TargetSVP->Height : 0;
-	if (TargetSVP)
-	{
-		// pip recreate if the supersample / panel-aspect changed the size, so r__svp_supersample applies live (no vid_restart)
-		if (TargetSVP->Width == svp_w && TargetSVP->Height == svp_h)
-			return;
-		{
-			PERF_SCOPE("svp_target_release", "EnsureTargetSVP", Device.dwFrame);
-			xr_delete(TargetSVP);
-		}
-	}
+	// the lens's image size; UPSCALER: the image keeps the size the scope's DLSS was created for and the scene renders
+	// the lens's size below it, so a new lens only resizes the scene targets
+	const auto lens = svp::Size(target_settings(), target_frame());
+	u32 svp_w, svp_h, image_w, image_h;
+	Upscaler::ConfigureScope(lens.width, lens.height, svp_w, svp_h, image_w, image_h);
+	if (TargetSVP && TargetSVP->Width == svp_w && TargetSVP->Height == svp_h && TargetSVP->PostWidth == image_w &&
+		TargetSVP->PostHeight == image_h)
+		return;
+	const u32 old_width = TargetSVP ? TargetSVP->PostWidth : 0;
+	const u32 old_height = TargetSVP ? TargetSVP->PostHeight : 0;
+	const bool resized = TargetSVP != nullptr;
 	{
 		PERF_SCOPE("svp_target_allocate", "EnsureTargetSVP", Device.dwFrame);
-		TargetSVP = xr_new<CRenderTarget>("svp", svp_w, svp_h);
+		if (resized)
+			TargetSVP->resize(svp_w, svp_h, image_w, image_h);
+		else
+			TargetSVP = xr_new<CRenderTarget>("svp", svp_w, svp_h, image_w, image_h);
 	}
 	if (perf_capture::enabled())
 	{
 		static unsigned allocation_records = 0;
 		if (allocation_records++ < 128)
-			Msg("[PERF-SVP-TARGET] frame=%u old=%ux%u new=%ux%u", Device.dwFrame, old_width, old_height, svp_w, svp_h);
+			Msg("[PERF-SVP-TARGET] frame=%u old=%ux%u new=%ux%u scene=%ux%u", Device.dwFrame, old_width, old_height, image_w, image_h,
+				svp_w, svp_h);
 	}
 	// CHK_DX is a no-op so a VRAM-exhausted creation fails silently, never keep a half-built target
 	const bool svp_rt_ok = TargetSVP->rt_secondVP && TargetSVP->rt_secondVP->pSurface && TargetSVP->rt_baseRT &&
@@ -68,9 +67,12 @@ void CRender::EnsureTargetSVP()
 		xr_delete(TargetSVP);
 		return;
 	}
+	// the resized targets hold no image yet: the temporal passes start over as after a new target
+	if (resized)
+		ResetSVPHistory();
 	if (ps_r__svp_diag)
-		PipMsg("[SVP-ALLOC] svp=%ux%u (svp_height=%u aspect=%.2f supersample=%.2f)", svp_w, svp_h, target_frame().baseHeight,
-			Device.m_SecondViewport.svp_panel_aspect, ps_r__svp_supersample);
+		PipMsg("[SVP-ALLOC] svp=%ux%u image=%ux%u (svp_height=%u aspect=%.2f)", TargetSVP->Width, TargetSVP->Height, image_w,
+			image_h, target_frame().baseHeight, Device.m_SecondViewport.svp_panel_aspect);
 }
 
 // flat-panel V-crop: (svp W/H) / panel aspect. 1 when the SVP already matches the panel (non-square path,
@@ -231,14 +233,26 @@ void CRender::ResetSVPHistory()
 void CRenderTarget::RemapTextures()
 {
 	for (auto& r : RenderTargetRemaps)
-		if (!r.first->surface_is(r.second->pSurface))
-			r.first->surface_set(r.second->pSurface);
+	{
+		ID3DBaseTexture* surface = r.rt->pSurface;
+		if (r.texture->surface_is(surface))
+			continue;
+		// The held view keeps its surface alive, so a matching pointer is the same resource.
+		if (r.view && r.surface == surface)
+		{
+			r.texture->view_set(surface, r.view.Get());
+			continue;
+		}
+		r.texture->surface_set(surface);
+		r.surface = surface;
+		r.view = r.texture->get_SRView();
+	}
 }
 
 void CRenderTarget::SetActive(bool force)
 {
 	const bool isMain = this == RImplementation.TargetMain;
-	// UPSCALER: the main view is in its render-size scene stage or, after the upscale, its display-size post stage
+	// UPSCALER: the view is in its render-size scene stage or, after the upscale, its display-size post stage
 	const bool post = Upscaler::Activate(*this, isMain);
 	const u32 width = post ? PostWidth : Width;
 	const u32 height = post ? PostHeight : Height;
@@ -259,16 +273,17 @@ void CRenderTarget::SetActive(bool force)
 		return;
 	}
 
-	auto m = Device.matrices[isMain ? 0 : 1];
-	if (isMain && !post)
-		Upscaler::Jitter(m.mProject, m.mProjectHud);
+	const u32 view = isMain ? 0 : 1;
+	auto m = Device.matrices[view];
+	if (!post)
+		Upscaler::Jitter(view, m.mProject, m.mProjectHud);
 	if (g_pGamePersistent)
 	{
 		g_pGamePersistent->m_pGShaderConstants->hud_params.w = !isMain;
 		Device.m_SecondViewport.m_render_pass_is_svp = !isMain;
 		RImplementation.SetMatrices(m.mView, m.mProject, m.mProjectHud);
-		if (isMain && !post)
-			Upscaler::ApplyPreviousJitter();
+		if (!post)
+			Upscaler::ApplyPreviousJitter(view);
 		if (isMain) // F8: the main HUD transform pairs with HUD-frame matrices
 			Device.mFullTransformHud.mul(Device.mProjectHud, Device.mViewHud);
 	}

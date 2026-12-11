@@ -61,6 +61,7 @@ enum section_e
 	SEC_D_REFLEX,
 	SEC_D_OCULAR,
 	SEC_D_REFCAP,
+	SEC_D_REFSCENE,
 	// main-view lens work, main pass only like SEC_C_*: glass combine, 3DSS reticle pass, physical glass, lens reflection
 	SEC_D_GLASSC,
 	SEC_D_RET3D,
@@ -86,6 +87,8 @@ enum section_e
 	SEC_G_END,
 	SEC_G_OCCQ,
 	SEC_G_FAKEZ,
+	// the scope DLSS evaluate (Reference capture and scope image)
+	SEC_D_UPSCALE,
 	SEC_COUNT
 };
 

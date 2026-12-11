@@ -136,11 +136,23 @@ public:
 	bool SVP_BoneSnapshotVisible(BOOL& visible);
 	u16 SVP_MeasureBoneCount() const; // pip bone count for the near-plane derive, 0 when unparented
 	bool SVP_BoneCornersWorld(u16 bone, const Fmatrix& pose, Fvector* corners8); // pip posed bone obb
-	u32 SVP_MeshVertsWorld(
-		const Fmatrix& pose, const xr_vector<u8>& through, xr_vector<Fvector>& out); // pip posed verts of the flagged bones
+	// pip nearest distance along axis from apex of a flagged bone's posed vert inside the cone of half angle tangent
+	// tan_half, flt_max when none; tested counts the verts tested one by one
+	float SVP_MeshNearAxial(const Fmatrix& pose, const xr_vector<u8>& through, const Fvector& apex, const Fvector& axis,
+		float tan_half, u32& tested);
 	const void* SVP_SkeletonOwner() const { return Parent; }
 	// pip append each dedup bind-pose vertex, model space, with its global dominant bone id
 	void SVP_GatherVerts(xr_vector<Fvector>& positions, xr_vector<u16>& bones);
+private:
+	// pip the bind-pose verts for the per-frame near measure, built on its first use (the mesh never changes): grouped by
+	// dominant bone, each group in spatial order cut into chunks with their bounds. Bone b owns chunks
+	// [svp_bone_chunk[b], svp_bone_chunk[b + 1]); chunk c owns verts [svp_chunk_vert[c], svp_chunk_vert[c + 1]).
+	xr_vector<Fvector> svp_bone_verts;
+	xr_vector<u32> svp_bone_chunk;
+	xr_vector<u32> svp_chunk_vert;
+	xr_vector<Fbox> svp_chunk_box;
+	void SVP_BuildMeshChunks();
+public:
 
 	//--DSR-- SilencerOverheat_start
 	BOOL has_bone_id(u16 bone_id)

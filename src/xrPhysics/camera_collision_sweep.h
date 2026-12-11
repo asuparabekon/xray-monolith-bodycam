@@ -104,12 +104,6 @@ Result Sweep(
 		result.position = requested;
 		return result;
 	}
-	if (spacing <= 0.f || maxSteps == 0)
-	{
-		result.position = start;
-		result.budgetLimited = (maxSteps == 0);
-		return result;
-	}
 	const float rawSteps = std::ceil(distance / spacing);
 	const unsigned steps = (rawSteps >= float(maxSteps)) ? maxSteps : unsigned(rawSteps);
 	const auto at = [&](float fraction)

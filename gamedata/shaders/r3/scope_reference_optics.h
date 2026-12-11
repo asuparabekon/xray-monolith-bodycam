@@ -46,6 +46,9 @@ float4 ref_sample_7(float2 uv,float lod){return scope_reference_t7.SampleLevel(s
 #ifdef SCOPE_REFERENCE_RETICLE_SAMPLE
 #define ref_sample_5(uv,lod) SCOPE_REFERENCE_RETICLE_SAMPLE(uv,lod)
 #endif
+#ifndef SCOPE_REFERENCE_PRE_EXPOSURE
+#define SCOPE_REFERENCE_PRE_EXPOSURE 1.0
+#endif
 #ifndef SCOPE_REFERENCE_RETICLE_CB22
 #define SCOPE_REFERENCE_RETICLE_CB22 scope_reference_cb[22]
 #endif
@@ -436,7 +439,7 @@ r12.xyz=(asuint(ref_sample_3(sampleUv(3,asfloat(ref_u4(r2.xyxx)).xy),ref_f4(0.00
 // L292: sample_l_indexable(texture2d)(float,float,float,float) r7.xyz, r7.xyxx, t4.xyzw, s1, l(0.000000)
 r7.xyz=(asuint(ref_sample_4(sampleUv(4,asfloat(ref_u4(r7.xyxx)).xy),ref_f4(0.000000).x).xyzw)).xyz;
 // L293: mul r13.xyz, r12.xyzx, cb1[155].zzzz
-r13.xyz=(asuint(asfloat(ref_u4(r12.xyzx))*ref_f4(ref_f4(0.,0.,1.,1.).zzzz))).xyz;
+r13.xyz=(asuint(asfloat(ref_u4(r12.xyzx))*ref_f4(ref_f4(0.,0.,SCOPE_REFERENCE_PRE_EXPOSURE,1.).zzzz))).xyz;
 // L294: dp3 r4.z, r13.xyzx, l(0.212639, 0.715169, 0.072192, 0.000000)
 r4.z=(asuint(ref_f4(dot(asfloat(ref_u4(r13.xyzx)).xyz,ref_f4(0.212639,0.715169,0.072192,0.000000).xyz)))).z;
 // L295: lt r6.z, l(0.000000), r5.w

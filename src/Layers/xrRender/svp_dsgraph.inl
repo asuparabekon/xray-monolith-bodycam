@@ -1,30 +1,8 @@
-// The scope view's part of the render graph: its culls and LOD, the HUD lists its camera draws, the Reference particle
-// replay and the physical glass replay. Included once, by r__dsgraph_render.cpp: these run per draw.
+// The scope view's part of the render graph: its culls and LOD, the HUD lists its camera draws and the physical
+// glass replay. Included once, by r__dsgraph_render.cpp: these run per draw.
 
-// True while the forward lists are replayed into the Reference capture. Only
-// shaders that declare scope_reference_particle_transfer are drawn then.
-bool g_svp_reference_particle_replay = false;
 static bool s_physical_glass_replay = false;
 static ScopeGlassPass s_physical_glass_pass = ScopeGlassPass::forward;
-// Interned once: these run per queued packet, and a name lookup takes the string-container lock.
-static shared_str& reference_particle_constant()
-{
-    static shared_str name("scope_reference_particle_transfer");
-    return name;
-}
-static bool reference_particle_shader(R_constant_table* constants)
-{
-    return constants && constants->get(reference_particle_constant());
-}
-static void reference_particle_bind()
-{
-    // the SVP particle replay is a main-thread pass; a recorder draws other passes meanwhile
-    const bool replay = g_svp_reference_particle_replay && g_render_ctx->index == render_context::IMMEDIATE;
-    if (replay)
-        RCache.set_ColorWriteEnable(D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
-    if (RCache.get_c(reference_particle_constant()))
-        RCache.set_c(reference_particle_constant(), replay ? 1.f : 0.f, 0.f, 0.f, 0.f);
-}
 
 
 // pip SVP LOD, scales the captured main-frustum ssa to the SVP's true pixel coverage,

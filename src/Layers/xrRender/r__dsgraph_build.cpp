@@ -75,6 +75,18 @@ ICF bool R4FullDetailRejectStatic(dxRender_Visual* pVisual, bool normalPhase)
 #endif
 }
 
+// The static walk stalls on each visual's first touch (flags, Type, vis, shader): fetch the next sibling's lines while
+// the current one is walked. A prefetch changes no result.
+ICF void prefetch_next_visual(const xr_vector<IRenderVisual*>& children, size_t i)
+{
+	if (i + 1 >= children.size() || !children[i + 1])
+		return;
+	const dxRender_Visual* V = (const dxRender_Visual*)children[i + 1];
+	_mm_prefetch((const char*)&V->flags, _MM_HINT_T0);
+	_mm_prefetch((const char*)&V->Type, _MM_HINT_T0);
+	_mm_prefetch((const char*)&V->shader, _MM_HINT_T0);
+}
+
 // HOM query for static nodes, tallied per stats graph; the answer is unchanged
 static BOOL static_hom_visible(int slot, vis_data& vis)
 {
@@ -134,6 +146,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	const bool hud_frame = HudFrameInsert(*this);
 	float distSQ;
 	float SSA = CalcSSA(distSQ, Center, pVisual->vis.sphere.R, InsertEye(hud_frame));
+	bool scope_only = false;
 #ifdef USE_DX11
     texture_stream::hint(draw_shader, SSA, get_HUD());
 #endif
@@ -144,6 +157,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 		// pip the ssa is main-view, the magnified scope replays this shared graph and resolves
 		// mag-times smaller parts (distant NPC heads), scale the discard by the scope coverage
 		float ssa_discard = r_ssaDISCARD;
+		bool relaxed = false;
 		{
 			extern float g_pip_scope_ratio;
 			extern float g_pip_scope_magnification;
@@ -153,7 +167,10 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 				const float m = g_pip_scope_ratio * g_pip_scope_magnification;
 				// Only ever relax it: a wide authored field (m < 1) must not discard more than the main view.
 				if (m > 1.f)
+				{
 					ssa_discard /= m * m;
+					relaxed = true;
+				}
 			}
 		}
         if (SSA < ssa_discard)
@@ -161,6 +178,8 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
             //Msg("SSA %.2f discarded", SSA);
             return;
         }
+        // the main camera's graph is the one the scope replays; shadow graphs keep their items as before
+        scope_only = relaxed && SSA < r_ssaDISCARD && i_mask[CDSGraphManager::fl_normal];
     }
     
 
@@ -212,7 +231,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 					distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 			else
 				RGraph.mapDynamicSorted.Distort.emplace_back(
-					distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud]);
+					distSQ, SSA, val_pObject, pVisual, xform, sh_d, i_mask[CDSGraphManager::fl_hud]).scope_only = scope_only;
 		}
 	}
 
@@ -377,7 +396,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	if (sh->flags.bStrictB2F && !pVisual->dcast_ParticleCustom())
 	{
 		auto& graph = val_fCustomFOV != 0.f ? RGraph.mapCustomFOVSorted.Sorted : RGraph.mapDynamicSorted.Sorted;
-		graph.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, 0, val_busTag);
+		graph.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, 0, val_busTag).scope_only = scope_only;
 		return;
 	}
 
@@ -390,7 +409,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 	if (sh->flags.bEmissive)
 	{
 		auto& graph = val_fCustomFOV != 0.f ? RGraph.mapCustomFOVSorted.Emissive : RGraph.mapDynamicSorted.Emissive;
-		graph.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, get_HUD(), val_fCustomFOV);
+		graph.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh_d, get_HUD(), val_fCustomFOV).scope_only = scope_only;
 	}
 
 	if (sh->flags.bWmark && i_mask[CDSGraphManager::fl_wmarks])
@@ -399,7 +418,7 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 			RGraph.mapHUDSorted.Wmark.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
 				i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role);
 		else
-			RGraph.mapDynamicSorted.Wmark.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV);
+			RGraph.mapDynamicSorted.Wmark.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV).scope_only = scope_only;
 		return;
 	}
 #endif
@@ -418,7 +437,9 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 #if RENDER==R_R1
 		AddToRenderQueue(RGraph.mapDynamicPasses[shader_priority][iPass], item, pass);
 #else
-		AddToRenderQueue(RGraph.mapDynamicPasses[shader_priority][iPass], { 0, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, 0, val_busTag }, pass);
+		R_dsgraph::DSGraphItem<u32, false> item{ 0, SSA, val_pObject, pVisual, xform, sh, get_HUD(), val_fCustomFOV, 0, val_busTag };
+		item.scope_only = scope_only;
+		AddToRenderQueue(RGraph.mapDynamicPasses[shader_priority][iPass], item, pass);
 #endif
 	}
 }
@@ -797,8 +818,11 @@ void CDSGraphManager::add_Static(IRenderVisual* piVisual, CFrustum& frustum, u32
 		FHierrarhyVisual* pV = (FHierrarhyVisual*)pVisual;
 		if (fcvPartial == VIS)
 		{
-			for (auto V : pV->children)
-				add_Static(V, frustum, planes);
+			for (size_t i = 0; i < pV->children.size(); ++i)
+			{
+				prefetch_next_visual(pV->children, i);
+				add_Static(pV->children[i], frustum, planes);
+			}
 		}
 		else
 			add_leafs_Static(pV->children);
@@ -923,8 +947,11 @@ void CDSGraphManager::add_Static_MultiFrustum(IRenderVisual* piVisual, const xr_
 			add_leafs_Static(pV->children);
 		else
 		{
-			for (auto V : pV->children)
-				add_Static_MultiFrustum(V, frustums, childMasks);
+			for (size_t i = 0; i < pV->children.size(); ++i)
+			{
+				prefetch_next_visual(pV->children, i);
+				add_Static_MultiFrustum(pV->children[i], frustums, childMasks);
+			}
 		}
 	}break;
 
@@ -1030,9 +1057,10 @@ void CDSGraphManager::add_leafs_Static(xr_vector<dxRender_Visual*>& children)
 
 void CDSGraphManager::add_leafs_Static(xr_vector<IRenderVisual*>& children)
 {
-	for (IRenderVisual* pVisual : children)
+	for (size_t i = 0; i < children.size(); ++i)
 	{
-		dxRender_Visual* pV = (dxRender_Visual*)pVisual;
+		prefetch_next_visual(children, i);
+		dxRender_Visual* pV = (dxRender_Visual*)children[i];
 		if (!pV) continue;
 		add_leaf_Static(pV);
 	}

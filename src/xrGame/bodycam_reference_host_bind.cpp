@@ -393,7 +393,6 @@ void player_hud::ResetReferenceHost()
 	Bodycam::GetMotionSelection().DetachActor();
 	m_reference->host.reset();
 	m_reference->actor = nullptr;
-	m_reference->actor_id = u16(-1);
 }
 
 bool player_hud::ReferenceOwnsCamera() const

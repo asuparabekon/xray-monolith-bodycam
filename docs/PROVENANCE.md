@@ -1,6 +1,6 @@
 # Source provenance
 
-This v0.4 source snapshot combines the Bodycam fork with upstream engine and PiP work.
+This v0.4.1 source snapshot combines the Bodycam fork with upstream engine and PiP work.
 
 | Component | Source / checkpoint |
 | --- | --- |
@@ -30,7 +30,8 @@ not replace those notices or grant additional rights to third-party material.
 
 - [GAMMA compatibility patch](https://github.com/asuparabekon/xray-monolith-bodycam-gamma-compatibility-patch):
   mod-specific shaders, scripts, optional gun smokes, optional grass optimisation, and reticle assets
-  built for 3D Shader Scopes for GAMMA 5.05 (5.03+ compatible) and Atmospherics 2.69 RC8.2; its
+  built for G.A.M.M.A. 0.9.5.1, 3D Shader Scopes for GAMMA 5.05 (5.03+ compatible) and Atmospherics
+  2.69 RC8.2; its
   `PROVENANCE.md` records their sources.
 
 Development handoffs, investigations, and the live-test and performance tools are kept outside this

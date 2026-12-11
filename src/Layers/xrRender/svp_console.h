@@ -10,7 +10,6 @@ extern ECORE_API int scope_debug; // scope debug overlay level
 extern ECORE_API int ps_r__3db_debug; // ballistics overlay level
 
 // render / perf
-extern ECORE_API float ps_r__svp_supersample;
 extern ECORE_API int ps_r__svp_diag;
 extern ECORE_API int ps_r__svp_cop_diag;
 extern ECORE_API float ps_r__scope_fisheye;
@@ -38,7 +37,6 @@ extern ECORE_API u32 svp_ledger_grass_cull;
 extern ECORE_API float ps_r__svp_adaptive_res;
 extern ECORE_API float ps_r__svp_lod;
 extern ECORE_API float ps_r__svp_cull_ssa;
-extern ECORE_API int ps_r__svp_adaptive_grow;
 extern ECORE_API int ps_r__svp_cull;
 extern ECORE_API int ps_r__svp_light_cull;
 extern ECORE_API int ps_r__svp_skip_motionblur;

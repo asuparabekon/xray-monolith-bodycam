@@ -1,0 +1,24 @@
+#include "common.h"
+#include "scope_reference_scene_tone.h"
+Texture2D scope_reference_scene_source;
+Texture2D scope_reference_scene;
+Texture2D scope_reference_baseline;
+float4 scope_reference_transfer;
+
+// The raw capture plus what the scope pass drew after the combine: the scope image's change against its
+// baseline, added to the raw value's display value and converted back.
+float4 main(p_screen I) : SV_Target
+{
+    const int3 pixel = int3(I.hpos.xy, 0);
+    const float4 raw = scope_reference_scene_source.Load(pixel);
+    const float3 change = scope_reference_scene.Load(pixel).rgb - scope_reference_baseline.Load(pixel).rgb;
+    if (all(change == 0))
+        return raw;
+    const float gamma = scope_reference_transfer.x;
+    const float meter = scope_reference_meter();
+    const float3 display = scope_reference_scene_tone(raw.rgb, gamma, meter);
+    const float3 shown = saturate(display + change);
+    // a channel above display white that stays there keeps its radiance, which the 8-bit image cannot hold
+    const bool3 white = display >= 254.5 / 255 && shown >= 254.5 / 255;
+    return float4(white ? raw.rgb : scope_reference_scene_tone_inverse(shown, gamma, meter), raw.a);
+}

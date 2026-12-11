@@ -24,9 +24,26 @@ void CDSGraphManager::r_dsgraph_render_lods(bool _setup_zb, bool _clear)
     else
         std::sort(RGraph.mapLOD.begin(), RGraph.mapLOD.end(), sortFuncReverse);
 
+	// pip the scope pass replays the main frustum's lods: keep only those its cone can see, the rest fill nothing it shows
+	static decltype(RGraph.mapLOD) svp_lods; // render thread scratch, keeps its capacity across frames
+	auto& lods = svp_cull_active() && g_render_ctx->index == render_context::IMMEDIATE ? svp_lods : RGraph.mapLOD;
+	if (&lods == &svp_lods)
+	{
+		svp_lods.clear();
+		for (auto& P : RGraph.mapLOD)
+			if (!svp_cull_reject(P.pVisual, nullptr))
+				svp_lods.push_back(P);
+		if (svp_lods.empty())
+		{
+			if (_clear)
+				RGraph.mapLOD.clear();
+			return;
+		}
+	}
+
 	// *** Fill VB and generate groups
 	u32 shid = _setup_zb ? SE_R1_LMODELS : SE_R1_NORMAL_LQ;
-	FLOD* firstV = (FLOD*)RGraph.mapLOD[0].pVisual;
+	FLOD* firstV = (FLOD*)lods[0].pVisual;
 	ref_selement cur_S = firstV->shader->E[shid];
 	float ssaRange = r_ssaLOD_A - r_ssaLOD_B;
 	if (ssaRange < EPS_S) ssaRange = EPS_S;
@@ -39,9 +56,9 @@ void CDSGraphManager::r_dsgraph_render_lods(bool _setup_zb, bool _clear)
 	//Msg						("dbg_lods: shader[%X]",u32((void*)firstV->shader._get()));
 	//Msg						("dbg_lods: shader_E[%X]",u32((void*)cur_S._get()));
 
-	for (u32 i = 0; i < RGraph.mapLOD.size(); i++)
+	for (u32 i = 0; i < lods.size(); i++)
 	{
-		const u32 iBatchSize = _min((u32)RGraph.mapLOD.size() - i, uiImpostersFit);
+		const u32 iBatchSize = _min((u32)lods.size() - i, uiImpostersFit);
 		int cur_count = 0;
 		u32 vOffset;
 		FLOD::_hw* V = (FLOD::_hw*)RCache.Vertex.Lock(iBatchSize * uiVertexPerImposter, firstV->geom->vb_stride,
@@ -50,7 +67,7 @@ void CDSGraphManager::r_dsgraph_render_lods(bool _setup_zb, bool _clear)
 		for (u32 j = 0; j < iBatchSize; ++j, ++i)
 		{
 			// sort out redundancy
-			auto& P = RGraph.mapLOD[i];
+			auto& P = lods[i];
 
 			if (P.pVisual->shader->E[shid] == cur_S)
 				cur_count++;
@@ -123,10 +140,10 @@ void CDSGraphManager::r_dsgraph_render_lods(bool _setup_zb, bool _clear)
 
 			for (int& p_count : lstLODgroups)
 			{
-				u32 uiNumPasses = RGraph.mapLOD[current].pVisual->shader->E[shid]->passes.size();
+				u32 uiNumPasses = lods[current].pVisual->shader->E[shid]->passes.size();
 				if (uiPass < uiNumPasses)
 				{
-					RCache.set_Element(RGraph.mapLOD[current].pVisual->shader->E[shid], uiPass);
+					RCache.set_Element(lods[current].pVisual->shader->E[shid], uiPass);
 					RCache.set_Geometry(firstV->geom);
 					RCache.Render(D3DPT_TRIANGLELIST, vCurOffset, 0, 4 * p_count, 0, 2 * p_count);
 				}

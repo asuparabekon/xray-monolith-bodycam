@@ -32,8 +32,7 @@ const LPCSTR pip_blenders[] = { "scope_color_write", "scope_depth_write", "svp_d
 	"scope_reference_reticle_deferred_emission", "scope_reference_capture_light", "scope_debug", "svp_nearblur", "svp_nearblur_z",
 	"svp_nearblur_tile", "svp_nearblur_dilate", "scope_reference_mesh", "scope_reference_tonemap", "scope_reference_glyph",
 	"scope_reference_filter", "scope_reference_sky", "scope_reference_sky_check",
-	"scope_reference_fog", "scope_reference_fog_blur", "scope_reference_distortion", "scope_reference_volumetric",
-	"scope_reference_particle_display", "scope_reference_particle_baseline", "scope_reference_particle_resolve",
+	"scope_reference_fog", "scope_reference_fog_blur", "scope_reference_distortion", "scope_reference_scene",
 	"scope_reference_weapon_dof", "scope_reference_weapon_dof_blur" };
 // The lens glass shading (svp_optics.cpp), with or without PiP: the main render target probes all four at device
 // creation and waits for them, and each takes tens of seconds, so they are the first jobs.

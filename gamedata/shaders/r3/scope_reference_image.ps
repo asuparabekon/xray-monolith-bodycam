@@ -33,6 +33,9 @@ static float3 scope_reference_tube_coverage=0;
 #define SCOPE_REFERENCE_TUBE_COVERAGE(value) scope_reference_tube_coverage=value
 #define SCOPE_REFERENCE_PUPIL_TRANSMISSION(value) scope_reference_pupil_transmission=value
 #define SCOPE_REFERENCE_TRANSMISSION(value) scope_reference_visibility=value
+#include "scope_reference_meter.h"
+// The capture is unexposed radiance; the tint's luminance key reads it under the main view's exposure.
+#define SCOPE_REFERENCE_PRE_EXPOSURE scope_reference_meter()
 #include "scope_reference_optics.h"
 #include "scope_reference_composite.h"
 #include "scope_glass_tint.h"

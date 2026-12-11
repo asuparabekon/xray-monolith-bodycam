@@ -11,7 +11,6 @@ struct HudReferenceState
 {
 	std::unique_ptr<EngineCharacterHost> host;
 	CActor* actor = nullptr;
-	u16 actor_id = u16(-1);
 	bool profileAttempted = false;
 	// The mode request under which a Reference frame failed; Reference starts again on the next request.
 	std::optional<std::uint64_t> failedRequest;

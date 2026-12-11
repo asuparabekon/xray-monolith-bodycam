@@ -6,9 +6,7 @@ namespace svp
 struct TargetSettings
 {
 	bool flatWindow;
-	bool adaptiveGrow;
 	float adaptiveResolution;
-	float supersample;
 };
 
 struct TargetFrame
@@ -25,49 +23,26 @@ struct TargetSize
 	unsigned height;
 };
 
-inline unsigned RenderExtent(const TargetSettings& settings, const TargetFrame& frame)
+// The scope image's side: the lens's on-screen disc scaled by adaptiveResolution (a flat window shows it 1:1), between
+// 256 px and the display height; half the display height until a disc is learned or with adaptiveResolution 0.
+inline unsigned ImageExtent(const TargetSettings& settings, const TargetFrame& frame)
 {
-	unsigned base = frame.baseHeight;
-	if (settings.flatWindow && frame.disc > 1.0f)
-	{
-		const unsigned cap = frame.displayHeight & ~1u;
-		unsigned want = unsigned(std::min(double(frame.disc), double(cap))) & ~1u;
-		if (want > base)
-			base = want;
-	}
-	else if (settings.adaptiveResolution > 0.f)
-	{
-		if (frame.disc > 1.0f)
-		{
-			// Cap in floating point before conversion: near-eye projections can be enormous.
-			const unsigned cap = settings.adaptiveGrow ? frame.displayHeight & ~1u : base;
-			const float requested = frame.disc * settings.adaptiveResolution;
-			unsigned want = double(requested) >= double(cap) ? cap : unsigned(requested) & ~1u;
-			if (want < 256)
-				want = 256;
-			if (settings.adaptiveGrow)
-			{
-				base = (want > cap) ? cap : want;
-			}
-			else if (want < base)
-				base = want;
-		}
-	}
-	float ss = settings.supersample;
-	if (ss < 1.0f)
-		ss = 1.0f;
-	if (ss > 2.0f)
-		ss = 2.0f;
-	if (base == frame.baseHeight && ss <= 1.0f)
+	const float scale = settings.flatWindow ? 1.f : settings.adaptiveResolution;
+	if (!(frame.disc > 1.0f) || !(scale > 0.f))
 		return frame.baseHeight;
-	unsigned e = unsigned(base * ss) & ~1u;
-	return (e < 2) ? 2 : e;
+	const unsigned cap = frame.displayHeight & ~1u;
+	// Cap in floating point before conversion: near-eye projections can be enormous.
+	const float requested = frame.disc * scale;
+	if (double(requested) >= double(cap))
+		return cap;
+	const unsigned want = unsigned(requested) & ~1u;
+	return want < 256 ? 256 : want;
 }
 
 inline TargetSize Size(const TargetSettings& settings, const TargetFrame& frame)
 {
 	// Round up to avoid reallocating the chain for small changes in lens size.
-	unsigned side = (RenderExtent(settings, frame) + 31u) & ~31u;
+	unsigned side = (ImageExtent(settings, frame) + 31u) & ~31u;
 	if (side < 64)
 		side = 64;
 	TargetSize result{ side, side };

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <wrl/client.h>
+
 #include "../xrRender/reticle_glow_settings.h"
 #include <functional> // pip draw_scope phase bind callback
 #include "../xrRender/ColorMapManager.h"
@@ -114,7 +116,19 @@ public:
 	ref_rt rt_baseRT;
 	ref_rt rt_baseZB;
 	// SVP RTs are created $svp-suffixed and remapped over the stock names in SetActive
-	xr_vector<std::pair<ref_texture, ref_rt>> RenderTargetRemaps;
+	// view = the stock texture's view of surface, kept so a switch rebinds it instead of creating one
+	struct RenderTargetRemap
+	{
+		ref_texture texture;
+		ref_rt rt;
+		ID3DBaseTexture* surface = nullptr;
+		Microsoft::WRL::ComPtr<ID3DShaderResourceView> view;
+	};
+	xr_vector<RenderTargetRemap> RenderTargetRemaps;
+	LPCSTR m_name = nullptr; // the SVP target's RT name suffix, nullptr for the main target
+	bool m_sized_targets_built = false;
+	ref_rt create_unique(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool uav = false);
+	void create_sized_targets();
 	// UPSCALER: targets the scene and the post stage both use, with display-size twins that trade resources at the upscale
 	xr_vector<std::pair<ref_rt, ref_rt>> upscaler_twins;
 	bool upscaler_post = false;
@@ -279,6 +293,8 @@ public:
     ref_rt rt_scope_reference_weapon_dof_blur[2];
     ref_rt rt_scope_reference_weapon_dof;
     u32 scope_reference_weapon_dof_frame = u32(-1);
+    ref_rt rt_scope_reference_upscaled;
+    u32 scope_reference_upscaled_frame = u32(-1);
     ref_shader s_scope_reference_filter;
     ref_rt rt_scope_reference_filter[4]; // highlights, horizontal blur, vertical blur, dispersion
     ref_texture t_scope_reference_filter_source;
@@ -292,14 +308,13 @@ public:
     ref_texture t_scope_reference_main_meter;
     ref_shader s_scope_reference_glyph;
     ref_shader s_scope_reference_capture, s_scope_reference_mesh, s_scope_reference_tonemap;
-    ref_shader s_scope_reference_distortion, s_scope_reference_volumetric;
-    ref_shader s_scope_reference_particle_display, s_scope_reference_particle_baseline, s_scope_reference_particle_resolve;
+    ref_shader s_scope_reference_distortion, s_scope_reference_scene;
     ref_shader s_scope_reference_fog, s_scope_reference_fog_blur;
     ref_rt rt_scope_reference_fog[2];
     ref_texture t_scope_reference_fog_blur;
     ref_rt rt_scope_reference_scene_temp;
-    ref_texture t_scope_reference_scene_source;
-    ref_texture t_scope_reference_particle_display;
+    ref_rt rt_scope_reference_baseline;
+    ref_texture t_scope_reference_scene_source, t_scope_reference_scene;
     ref_shader s_scope_reference_reticle;
     ref_shader s_scope_reference_reticle_deferred;
     SvpReferenceSkyCapture scope_reference_sky;
@@ -513,15 +528,17 @@ private:
 	bool m_bHasActiveVolumetric;
 	bool m_bHasActiveVolumetric_spot;
 public:
-	// dims at creation, the SVP target is square so svpCamera reads these for its aspect
-	const u32 Width;
-	const u32 Height;
+	// the SVP target is square so svpCamera reads these for its aspect; resize() changes them
+	u32 Width;
+	u32 Height;
 	// UPSCALER: size of the post stage, which draws the scope image and reticles; display size for an upscaled main view
-	const u32 PostWidth;
-	const u32 PostHeight;
+	u32 PostWidth;
+	u32 PostHeight;
 
 	CRenderTarget();
-	CRenderTarget(LPCSTR name, u32 width, u32 height);
+	CRenderTarget(LPCSTR name, u32 width, u32 height, u32 post_width, u32 post_height);
+	// new surfaces for the size-dependent targets; blenders and shaders stay, so a scope size change rebuilds no shader
+	void resize(u32 width, u32 height, u32 post_width, u32 post_height);
 	~CRenderTarget();
 	void SetActive(bool force = false);
 	void RemapTextures();
@@ -581,6 +598,7 @@ public:
 	ref_shader s_reticle_fibre, s_reticle_fibre_final;
 	ref_shader s_reticle_glow, s_reticle_glow_final; // their passes, and the tight lobe with the composite
 	ref_rt rt_reticle_glow_mask[2]; // per 16 px tile, the lobes any glow source reaches (and the dilation spare)
+	ref_rt rt_reticle_glow_quad; // per 4 px block, any glow source: the tile mask's first step
 	ref_shader s_reticle_glow_mask;
 	u32 reticle_glow_frame = u32(-1);
 	u32 reticle_glow_composed_frame = u32(-1); // composited before night vision this frame
@@ -601,9 +619,12 @@ public:
 	void phase_svp_capture(); // pip copy the SVP combined color into rt_secondVP for the lens to sample
 	const ref_rt& scope_reference_image() const
 	{
+		if (scope_reference_upscaled_frame == Device.dwFrame)
+			return rt_scope_reference_upscaled;
 		return scope_reference_weapon_dof_frame == Device.dwFrame ? rt_scope_reference_weapon_dof : rt_scope_reference_raw;
 	}
 	void phase_scope_reference_weapon_dof();
+	void phase_scope_reference_upscale();
 	void phase_scope_reference_filters(const ref_rt& source, float threshold, float range, float contrast);
 	bool scope_reference_submit(const SvpReferencePacket& packet);
 	bool prepare_scope_physical_glass();
@@ -612,6 +633,7 @@ public:
 	bool scope_reference_prepare_capture();
 	bool scope_reference_current() const;
 	bool scope_reference_material_current() const;
+	bool scope_reference_capture_admitted() const;
 	bool scope_reference_capture_begin();
 	bool phase_scope_reference_sky();
 	bool scope_reference_sky_shaders();
@@ -619,14 +641,14 @@ public:
 	void scope_reference_sky_compare();
 	bool scope_reference_sky_qualified();
 	void scope_reference_capture_end();
-	void scope_reference_capture_particles();
+	void scope_reference_capture_baseline();
+	void scope_reference_capture_scene();
 	void scope_reference_capture_fog();
-	void scope_reference_capture_volumetric(u32 offset);
 	void scope_reference_capture_distortion();
 	bool phase_scope_reference_ocular();
 	bool phase_scope_reference_composite(
 		const ref_rt& destination, ID3DDepthStencilView* depth, const Fvector4 (&constants)[SvpReferenceOpticsFrame::ConstantCount]);
-	bool svp_nearblur_pass(); // pip near-field defocus dispatch, true when it ran else the caller copies
+	bool svp_nearblur_pass(const ref_rt& destination); // pip near-field defocus dispatch, true when it ran else the caller copies
 	void draw_scope(const ref_shader& se, const std::function<void()>& bind, bool objective = false); // pip render the ocular or physical objective lens
 	void svp_objective_hud_prepare(bool svp_follows); // pip validate one native objective weapon draw
 	void svp_objective_hud_report(); // pip report the native objective draw
@@ -700,7 +722,7 @@ public:
 	void draw_rain(light& RainSetup);
 
 	void mark_msaa_edges();
-	void stamp_svp_corner_mask(); // pip zero the geometry stencil in the dead disc corners so the svp lighting skips them
+	void stamp_svp_disc_mask(); // pip near depth outside the eyepiece disc before the scope's G-buffer, so nothing there is drawn or lit
 
 	bool need_to_render_sunshafts();
 	bool use_minmax_sm_this_frame();
@@ -726,6 +748,7 @@ public:
 	void accum_volumetric_lv(light* L);
 	void phase_bloom();
 	void phase_luminance();
+	void rotate_luminance();
 	void phase_combine();
 	void phase_combine_volumetric();
 	void phase_ui_3d_icons_postprocess();

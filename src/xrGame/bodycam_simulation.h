@@ -16,10 +16,10 @@ namespace Bodycam
 {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDefaultArmIkMovementResponse = 5.f;
-// The wrist and arm follow springs settle in these times (seconds) at their former defaults,
-// 2.4 Hz and 1 Hz.
-constexpr float kWristDefaultSettle = .387f;
-constexpr float kFollowDefaultSettle = .928f;
+// The settle times (seconds) of the wrist and arm follow springs at 2.4 Hz and 1 Hz: the reference
+// the configured settle times scale the springs from.
+constexpr float kWristReferenceSettle = .387f;
+constexpr float kFollowReferenceSettle = .928f;
 
 struct SVec3
 {
@@ -193,7 +193,7 @@ struct ArmIkSettings
 	float weight = 1.f;
 	float strength = 1.5f;
 	float wrist_settle_time = .94f; // Seconds the wrist takes to come to rest.
-	float follow_settle_time = kFollowDefaultSettle; // The same for the arms' pitch follow.
+	float follow_settle_time = kFollowReferenceSettle; // The same for the arms' pitch follow.
 	float arm_follow_scale = 0.f;
 	float ads_scale = 0.2f;
 	float mouse_strength = 1.f;

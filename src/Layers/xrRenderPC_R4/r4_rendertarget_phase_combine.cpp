@@ -48,6 +48,16 @@ void CRenderTarget::DoAsyncScreenshot()
 
 float hclip(float v, float dim) { return 2.f * v / dim - 1.f; }
 
+// exposure-pipeline-clear: this frame's adapted luminance becomes the next frame's source
+void CRenderTarget::rotate_luminance()
+{
+	std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
+	if (this == RImplementation.TargetMain) // svp: the eye adaptation for the pupil model (svp_eye_adaptation.h)
+		SvpEyeAdaptation::Capture(rt_LUM_pool[0]->pSurface);
+	t_LUM_src->surface_set(NULL);
+	t_LUM_dest->surface_set(NULL);
+}
+
 void CRenderTarget::phase_combine()
 {
     PERF_SCOPE(Device.m_SecondViewport.m_render_pass_is_svp ? "pip_combine" : "main_combine", "phase_combine");
@@ -286,9 +296,6 @@ void CRenderTarget::phase_combine()
 		if (reference_capture)
 		{
 			bind_combine(s_scope_reference_capture);
-			// The raw capture is the scope image, never the night vision encoding of it.
-			extern Fvector4 ps_dev_param_8;
-			RCache.set_c("shader_param_8", 0.f, ps_dev_param_8.y, ps_dev_param_8.z, ps_dev_param_8.w);
 			RCache.set_c("scope_reference_transfer",
 				RImplementation.TargetMain->scope_reference_packet.toneMapInputGamma, 0.f, 0.f, 0.f);
 			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
@@ -327,6 +334,8 @@ void CRenderTarget::phase_combine()
 		timers.begin(svp_stats::SEC_D_GLASSC);
 		phase_scope_glass_shade(false);
 		timers.end(svp_stats::SEC_D_GLASSC);
+		if (reference_capture)
+			scope_reference_capture_baseline();
 	}
 	timers.end(svp_stats::SEC_C_COMBINE1);
 
@@ -386,6 +395,7 @@ void CRenderTarget::phase_combine()
 		svp_counters.lean_flags |= svp_stats::LEAN_WATER;
 	}
 	timers.begin(svp_stats::SEC_C_WATER);
+	const bool water_cone = CDSGraphManager::svp_cull_scope_pass();
 	if (water_chain && !lean_water)
 	{
 		PIX_EVENT(phase_ssfx_water);
@@ -448,6 +458,8 @@ void CRenderTarget::phase_combine()
 			gen0_dirty = true;
 		Device.m_SecondViewport.force_water_reflect = false;
 	}
+	if (water_cone)
+		CDSGraphManager::svp_cull_end();
 	timers.end(svp_stats::SEC_C_WATER);
 
 	timers.begin(svp_stats::SEC_C_RAIN);
@@ -514,7 +526,6 @@ void CRenderTarget::phase_combine()
 		if (this == RImplementation.TargetMain) scope_reference_refresh();
 		reticle_glow_begin(); // 3DSS reticle glow targets, cleared before the HUD and lens passes
 		RImplementation.render_forward();
-        scope_reference_capture_particles();
 
 		// The physical PiP lens belongs to the forward object stage. Its world-space
 		// mesh, lighting and optical layers are resolved before later scene effects.
@@ -674,6 +685,11 @@ void CRenderTarget::phase_combine()
 		}
 	}
 
+	// fog and distortion have their own capture passes, which need the rest of the scene in the raw image
+	svp_stats::section_begin(svp_stats::SEC_D_REFSCENE);
+	scope_reference_capture_scene();
+	svp_stats::section_end(svp_stats::SEC_D_REFSCENE);
+
 	if (RImplementation.o.ssfx_fog && ps_ssfx_fog_scattering > 0)
 	{
 		PIX_EVENT(phase_ssfx_fog_scattering);
@@ -688,11 +704,27 @@ void CRenderTarget::phase_combine()
         scope_reference_capture_end();
     svp_stats::section_end(svp_stats::SEC_D_REFCAP);
 
+	// the Reference lens shows this capture, already upscaled by DLSS, and phase_svp_capture skips the scope image
+	// this frame: nothing reads the scope pass's post chain below, only the history and exposure the next frame needs
+	if (svp_pass && Upscaler::ScopeEnabled() && scope_reference_raw_frame == Device.dwFrame)
+	{
+		if (ssfx_PrevPos_Requiered)
+		{
+			svp_copy_begin(SVP_CP_HIST, rt_copy_bytes(rt_ssfx_prevPos));
+			HW.pContext->CopyResource(rt_ssfx_prevPos->pSurface, rt_Position->pSurface);
+			svp_copy_end(SVP_CP_HIST);
+		}
+		RCache.set_Stencil(FALSE);
+		rotate_luminance();
+		bus_readback_capture(ShaderBus::readback_backbuffer, nullptr);
+		return;
+	}
+
 	// pip the SVP runs TAA before motion blur + the lens paint so it reprojects with the SVP's own
-	// motion vectors, the main view keeps its TAA at the end (below)
+	// motion vectors, the main view keeps its TAA at the end (below); UPSCALER: DLSS replaces it on an upscaled scope
 	timers.begin(svp_stats::SEC_D_AAMB);
 	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 &&
-		Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp)
+		Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp && !Upscaler::ScopeEnabled())
 	{
 		phase_ssfx_taa();
 	}
@@ -826,8 +858,8 @@ void CRenderTarget::phase_combine()
 		phase_fakescope(); //crookr
 	}
 
-    //SMAA (skip when DLSS already anti-aliased the main pass)
-	if (ps_smaa_quality && !upscaler_post)
+    //SMAA (skip when DLSS already anti-aliased the main pass or will anti-alias the scope)
+	if (ps_smaa_quality && !upscaler_post && !(svp_pass && Upscaler::ScopeEnabled()))
 	{
         PIX_EVENT(SMAA);
         phase_smaa();
@@ -1042,14 +1074,7 @@ void CRenderTarget::phase_combine()
 	//	Re-adapt luminance
 	RCache.set_Stencil(FALSE);
 
-	//*** exposure-pipeline-clear
-	{
-		std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
-		if (this == RImplementation.TargetMain) // svp: the eye adaptation for the pupil model (svp_eye_adaptation.h)
-			SvpEyeAdaptation::Capture(rt_LUM_pool[0]->pSurface);
-		t_LUM_src->surface_set(NULL);
-		t_LUM_dest->surface_set(NULL);
-	}
+	rotate_luminance();
 
 #ifdef DEBUG
 	RCache.set_CullMode	( CULL_CCW );
@@ -1292,7 +1317,6 @@ void CRenderTarget::phase_combine_volumetric()
 		//RCache.set_Geometry			(g_combine_VP		);
 		RCache.set_Geometry(g_combine);
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
-        scope_reference_capture_volumetric(Offset);
 	}
 	RCache.set_ColorWriteEnable();
 }

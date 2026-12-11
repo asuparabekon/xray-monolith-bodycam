@@ -190,7 +190,7 @@ bool EngineFrameAdapter::Update(CActor& actor, CWeapon* weapon)
 	if (!hud.m_reference->host && hud.m_reference->failedRequest == selection.Requests())
 		return false;
 
-	if (hud.m_reference->host && (hud.m_reference->actor != &actor || hud.m_reference->actor_id != actor.ID()))
+	if (hud.m_reference->host && hud.m_reference->actor != &actor)
 		hud.ResetReferenceHost();
 	if (!hud.m_reference->host)
 	{
@@ -200,7 +200,6 @@ bool EngineFrameAdapter::Update(CActor& actor, CWeapon* weapon)
 		{
 			hud.m_reference->host = CreateHost(*actor.cam_FirstEye());
 			hud.m_reference->actor = &actor;
-			hud.m_reference->actor_id = actor.ID();
 		}
 		catch (const std::exception& failure)
 		{
@@ -579,9 +578,7 @@ void EngineFrameAdapter::SyncLegs(CActor& actor, const EngineCharacterHost& host
 	const auto phase = host.LocomotionPhase();
 	if (!phase)
 		return;
-	auto* animated = smart_cast<IKinematicsAnimated*>(actor.Visual());
-	if (!animated)
-		return;
+	auto* animated = actor.Visual()->dcast_PKinematicsAnimated();
 	// Advance the tracks now: a later bone calculation must not move past this phase.
 	animated->UpdateTracks();
 	if (!actor.m_current_legs.valid() || !actor.synchronize_locomotion(float(*phase)))

@@ -222,6 +222,8 @@ void CRender::renderGBuffer(bool clearGraph)
 	phase = PHASE_NORMAL;
 	if (Target == TargetMain) svp_stats::section_begin(svp_stats::SEC_G_PREP);
 	Target->phase_scene_prepare(); // clears + binds this viewport's gbuffer and depth
+	if (svp_pass && !RImplementation.o.dx10_msaa)
+		Target->stamp_svp_disc_mask();
 
     if (RImplementation.o.ssfx_motionvectors)
     {
@@ -317,6 +319,8 @@ void CRender::renderGBuffer(bool clearGraph)
 		if (Target == TargetMain) // pip weapon HUD only in the main view, not the scope image
 		{
 			renderMainHud(clearGraph);
+			// the eyepiece glass right after the HUD that lists it: its depth then rejects the LODs and grass under it
+			Target->phase_scope_glass_deferred();
 		}
 		else if (svp_pass) // pip the weapon renders through the scope at low mag, one unit inside and out
 		{
@@ -342,7 +346,6 @@ void CRender::renderGBuffer(bool clearGraph)
 			g_svp_defer_detail_clear = false;
 		}
 		if (Target == TargetMain) svp_stats::section_begin(svp_stats::SEC_G_END);
-		if (!svp_pass) Target->phase_scope_glass_deferred();
 		Target->phase_scene_end();
 		if (Target == TargetMain) svp_stats::section_end(svp_stats::SEC_G_END);
 		if (Target == TargetMain && GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask(clearGraph);
@@ -732,12 +735,15 @@ void CRender::render_forward()
 		// level
 		phase = PHASE_NORMAL;
 		//	Igor: we don't want to render old lods on next frame.
+		const bool scope_cone = CDSGraphManager::svp_cull_scope_pass();
 		GMBase.r_dsgraph_render_static(1, fwd_clear); // normal level, secondary priority
 		CParticlesAsync::Wait();
 		if (Target == TargetMain && GMBase.bus_mask_runs()) GMBase.r_dsgraph_bus_keep_forward();
 		GMBase.r_dsgraph_render_dynamic(1, fwd_clear);
 		GMBase.fade_render(); // faded-portals
 		GMBase.r_dsgraph_render_sorted(false); // strict-sorted geoms
+		if (scope_cone)
+			CDSGraphManager::svp_cull_end();
 		if (Target == TargetMain && GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_forward();
 		//g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts
 

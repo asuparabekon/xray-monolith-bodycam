@@ -151,7 +151,6 @@ public:
 		u32 iScopeLense : 4; //  Redotix99: for 3D Shader Based Scopes
 		// pip passes[0] declares the constant; set once in _CreateElement so draws skip the name lookup
 		u32 bScopePhysicalGlass : 1; // scope_reference_physical_glass
-		u32 bScopeParticleTransfer : 1; // scope_reference_particle_transfer
 	};
 
 public:
@@ -180,6 +179,10 @@ public:
     float streamHintPixels = 0.f;
     float streamHintPriority = 0.f;
     bool streamHintFull = false;
+    // Every distinct texture of the shader's passes, once (CResourceManager::_CreateShader); the passes own them. Hints
+    // walk this instead of elements, passes and their texture lists.
+    xr_vector<CTexture*> streamTextures;
+    void stream_collect_textures();
 #endif
 	ref_selement E [SHADER_ELEMENTS_MAX]; // R1 - 0=norm_lod0(det),	1=norm_lod1(normal),	2=L_point,		3=L_spot,	4=L_for_models,	
 	// R2 - 0=deffer,			1=norm_lod1(normal),	2=psm,			3=ssm,		4=dsm

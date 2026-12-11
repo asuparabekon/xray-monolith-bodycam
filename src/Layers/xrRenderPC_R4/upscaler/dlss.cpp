@@ -79,19 +79,31 @@ bool Dlss::Initialize(ID3D11Device* d3d_device, const wchar_t* cache_path)
 	return true;
 }
 
-bool Dlss::OptimalSize(u32 mode, u32 width, u32 height, u32& out_width, u32& out_height)
+bool Dlss::OptimalSize(u32 mode, u32 width, u32 height, u32& out_width, u32& out_height, u32* min_width, u32* min_height,
+	u32* max_width, u32* max_height)
 {
-	u32 max_width, max_height, min_width, min_height;
+	u32 max_w, max_h, min_w, min_h;
 	float sharpness;
-	return Check(NGX_DLSS_GET_OPTIMAL_SETTINGS(parameters, width, height, Quality(mode), &out_width,
-					 &out_height, &max_width, &max_height, &min_width, &min_height, &sharpness),
-			   "DLSS optimal settings") &&
-		out_width && out_height && out_width <= width && out_height <= height;
+	if (!Check(NGX_DLSS_GET_OPTIMAL_SETTINGS(parameters, width, height, Quality(mode), &out_width, &out_height, &max_w, &max_h,
+					&min_w, &min_h, &sharpness),
+			"DLSS optimal settings") ||
+		!out_width || !out_height || out_width > width || out_height > height)
+		return false;
+	// a mode without a dynamic range reports zeros or the optimal size: the range is that one size
+	if (min_width)
+		*min_width = min_w && min_w <= out_width ? min_w : out_width;
+	if (min_height)
+		*min_height = min_h && min_h <= out_height ? min_h : out_height;
+	if (max_width)
+		*max_width = max_w >= out_width && max_w <= width ? max_w : out_width;
+	if (max_height)
+		*max_height = max_h >= out_height && max_h <= height ? max_h : out_height;
+	return true;
 }
 
-bool Dlss::Create(u32 mode, u32 preset, u32 in_width, u32 in_height, u32 width, u32 height)
+bool Dlss::Create(Feature& feature, u32 mode, u32 preset, u32 in_width, u32 in_height, u32 width, u32 height, bool hdr)
 {
-	ReleaseFeature();
+	Release(feature);
 	const unsigned int render_preset = RenderPreset(preset);
 	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, render_preset);
 	parameters->Set(NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, render_preset);
@@ -108,26 +120,24 @@ bool Dlss::Create(u32 mode, u32 preset, u32 in_width, u32 in_height, u32 width, 
 	create.Feature.InPerfQualityValue = Quality(mode);
 	// the scene projection is jittered, so motion vectors carry the difference of two jitters
 	create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_MVJittered;
-	if (RImplementation.o.dx11_hdr10)
+	if (hdr)
 		create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
 
 	ID3DDeviceContextState* previous = nullptr;
 	context->SwapDeviceContextState(state, &previous);
-	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &feature, parameters, &create);
+	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &feature.handle, parameters, &create);
 	context->ClearState();
 	context->SwapDeviceContextState(previous, nullptr);
 	_RELEASE(previous);
 	if (!Check(result, "DLSS feature creation"))
 	{
-		feature = nullptr;
+		feature.handle = nullptr;
 		return false;
 	}
-	render_width = in_width;
-	render_height = in_height;
 	return true;
 }
 
-bool Dlss::Evaluate(const Frame& frame)
+bool Dlss::Evaluate(const Feature& feature, const Frame& frame)
 {
 	NVSDK_NGX_D3D11_DLSS_Eval_Params eval = {};
 	eval.Feature.pInColor = frame.color;
@@ -137,32 +147,31 @@ bool Dlss::Evaluate(const Frame& frame)
 	eval.InJitterOffsetX = frame.jitter_x;
 	eval.InJitterOffsetY = frame.jitter_y;
 	// SSS writes current minus previous UV; NGX wants current to previous in render pixels
-	eval.InMVScaleX = -float(render_width);
-	eval.InMVScaleY = -float(render_height);
-	eval.InRenderSubrectDimensions = { render_width, render_height };
+	eval.InMVScaleX = -float(frame.render_width);
+	eval.InMVScaleY = -float(frame.render_height);
+	eval.InRenderSubrectDimensions = { frame.render_width, frame.render_height };
 	eval.InReset = frame.reset;
 	eval.InFrameTimeDeltaInMsec = frame.delta_ms;
 	eval.InPreExposure = eval.InExposureScale = 1.f;
 
 	ID3DDeviceContextState* previous = nullptr;
 	context->SwapDeviceContextState(state, &previous);
-	const NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(context, feature, parameters, &eval);
+	const NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(context, feature.handle, parameters, &eval);
 	context->ClearState();
 	context->SwapDeviceContextState(previous, nullptr);
 	_RELEASE(previous);
 	return Check(result, "DLSS evaluation");
 }
 
-void Dlss::ReleaseFeature()
+void Dlss::Release(Feature& feature)
 {
-	if (feature)
-		Check(NVSDK_NGX_D3D11_ReleaseFeature(feature), "DLSS feature release");
-	feature = nullptr;
+	if (feature.handle)
+		Check(NVSDK_NGX_D3D11_ReleaseFeature(feature.handle), "DLSS feature release");
+	feature = {};
 }
 
 void Dlss::Shutdown()
 {
-	ReleaseFeature();
 	if (parameters)
 		Check(NVSDK_NGX_D3D11_DestroyParameters(parameters), "NGX parameter release");
 	parameters = nullptr;

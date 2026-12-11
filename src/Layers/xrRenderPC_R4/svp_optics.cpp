@@ -202,12 +202,9 @@ void CRenderTarget::EnsureScopeShaders()
 	ensure(s_scope_reference_weapon_dof_blur[0], "scope_reference_weapon_dof_blur", "$user$svp_reference_raw");
 	ensure(s_scope_reference_weapon_dof_blur[1], "scope_reference_weapon_dof_blur", "$user$svp_reference_weapon_dof_blur_h");
 	ensure(s_scope_reference_distortion, "scope_reference_distortion");
-	ensure(s_scope_reference_volumetric, "scope_reference_volumetric");
 	ensure(s_scope_reference_fog, "scope_reference_fog");
 	ensure(s_scope_reference_fog_blur, "scope_reference_fog_blur");
-	ensure(s_scope_reference_particle_display, "scope_reference_particle_display");
-	ensure(s_scope_reference_particle_baseline, "scope_reference_particle_baseline");
-	ensure(s_scope_reference_particle_resolve, "scope_reference_particle_resolve");
+	ensure(s_scope_reference_scene, "scope_reference_scene");
 }
 
 // pip r__scope_debug overlay, a top-left grid of the main + SVP views, their ssfx buffers (prev-frame,
@@ -280,50 +277,46 @@ void CRenderTarget::phase_scope_debug()
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 3, 0, 1);
 }
 
-// pip zero the geometry stencil in the four dead corners outside the inscribed eyepiece disc so
-// every downstream >=1 test (lights, combine, wallmarks) skips them, no shader or accum edits
-void CRenderTarget::stamp_svp_corner_mask()
+// pip before the scope's G-buffer: near depth outside the eyepiece disc, so geometry, sky, water and particles there fail
+// the depth test before shading, and the lights and combine skip the unmarked stencil
+void CRenderTarget::stamp_svp_disc_mask()
 {
 	// square rt only, a flat panel fills the whole rect and has no dead corner
 	if (Width != Height || svp_flat_window())
 		return;
 
-	// corner-triangle leg, a quarter of the side stays clear of the inscribed disc edge
-	const float side = float(Width);
-	const float leg = side * 0.25f;
-	const float z = EPS_S;
+	// the lens samples the inscribed circle: the ring's inner polygon encloses it, its outer edge passes the corners
+	constexpr u32 segments = 48;
+	const float half = float(Width) * .5f;
+	const float inner = half / _cos(PI / float(segments));
+	const float outer = half * 1.5f;
 	const u32 C = color_rgba(255, 255, 255, 255);
-
-	// each corner is one triangle packed as a quad, the duplicated vertex collapses the second tri
 	u32 Offset;
-	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(16, g_combine->vb_stride, Offset);
-	auto corner = [&](float cx, float cy, float ax, float ay, float bx, float by)
+	FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(segments * 4, g_combine->vb_stride, Offset);
+	for (u32 i = 0; i < segments; ++i)
 	{
-		pv->set(cx, cy, z, 1.f, C, 0, 0);
-		pv++;
-		pv->set(ax, ay, z, 1.f, C, 0, 0);
-		pv++;
-		pv->set(bx, by, z, 1.f, C, 0, 0);
-		pv++;
-		pv->set(ax, ay, z, 1.f, C, 0, 0);
-		pv++;
-	};
-	corner(0.f, 0.f, leg, 0.f, 0.f, leg);
-	corner(side, 0.f, side - leg, 0.f, side, leg);
-	corner(0.f, side, leg, side, 0.f, side - leg);
-	corner(side, side, side - leg, side, side, side - leg);
-	RCache.Vertex.Unlock(16, g_combine->vb_stride);
+		// each segment is one quad of the ring: inner and outer edge at this angle and the next
+		for (const u32 k : { i, i + 1 })
+		{
+			const float a = float(k) * PI_MUL_2 / float(segments);
+			const float c = _cos(a), sn = _sin(a);
+			pv->set(half + c * inner, half + sn * inner, 0.f, 1.f, C, 0, 0);
+			pv++;
+			pv->set(half + c * outer, half + sn * outer, 0.f, 1.f, C, 0, 0);
+			pv++;
+		}
+	}
+	RCache.Vertex.Unlock(segments * 4, g_combine->vb_stride);
 
-	u_setrt(NULL, NULL, NULL, baseZB); // only the svp depth-stencil, no color target
 	RCache.set_Element(s_occq->E[1]);
 	RCache.set_Geometry(g_combine);
-	// replace the whole stencil byte with 0 in the corners, clearing the bit0 geometry marker
-	StateManager.SetStencil(TRUE, D3DCMP_ALWAYS, 0x00, 0xff, 0xff, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE, D3DSTENCILOP_KEEP);
+	StateManager.SetStencil(FALSE, D3DCMP_ALWAYS, 0x00, 0xff, 0xff, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP, D3DSTENCILOP_KEEP);
 	StateManager.SetColorWriteEnable(0);
+	StateManager.SetDepthEnable(TRUE);
+	StateManager.SetDepthWriteEnable(TRUE);
 	StateManager.SetDepthFunc(D3DCMP_ALWAYS);
-	StateManager.SetDepthEnable(FALSE);
 	StateManager.SetCullMode(D3DCULL_NONE);
-	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 16, 0, 8);
+	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, segments * 4, 0, segments * 2);
 	StateManager.SetColorWriteEnable(D3D_COLOR_WRITE_ENABLE_ALL);
 }
 
@@ -331,12 +324,23 @@ void CRenderTarget::stamp_svp_corner_mask()
 void CRenderTarget::phase_svp_capture()
 {
 	PIX_EVENT(PHASE_SCOPE_SVP_CAPTURE);
-	// pip near-field defocus, thermal falls through to the plain copy
-	if (svp_nearblur_pass())
-		return;
 	// rt_secondVP alpha is garbage (nothing writes it) and must stay UNREAD, the scope shaders sample
 	// .rgb only and the lens composite blends srcalpha with its OWN forced o.a, never the source alpha
-	HW.pContext->CopyResource(rt_secondVP->pSurface, rt_Generic_0->pSurface);
+	if (!Upscaler::ScopeEnabled())
+	{
+		// pip near-field defocus, thermal falls through to the plain copy
+		if (!svp_nearblur_pass(rt_secondVP))
+			HW.pContext->CopyResource(rt_secondVP->pSurface, rt_Generic_0->pSurface);
+		return;
+	}
+	// UPSCALER: the Reference image was upscaled at the end of its capture, the scene image is upscaled here; the
+	// defocus runs on the scene before it
+	if (scope_reference_raw_frame != Device.dwFrame)
+	{
+		const ref_rt& scene = svp_nearblur_pass(rt_Generic_1) ? rt_Generic_1 : rt_Generic_0;
+		Upscaler::EvaluateScope(*this, scene->pSurface, rt_secondVP->pSurface, false);
+	}
+	Upscaler::BeginScopePost(*this);
 }
 
 void CRenderTarget::phase_scope_glass_deferred()

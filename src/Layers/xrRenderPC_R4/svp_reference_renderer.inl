@@ -1,8 +1,6 @@
 // Part of svp_optics.cpp.
 #include "svp_reference_anchor.h"
 #include "svp_reference_material_lifetime.h"
-// Defined in r__dsgraph_render.cpp.
-extern bool g_svp_reference_particle_replay;
 namespace
 {
 // Side of the square target that holds the lens mesh in its UV chart.
@@ -44,6 +42,7 @@ public:
 		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
 		C.r_dx10Texture("s_ssfx_sss", r2_RT_ssfx_sss);
 		jitter(C);
+		C.r_dx10Sampler("smp_base");
 		C.r_dx10Sampler("smp_linear");
 		C.r_dx10Sampler("smp_nofilter");
 		C.r_dx10Sampler("smp_material");
@@ -66,12 +65,12 @@ void svp_reference_unbind()
 }
 
 // Creates the FP16 target, or recreates it at a new size.
-void svp_reference_target(ref_rt& target, LPCSTR name, u32 width, u32 height, D3DFORMAT format = D3DFMT_A16B16G16R16F)
+void svp_reference_target(ref_rt& target, LPCSTR name, u32 width, u32 height, D3DFORMAT format = D3DFMT_A16B16G16R16F, bool uav = false)
 {
 	if (target && (target->dwWidth != width || target->dwHeight != height))
 		target.destroy();
 	if (!target)
-		target.create(name, width, height, format);
+		target.create(name, width, height, format, 1, uav);
 }
 
 // Draws the bound element over the whole target with the combine quad.
@@ -233,12 +232,17 @@ bool CRenderTarget::scope_reference_prepare_capture()
 	return true;
 }
 
+bool CRenderTarget::scope_reference_capture_admitted() const
+{
+	const auto* main = RImplementation.TargetMain;
+	return this == RImplementation.TargetSVP && main && main->scope_reference_current() && scope_reference_sky_frame == Device.dwFrame &&
+		rt_scope_reference_raw && rt_scope_reference_sky_raw && t_scope_reference_main_meter &&
+		scope_reference_raw_stamp == main->scope_reference_packet.Stamp();
+}
+
 bool CRenderTarget::scope_reference_capture_begin()
 {
-	auto* main = RImplementation.TargetMain;
-	if (this != RImplementation.TargetSVP || !main || !main->scope_reference_current() || scope_reference_sky_frame != Device.dwFrame ||
-		!rt_scope_reference_raw || !rt_scope_reference_sky_raw || !t_scope_reference_main_meter ||
-		scope_reference_raw_stamp != main->scope_reference_packet.Stamp())
+	if (!scope_reference_capture_admitted())
 		return false;
 	if (!s_scope_reference_capture)
 	{
@@ -298,12 +302,24 @@ void CRenderTarget::phase_scope_reference_weapon_dof()
 	scope_reference_weapon_dof_frame = Device.dwFrame;
 }
 
+// UPSCALER: the finished capture into the scope's image size; the filters and the composite read the result
+void CRenderTarget::phase_scope_reference_upscale()
+{
+	scope_reference_upscaled_frame = u32(-1);
+	if (!Upscaler::ScopeEnabled())
+		return;
+	svp_reference_target(rt_scope_reference_upscaled, "$user$svp_reference_upscaled", PostWidth, PostHeight, D3DFMT_A16B16G16R16F, true);
+	Upscaler::EvaluateScope(*this, scope_reference_image()->pSurface, rt_scope_reference_upscaled->pSurface, true);
+	scope_reference_upscaled_frame = Device.dwFrame;
+}
+
 void CRenderTarget::scope_reference_capture_end()
 {
 	const auto& p = RImplementation.TargetMain->scope_reference_packet;
 	scope_reference_raw_frame = Device.dwFrame;
 	scope_reference_raw_stamp = p.Stamp();
 	phase_scope_reference_weapon_dof();
+	phase_scope_reference_upscale();
 	phase_scope_reference_filters(scope_reference_image(), p.threshold, p.range, p.contrast);
 	svp_reference_unbind();
 	SetActive(true);

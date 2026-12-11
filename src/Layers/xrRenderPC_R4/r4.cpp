@@ -14,6 +14,7 @@
 #include "../xrRender/xrRender_console.h" // r__shader_debug
 #include "svp_stats.h" // pip render-stats overlay, query pool release on reset/destroy
 #include "svp_lens_lighting.h"
+#include "../xrRender/svp_console.h"
 #include "r4_shader_compile_screen.h"
 #include "r4_shader_warmup.h" // pip/3DSS scope shaders compiled ahead at device creation and level load
 
@@ -554,7 +555,10 @@ void CRender::create()
 	shader_warmup_start(); // before the main target, which probes the lens glass shaders
 	Target = xr_new<CRenderTarget>(); // Main target
 	TargetMain = Target;
-	TargetSVP = nullptr; // created lazily on first SVP use
+	TargetSVP = nullptr;
+	// pip with PiP on, the scope target exists before play: creating it in a frame stalls that frame
+	if (scope_svp_enabled && !o.dx10_msaa)
+		EnsureTargetSVP();
 
 	Models = xr_new<CModelPool>();
 	PSLibrary.OnCreate();
@@ -607,7 +611,7 @@ void CRender::reset_begin()
 	xr_delete(TargetMain); // pip delete by owner, as in destroy()
 	Upscaler::ReleaseFeature();
 	Target = nullptr;
-	xr_delete(TargetSVP); // pip: drop the SVP target across vid_restart, re-lazy-alloc after reset
+	xr_delete(TargetSVP); // pip: drop the SVP target across vid_restart, reset_end creates it again
 	HWOCC.occq_destroy();
 	svp_stats::release(); // pip release the stats queries before ResizeBuffers, re-lazy-alloc on next enabled frame
 }
@@ -619,6 +623,8 @@ void CRender::reset_end()
 	Upscaler::Configure(Device.dwWidth, Device.dwHeight);
 	Target = xr_new<CRenderTarget>();
 	TargetMain = Target;
+	if (scope_svp_enabled && !o.dx10_msaa)
+		EnsureTargetSVP();
 
 	//AVO: let's reload details while changed details options on vid_restart
 	if (b_loaded && ((dm_current_size != dm_size) || (ps_r__Detail_density != ps_current_detail_density) || (

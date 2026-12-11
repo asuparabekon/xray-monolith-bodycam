@@ -3773,8 +3773,6 @@ u32 CWeapon::Cost() const
 
 bool CWeapon::RayTransformHud(Fmatrix& matrix)
 {
-	if (!GetHUDmode())
-		return false;
 	attachable_hud_item* hi = HudItemData();
 	if (!hi || !hi->m_model)
 		return false;
@@ -3788,16 +3786,14 @@ bool CWeapon::RayTransformHud(Fmatrix& matrix)
 Fmatrix CWeapon::RayTransform()
 {
 	attachable_hud_item* hi = HudItemData();
-	hud_item_measures& measures = hi->m_measures;
 
 	Fmatrix matrix;
 
 	if (GetHUDmode())
 	{
 		// If we're in first-person, use the HUD item transform
-		matrix = Device.hud_frame_to_world(hi->m_item_transform);
-		matrix.mulB_43(hi->m_model->LL_GetTransform(measures.m_fire_bone));
-		matrix.mulB_43(Fmatrix().translate(measures.m_fire_point_offset));
+		RayTransformHud(matrix);
+		matrix = Device.hud_frame_to_world(matrix);
 	}
 	else
 	{

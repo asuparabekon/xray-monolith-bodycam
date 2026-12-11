@@ -50,7 +50,6 @@ struct stats_frame : svp_frame_counters
 	u32 svp_w, svp_h;
 	u32 svp_epoch;
 	float svp_disc, svp_disc_learned, svp_mag;
-	bool svp_grow;
 	double frame_ms;
 	u32 trace_frame, trace_async;
 	bool late_valid;
@@ -82,8 +81,8 @@ void trace_frame(const stats_frame& d, bool valid)
 	// every timed section by enum order, for per-pass GPU attribution
 	static perf_capture::stream sections("bodycam_perf_gpu_sections.csv",
 		"frame,mg,ml,me,mc,sg,sl,se,sc,frame_gpu,ao,il,sky,combine1,ssr,water,rain,fwd,bloom,sunshaft,fog,taa,blur,dof,lut,"
-		"combine2,cp_hist,cp_tail,cp_scene,cp_pass,sun_c0,sun_c1,sun_c2,sun_smap,sun_grass,sun_minmax,sun_accum,sun_vol,sun_svp,glass,d_volblur,d_capture,d_aamb,d_volcomb,d_reticle,d_reflex,d_ocular,d_refcap,d_glassc,d_ret3d,d_physglass,d_vslr,d_distort,d_post2,d_clears,d_glow,d_tubesrc,d_tube,g_static,g_dynamic,g_hud,g_lods,g_grass,g_wallmarks,g_prep,g_end,g_occq,g_fakez\n");
-	static_assert(SEC_COUNT == 67, "update the section column header");
+		"combine2,cp_hist,cp_tail,cp_scene,cp_pass,sun_c0,sun_c1,sun_c2,sun_smap,sun_grass,sun_minmax,sun_accum,sun_vol,sun_svp,glass,d_volblur,d_capture,d_aamb,d_volcomb,d_reticle,d_reflex,d_ocular,d_refcap,d_refscene,d_glassc,d_ret3d,d_physglass,d_vslr,d_distort,d_post2,d_clears,d_glow,d_tubesrc,d_tube,g_static,g_dynamic,g_hud,g_lods,g_grass,g_wallmarks,g_prep,g_end,g_occq,g_fakez,d_upscale\n");
+	static_assert(SEC_COUNT == 69, "update the section column header");
 	char line[1024];
 	int n = xr_sprintf(line, "%u", d.trace_frame);
 	for (u32 i = 0; i < SEC_COUNT; ++i)
@@ -663,7 +662,6 @@ void frame_end(bool svp_active)
 	d.svp_disc = Device.m_SecondViewport.svp_disc_applied;
 	d.svp_disc_learned = Device.m_SecondViewport.svp_disc_px;
 	d.svp_epoch = Device.m_SecondViewport.RenderOpticConfig().generation;
-	d.svp_grow = (ps_r__svp_adaptive_grow != 0);
 	d.svp_mag = g_pip_scope_magnification;
 	d.sun_shafts = 0.f;
 	if (g_pGamePersistent && g_pGamePersistent->Environment().CurrentEnv)
@@ -779,8 +777,7 @@ void draw_overlay()
 	if (!lean)
 	{
 		foot_emit(foot, nf, "svp %ux%u mag %.1fx epoch %u res %u", d.svp_w, d.svp_h, d.svp_mag, d.svp_epoch, d.optic_resolve);
-		foot_emit(
-			foot, nf, "res learn %.0f apply %.0f side %u grow %s", d.svp_disc_learned, d.svp_disc, d.svp_w, d.svp_grow ? "on" : "off");
+		foot_emit(foot, nf, "res learn %.0f apply %.0f side %u", d.svp_disc_learned, d.svp_disc, d.svp_w);
 		foot_emit(foot, nf, "cull ssa %u rej %u i%u hud %u  lights m%u s%u", d.ssa_culled, d.cull_reject, d.cull_reject_ident,
 			d.hud_cull_reject, d.lights_mirrored, d.lights_skipped);
 		if (full)

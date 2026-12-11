@@ -171,6 +171,19 @@ and picking up an item queues the load on a worker. The worst frame in those mom
 sleeps until the last 2 ms and spins only for those, so frames are presented at the same time.
 On a walk at the cap, the main thread's CPU use went from 89.5% to 66.2% of the time.
 
+**Render walks.** The main thread spends much of each frame walking the scene and the shader
+state, and most of that time was waiting on memory, not work. These walks now touch less of it,
+with the same results. Main-thread time per frame, sampled in the Jupiter test, hip / aimed:
+
+| Walk | Old | Changed |
+|---|---:|---:|
+| Constant buffer binding (no refcount churn on each table switch) | 0.31 / 0.59 ms | 0.10 / 0.13 ms |
+| Texture streaming hints (one flat texture list per shader) | 0.91 / 1.38 ms | 0.53 / 0.83 ms |
+| Grass instance spans (first items read on the workers) | 0.58 / 0.72 ms | 0.25 / 0.32 ms |
+| Spatial tree frustum walk (items by reference, no atomic count) | 0.39 ms (hip) | 0.30 ms (hip) |
+| Texture streaming clock (read once per frame, not per request) | 0.32 ms (hip) | 0.01 ms (hip) |
+| Static graph walk (prefetch the next sibling) | 1.24 ms (aimed) | 1.11 ms (aimed) |
+
 ---
 
 ## Texture streaming
@@ -219,6 +232,38 @@ which is exact because that buffer is already 16-bit. At 4K the pass went from 4
 eyepiece plus the blurs' reach, and a tile mask skips every pixel no glow lobe can reach. A reticle
 is thin lines and dots, so most of the eyepiece is skipped. The output is identical. At 4K the
 glow went from 3.4–3.9 ms to 1.0 ms. `-no_glow_clip` and `-no_glow_mask` turn the two parts off.
+The tile mask is built in two short steps (4 px blocks, then a 4x4 reduction) instead of one long
+loop per tile: 0.227 to 0.078 ms aimed at 1440p, same mask.
+
+**What the scope pass draws.** While aimed, the main view and the scope share one scene list, and
+the scope loosens the small-object cut by its magnification so it can resolve distant NPCs.
+- The main view drew everything the loosened cut let in: at the swamp base at maximum zoom, 48
+  NPC meshes (559k triangles) and about 300 small models a few pixels each. Objects the main
+  camera would drop are now marked scope-only, and only the scope draws them. Main dynamic
+  G-buffer at maximum zoom: 1.52 to 0.19 ms.
+- The scope now culls dynamic objects, water, forward draws and LOD impostors to its own cone,
+  as it already did world statics. Scope G-buffer at minimum / maximum zoom (720p): 0.61 / 0.86 to
+  0.48 / 0.36 ms. Water draws went from 189 to 105, and LOD impostor building from 0.26 to 0.11 ms
+  of CPU.
+- The eyepiece glass is drawn into the G-buffer right after the weapon instead of last, so
+  everything behind it is rejected by depth instead of shaded and overwritten. Aimed grass
+  G-buffer at 1440p: 0.985 to 0.828 ms.
+
+**Scope near plane.** The scope's near plane comes from the nearest weapon vertex inside its
+view. Every aimed frame used to skin and test all ~46,500 weapon vertices. Vertices are now
+grouped by bone into small chunks with bounds, and a chunk is skipped when its bounds prove no
+vertex in it can be nearer. The result is the same: 0 mismatches in 28,200 checked frames.
+1.05 to 0.14 ms of CPU per aimed frame.
+
+**Viewport switches.** Lighting switches between the main view and the scope view twice per
+shadowed light. Each switch used to create a new texture view for every shared render target.
+Each target now keeps its view. Main-thread time for the switches while aimed: 1.13 to 0.31 ms.
+
+**Scope DLSS size.** The scope's DLSS image is half the display height instead of 3/4 (see
+UPSCALER.md). Everything after the upscale (filters, the lens composite, the glass) works on the
+smaller image too. Circling with a magnified scope at the Clear Sky base, 1440p: uncapped median
+frame 17.8–18.1 to 16.5 ms, frames over 20 ms 15–22% to 6.4%; at the 60 fps cap, frames over
+20 ms 11.6% to 5.6%.
 
 ---
 

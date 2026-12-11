@@ -92,7 +92,7 @@ Fmatrix CScriptGameObject::Xform(bool bHud)
 	if (bHud)
 	{
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
+		if (itm)
 		{
 			attachable_hud_item* hud_item = itm->HudItemDataIfActor();
 			if (!hud_item)
@@ -613,7 +613,7 @@ Fmatrix CScriptGameObject::bone_transform(u16 bone_id, bool bHud, bool bPrev)
 	{
 		CActor* act = smart_cast<CActor*>(&object());
 		CHudItem* itm = smart_cast<CHudItem*>(&object());
-		if (itm && itm->HudItemData())
+		if (itm)
 		{
 			attachable_hud_item* hud_item = itm->HudItemDataIfActor();
 			if (hud_item)
