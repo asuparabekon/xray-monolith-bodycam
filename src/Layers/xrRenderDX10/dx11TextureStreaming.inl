@@ -1153,11 +1153,13 @@ bool contains_icase(LPCSTR haystack, LPCSTR needle)
 
 bool is_stream_excluded(LPCSTR name)
 {
-	// 3DSS and optic bitmap reticles/crosshairs have fine lines that smear at the 256 px stream base mip.
+	// 3DSS/optic bitmap reticles, crosshairs, and UI textures (e.g. icon atlases exported with mipmaps)
+	// smear at the 256 px stream base mip.
 	// Skip bump maps so weapon parts whose brand name happens to contain "crosshair" still stream.
 	if (contains_icase(name, "_bump"))
 		return false;
-	return contains_icase(name, "scope_reticles\\") || contains_icase(name, "scope_reticles/") ||
+	return _strnicmp(name, "ui\\", 3) == 0 || _strnicmp(name, "ui/", 3) == 0 ||
+		contains_icase(name, "scope_reticles\\") || contains_icase(name, "scope_reticles/") ||
 		contains_icase(name, "wpn_crosshair") || contains_icase(name, "\\crosshair_") || contains_icase(name, "/crosshair_") ||
 		contains_icase(name, "addon_crosshair") || contains_icase(name, "holo_crosshair") || contains_icase(name, "crosshair_dot");
 }
