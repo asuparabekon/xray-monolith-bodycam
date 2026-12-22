@@ -112,14 +112,6 @@ void CTexture::wait_for_loading_slow() const
 		SwitchToThread();
 }
 
-void CTexture::surface_swap(CTexture& other)
-{
-	std::swap(pSurface, other.pSurface);
-	std::swap(m_pSRView, other.m_pSRView);
-	std::swap(desc_cache, other.desc_cache);
-	std::swap(desc, other.desc);
-}
-
 void CTexture::surface_set(ID3DBaseTexture* surf)
 {
 	wait_for_loading();

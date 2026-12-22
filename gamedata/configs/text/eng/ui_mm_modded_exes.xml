@@ -12,16 +12,6 @@
 		<text>Monitor</text>
 	</string>
 
-	<string id="ui_mm_video_basic_upscaler">
-		<text>Upscaling (DLSS)</text>
-	</string>
-	<string id="ui_mm_video_basic_upscaler_preset">
-		<text>DLSS Preset</text>
-	</string>
-	<string id="ui_mm_video_basic_upscaler_preset_desc">
-		<text>DLSS Super Resolution render preset (Default, J, K, L, M). Applied on vid_restart.</text>
-	</string>
-
 	<string id="ui_mm_video_weather_persistent_weather">
 		<text>Persistent Weather</text>
 	</string>
@@ -783,6 +773,13 @@
 	</string>
 	<string id="ui_mm_modded_exes_gameplay_gameplay_general_g_progressive_stamina_cost_desc">
 		<text>Stamina will drain linearly with current weight instead of cutoff point</text>
+	</string>
+
+	<string id="ui_mm_modded_exes_gameplay_gameplay_general_g_shotgun_finish_shell_on_cancel">
+		<text>Finish current shotgun shell on reload cancel (g_shotgun_finish_shell_on_cancel)</text>
+	</string>
+	<string id="ui_mm_modded_exes_gameplay_gameplay_general_g_shotgun_finish_shell_on_cancel_desc">
+		<text>When cancelling a shell-by-shell shotgun reload with the fire button, finish loading the current shell and play the closing animation before firing.\n \nDefault: Off.</text>
 	</string>
 
 	<string id="ui_mm_modded_exes_gameplay_gameplay_general_first_person_death">
@@ -1555,7 +1552,7 @@
 		<text>Frames between checks for old unused textures when texture eviction is enabled. Default: 600.</text>
 	</string>
 	<string id="ui_mm_modded_exes_visual_graphics_r2_lights_details">
-		<text>Local lighting for grass and details (r2_lights_details)</text>
+		<text>Grass shadows from local lights (r2_lights_details)</text>
 	</string>
 	<string id="ui_mm_modded_exes_visual_particles_r_particles_real_dt">
 		<text>Real-time particle updates (r_particles_real_dt)</text>

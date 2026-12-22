@@ -1,7 +1,11 @@
 # Weapon lowering during HUD animations
 
 A scripted HUD animation can scale down Bodycam's weapon lowering while it plays.
-Other Bodycam layers are not affected.
+While the blended influence is below full (0.999), the Classic arm layers
+(regrip with its camera motion, Reference recoil and movement-linked handling)
+are off as well; Arm Inverse Kinematics stays. In Reference mode the influence
+blends the Reference arm motion toward the engine's own pose (`0` keeps the
+engine pose exactly).
 
 ## Full HUD motions
 

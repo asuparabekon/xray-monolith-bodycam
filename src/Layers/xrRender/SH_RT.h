@@ -18,8 +18,6 @@ public:
 	void destroy();
 	void reset_begin();
 	void reset_end();
-	// UPSCALER: trade GPU resources with a target of another size; every reference follows without a new view
-	void swap(CRT& other);
 	IC BOOL valid() { return !!pTexture; }
 
 public:

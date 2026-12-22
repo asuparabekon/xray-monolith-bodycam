@@ -28,7 +28,7 @@ void CRenderTarget::draw_reticle_emission(const ref_shader& shader, ID3DDepthSte
 		reticle_glow_dirty = true;
 	}
 	else
-		u_setrt(rt_Generic_0, nullptr, nullptr, depth);
+		u_setrt(late_image(), nullptr, nullptr, depth);
 	RCache.set_CullMode(CULL_CCW);
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
@@ -94,12 +94,12 @@ void CRenderTarget::draw_reference_capture_light()
 	if (glow)
 	{
 		reticle_glow_targets();
-		u_setrt(rt_Generic_0, rt_reticle_emission, rt_reticle_glow_source, nullptr);
+		u_setrt(late_image(), rt_reticle_emission, rt_reticle_glow_source, nullptr);
 		reticle_glow_frame = Device.dwFrame;
 		reticle_glow_dirty = true;
 	}
 	else
-		u_setrt(rt_Generic_0, nullptr, nullptr, nullptr);
+		u_setrt(late_image(), nullptr, nullptr, nullptr);
 	RCache.set_CullMode(CULL_CCW);
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();

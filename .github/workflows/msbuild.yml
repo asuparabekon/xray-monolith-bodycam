@@ -53,6 +53,8 @@ jobs:
 
     - name: Checkout repo
       uses: actions/checkout@v4
+      with:
+        lfs: true # sl.interposer.lib
 
     - name: Init submodules
       uses: snickerbockers/submodules-init@v4
@@ -69,10 +71,9 @@ jobs:
       run: msbuild /m "/t:xrEngine;xrGame;xrRender_R4" /p:Configuration=${{env.BUILD_CONF}} ${{env.SOLUTION_FILE_PATH}}
 
     - name: Copy runtime DLLs
-      # Steam Audio (the patched build, snd_steam_audio) and NVIDIA DLSS (r__upscaler) load these next to the exe
+      # Steam Audio (the patched build, snd_steam_audio) loads this next to the exe
       run: |
         copy-item -path "./sdk/binaries/phonon.dll" -destination "./_build/_game/bin_dbg/"
-        copy-item -path "./src/3rd party/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll" -destination "./_build/_game/bin_dbg/"
 
     - name: Upload Exe
       uses: actions/upload-artifact@v4.6.0
@@ -81,7 +82,8 @@ jobs:
         path: |
           ./_build/_game/bin_dbg/*.exe
           ./_build/_game/bin_dbg/phonon.dll
-          ./_build/_game/bin_dbg/nvngx_dlss.dll
+          ./_build/_game/bin_dbg/sl.interposer.dll
+          ./_build/_game/bin_dbg/streamline/
         if-no-files-found: "error"
         retention-days: 1
 

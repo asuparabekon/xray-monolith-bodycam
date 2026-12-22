@@ -116,7 +116,7 @@ inline VoiceGains ComputeWorld(const WorldInput& in, const GainConfig& cfg)
 	if (in.distant)
 		return out;
 
-	// Reflections take the level at the listener, matching stock (tests/live/steam_audio_mix.lua) and
+	// Reflections take the level at the listener, matching stock and
 	// the player's own sounds: inside a room Steam Audio's diffuse IR drops slowly (~5 dB over 1..10 m),
 	// so scaling by distance or min_distance over-boosts same-room voices and outdoor/occluded gunfire.
 	out.own_refl = level * loud * refl_gain;

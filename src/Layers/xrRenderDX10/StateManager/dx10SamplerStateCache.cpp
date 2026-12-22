@@ -11,10 +11,10 @@ extern int ps_r__svp_stats;
 dx10SamplerStateCache SSManagerImm;
 
 dx10SamplerStateCache::dx10SamplerStateCache():
-	m_uiMaxAnisotropy(1), m_uiMipLODBias(0.0f), m_fSceneMipBias(0.0f), m_bSceneMipBias(false)
+	m_uiMaxAnisotropy(1), m_uiMipLODBias(0.0f)
 {
-	static const int iMaxRSStates = 10;
-	m_StateArray.reserve(iMaxRSStates);
+	// never reallocates: PrepareSamplerStates reads it without the lock while a loader thread adds a state
+	m_StateArray.reserve(D3D_REQ_SAMPLER_OBJECT_COUNT_PER_DEVICE);
 	ResetDeviceState();
 }
 
@@ -27,6 +27,7 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::GetState(D3D_SAMPLER_DESC&
 {
 	SHandle hResult;
 
+	xrCriticalSectionGuard guard(m_lock);
 	//	MaxAnisitropy is reset by ValidateState if not aplicable
 	//	to the filter mode used.
 	desc.MaxAnisotropy = m_uiMaxAnisotropy;
@@ -39,10 +40,10 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::GetState(D3D_SAMPLER_DESC&
 
 	if (hResult == hInvalidHandle)
 	{
+		R_ASSERT(m_StateArray.size() < m_StateArray.capacity());
 		StateRecord rec;
 		rec.m_crc = crc;
 		CreateState(desc, &rec.m_pState);
-		CreateSceneState(rec);
 		hResult = m_StateArray.size();
 		m_StateArray.push_back(rec);
 	}
@@ -53,14 +54,6 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::GetState(D3D_SAMPLER_DESC&
 void dx10SamplerStateCache::CreateState(StateDecs desc, IDeviceState** ppIState)
 {
 	CHK_DX(HW.pDevice->CreateSamplerState( &desc, ppIState));
-}
-
-void dx10SamplerStateCache::CreateSceneState(StateRecord& rec)
-{
-	StateDecs desc;
-	rec.m_pState->GetDesc(&desc);
-	desc.MipLODBias += m_fSceneMipBias;
-	CreateState(desc, &rec.m_pSceneState);
 }
 
 dx10SamplerStateCache::SHandle dx10SamplerStateCache::FindState(const StateDecs& desc, u32 StateCRC)
@@ -93,26 +86,24 @@ dx10SamplerStateCache::SHandle dx10SamplerStateCache::FindState(const StateDecs&
 
 void dx10SamplerStateCache::ShareStatesFrom(const dx10SamplerStateCache& from)
 {
+	ClearStateArray();
+	xrCriticalSectionGuard guard(from.m_lock);
 	m_StateArray = from.m_StateArray;
+	// own references: `from` releases and recreates its states (SetMaxAnisotropy every gbuffer) while this one records
+	for (StateRecord& rec : m_StateArray)
+		if (rec.m_pState)
+			rec.m_pState->AddRef();
 	m_uiMaxAnisotropy = from.m_uiMaxAnisotropy;
 	m_uiMipLODBias = from.m_uiMipLODBias;
-	m_fSceneMipBias = from.m_fSceneMipBias;
-	m_bSceneMipBias = from.m_bSceneMipBias;
-	m_bSharedStates = true;
 	ResetDeviceState();
 }
 
 void dx10SamplerStateCache::ClearStateArray()
 {
-	if (m_bSharedStates)
-	{
-		m_StateArray.clear_not_free();
-		return;
-	}
+	xrCriticalSectionGuard guard(m_lock);
 	for (u32 i = 0; i < m_StateArray.size(); ++i)
 	{
 		_RELEASE(m_StateArray[i].m_pState);
-		_RELEASE(m_StateArray[i].m_pSceneState);
 	}
 
 	m_StateArray.clear_not_free();
@@ -134,7 +125,7 @@ void dx10SamplerStateCache::PrepareSamplerStates(
 		if (samplers[i] != hInvalidHandle)
 		{
 			VERIFY(samplers[i]<m_StateArray.size());
-			pSS[i] = m_bSceneMipBias ? m_StateArray[samplers[i]].m_pSceneState : m_StateArray[samplers[i]].m_pState;
+			pSS[i] = m_StateArray[samplers[i]].m_pState;
 		}
 	}
 
@@ -209,6 +200,7 @@ void dx10SamplerStateCache::SetMaxAnisotropy(u32 uiMaxAniso)
 {
 	clamp(uiMaxAniso, (u32)1, (u32)16);
 
+	xrCriticalSectionGuard guard(m_lock);
 	if (m_uiMaxAnisotropy == uiMaxAniso)
 		return;
 
@@ -234,13 +226,24 @@ void dx10SamplerStateCache::SetMaxAnisotropy(u32 uiMaxAniso)
 		//	This can cause fragmentation if called too often
 		rec.m_pState->Release();
 		CreateState(desc, &rec.m_pState);
-		_RELEASE(rec.m_pSceneState);
-		CreateSceneState(rec);
 	}
 }
 
 void dx10SamplerStateCache::SetMipLODBias(float uiMipLODBias)
 {
+    if (ps_ssfx_upscaler != Device.Upscalers::NONE)
+    {
+        if (ps_ssfx_upscaler_automipmap)
+        {
+            // Formula from the DLSS/FSR programming guide
+            uiMipLODBias = log2(float(Device.Real_Width) / Device.Target_Width) - 1.0f;
+            Msg("- UPSCALING : Auto Mip-Map Bias [ %f ]", uiMipLODBias);
+        }
+        else
+            Msg("- UPSCALING : Auto Mip-Map disabled by command.");
+    }
+
+    xrCriticalSectionGuard guard(m_lock);
     if (m_uiMipLODBias == uiMipLODBias)
         return;
 
@@ -259,22 +262,9 @@ void dx10SamplerStateCache::SetMipLODBias(float uiMipLODBias)
         // This can cause fragmentation if called too often
         rec.m_pState->Release();
         CreateState(desc, &rec.m_pState);
-        _RELEASE(rec.m_pSceneState);
-        CreateSceneState(rec);
     }
 }
 
-void dx10SamplerStateCache::SetSceneMipBias(float bias)
-{
-    if (m_fSceneMipBias == bias)
-        return;
-    m_fSceneMipBias = bias;
-    for (StateRecord& rec : m_StateArray)
-    {
-        _RELEASE(rec.m_pSceneState);
-        CreateSceneState(rec);
-    }
-}
 
 
 void dx10SamplerStateCache::ResetDeviceState()

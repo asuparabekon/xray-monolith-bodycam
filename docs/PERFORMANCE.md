@@ -194,9 +194,10 @@ over frames, and a new texture replaces the old one at a frame boundary once the
 with it. HUD and scope textures go first. Scripts and UI still see each texture's full size.
 
 Each drawn object asks for the mip that matches its size on screen: its bounding sphere is measured
-with the projection and height of the view it is drawn in (the main view, the HUD or the scope),
-at one texel per screen pixel. Sky, UI, LOD billboards and grass have no size estimate and get full
-detail. Textures out of view drop back to their small mip after 5 seconds.
+with the projection and height of the view it is drawn in (the main view or the scope), at one
+texel per screen pixel. The HUD weapon always gets full detail. Sky, UI, LOD billboards and grass
+have no size estimate and get full detail. Textures out of view drop back to their small mip after
+5 seconds.
 
 A single-mip texture has no smaller level to start from, and videos, generated textures, render
 targets, UI textures (`ui\`), and 3DSS/optic bitmap reticles and crosshairs (`scope_reticles`,
@@ -209,8 +210,9 @@ late.
 
 **VRAM budget.** Every 250 ms the engine reads the video memory budget the driver gives the game
 (DXGI 1.4, `VK_EXT_memory_budget` under DXVK). Above `r__tex_stream_vram_pct` percent of it
-(default 90), no texture gets more detail until use falls again. This stops upgrades only: small
-mips and textures that do not stream still load. `r__tex_stream_vram_pct 0` turns it off.
+(default 90), only full-detail demand (UI, sky, the HUD weapon and the other textures without a size
+estimate) gets more detail until use falls again. This stops the other upgrades only: small mips
+and textures that do not stream still load. `r__tex_stream_vram_pct 0` turns it off.
 
 **On/off.** `r__tex_stream 0` turns streaming off in game: every drawn texture goes to full detail
 within a few frames and stays there, and textures loaded afterwards load whole. Back at 1 (the
@@ -258,12 +260,6 @@ vertex in it can be nearer. The result is the same: 0 mismatches in 28,200 check
 **Viewport switches.** Lighting switches between the main view and the scope view twice per
 shadowed light. Each switch used to create a new texture view for every shared render target.
 Each target now keeps its view. Main-thread time for the switches while aimed: 1.13 to 0.31 ms.
-
-**Scope DLSS size.** The scope's DLSS image is half the display height instead of 3/4 (see
-UPSCALER.md). Everything after the upscale (filters, the lens composite, the glass) works on the
-smaller image too. Circling with a magnified scope at the Clear Sky base, 1440p: uncapped median
-frame 17.8–18.1 to 16.5 ms, frames over 20 ms 15–22% to 6.4%; at the 60 fps cap, frames over
-20 ms 11.6% to 5.6%.
 
 ---
 

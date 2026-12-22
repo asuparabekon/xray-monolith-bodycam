@@ -671,7 +671,7 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 							scale *= 1.0f - abs(Instance.distance - fade_distance) * 0.005f;
 
 						if (scale <= 0 || Instance.alpha <= 0)
-							break;
+							continue;
 
 #ifdef USE_DX11
 						if (direct && !mapped)

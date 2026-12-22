@@ -5,7 +5,10 @@
 // true PiP second viewport (SVP) console vars, the complete extern set
 // definitions and registration live in svp_console.cpp
 
-extern ECORE_API int scope_svp_enabled; // true PiP scope mode with zero off and positive inputs objective
+extern ECORE_API int scope_svp_enabled; // effective true PiP mode: r__svpscope, or 0 without the PiP lens shaders
+void svp_set_lens_shaders_installed(bool installed); // the renderer's shader folder check, once per device
+// false: no PiP work at all, not even at load (glass variants, probes, typed Lua API); stock 3DSS runs alone
+extern ECORE_API bool svp_lens_shaders_installed;
 extern ECORE_API int scope_debug; // scope debug overlay level
 extern ECORE_API int ps_r__3db_debug; // ballistics overlay level
 
@@ -98,6 +101,8 @@ extern ECORE_API float ps_r__svp_sharpen;
 extern ECORE_API int ps_r__svp_nvg_objective;
 extern ECORE_API int ps_r__svp_clipon;
 extern ECORE_API int ps_r__svp_nearblur_scatter;
+// the scope view renders below its image size and DLSS upscales it (set by EnsureTargetSVP, not a cvar)
+extern bool g_svp_scope_upscaled;
 
 // registers every svp console command, called once from xrRender_initconsole
 extern void svp_console_init();

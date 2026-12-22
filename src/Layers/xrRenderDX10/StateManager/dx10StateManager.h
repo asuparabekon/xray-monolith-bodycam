@@ -55,8 +55,6 @@ public:
 	//	Functions which override value even if new state was set up.
 	//	Reset value to current state's value if override is disabled.
 	void OverrideScissoring(bool bOverride = true, BOOL bValue = TRUE);
-	// UPSCALER: draws whose state leaves the stencil off write this stencil bit; 0 stops
-	void MarkStencil(u32 bit);
 
 private:
 	void ValidateRDesc();
@@ -104,7 +102,6 @@ private:
 
 	bool m_bOverrideScissoring;
 	BOOL m_bOverrideScissoringValue;
-	u32 m_uiStencilMark;
 	UINT m_uiSampleMask;
 	FLOAT m_BlendFactor[4];
 };

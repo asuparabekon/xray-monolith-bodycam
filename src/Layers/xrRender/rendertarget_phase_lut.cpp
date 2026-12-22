@@ -24,7 +24,10 @@ void CRenderTarget::phase_lut()
 	//Set MSAA/NonMSAA rendertarget
 #if defined(USE_DX10) || defined(USE_DX11)
 	ref_rt& dest_rt = RImplementation.o.dx10_msaa ? rt_Generic : rt_Color;
-	u_setrt(dest_rt, nullptr, nullptr, nullptr);
+    if (RImplementation.o.ssfx_core)
+        u_setrt(rt_sceneFinal, nullptr, nullptr, nullptr);
+    else
+	    u_setrt(dest_rt, nullptr, nullptr, nullptr);
 #else
 	u_setrt(rt_Generic_0, nullptr, nullptr, nullptr);
 #endif		
@@ -49,7 +52,10 @@ void CRenderTarget::phase_lut()
 	
 #if defined(USE_DX10) || defined(USE_DX11)
 	svp_copy_begin(SVP_CP_TAIL, rt_copy_bytes(rt_Generic_0));
-	HW.pContext->CopyResource(rt_Generic_0->pSurface, dest_rt->pSurface);
+    if (RImplementation.o.ssfx_core)
+        HW.pContext->CopyResource(rt_sceneAA->pSurface, rt_sceneFinal->pSurface);
+    else
+        HW.pContext->CopyResource(rt_Generic_0->pSurface, dest_rt->pSurface);
 	svp_copy_end(SVP_CP_TAIL);
 #endif
 };

@@ -1,7 +1,6 @@
 #include "stdafx.h"
 #include "svp_eye_adaptation.h"
 #include "scope_vslr_renderer.h"
-#include "upscaler/upscaler.h"
 #include "../xrRender/resourcemanager.h"
 #include "blender_light_occq.h"
 #include "blender_light_mask.h"
@@ -28,6 +27,9 @@
 #include "blender_nightvision.h"
 #include "blender_lut.h"
 
+#include "NGXWrapper.h"
+#include "FSR3Wrapper.h"
+
 // HDR10
 #include "blender_hdr10_bloom.h"
 #include "blender_hdr10_lens_flare.h"
@@ -44,6 +46,62 @@ void CRenderTarget::set_viewport_size(ID3DDeviceContext * dev, float w, float h)
 	custom_viewport[0].Width = w;
 	custom_viewport[0].Height = h;
 	dev->RSSetViewports(1, custom_viewport);
+}
+
+ref_rt& CRenderTarget::late_image() { return RImplementation.o.ssfx_core ? rt_sceneAA : rt_Generic_0; }
+ref_rt& CRenderTarget::late_position() { return RImplementation.o.ssfx_core ? rt_upscaled_pos : rt_Position; }
+ID3DDepthStencilView* CRenderTarget::late_depth() { return RImplementation.o.ssfx_core ? rt_tempzb->pZRT : baseZB; }
+
+// Under SSS the late passes draw at the output size, and the stock names the 3DSS and lens shaders read (frame copy,
+// position, heat) show the output-size frame copy and the upscaled buffers, until RemapTextures puts them back.
+void CRenderTarget::late_bind()
+{
+	if (!RImplementation.o.ssfx_core)
+		return;
+	Device.dwWidth = Device.Target_Width;
+	Device.dwHeight = Device.Target_Height;
+	set_viewport_size(HW.pContext, float(Device.dwWidth), float(Device.dwHeight));
+	const auto remap = [](LPCSTR name, const ref_rt& rt)
+	{
+		ref_texture t;
+		t.create(name);
+		if (!t->surface_is(rt->pSurface))
+			t->surface_set(rt->pSurface);
+	};
+	remap("$user$generic_temp", rt_sceneFinal);
+	remap(r2_RT_generic2, rt_upscaled_pos_pv); // upscale_pos packs this frame's position into it, readable while the lens writes rt_upscaled_pos
+	remap(r2_RT_heat, rt_upscaled_heat);
+	// The late passes load the G-buffer glass tags (motion.w) at their own pixel. Upscaled, the motion vectors are
+	// the smaller render-size image: the late passes read a copy at the output size, made once a frame.
+	if (Width != PostWidth || Height != PostHeight)
+	{
+		if (upscaled_glass_tags_frame != Device.dwFrame)
+		{
+			upscaled_glass_tags_frame = Device.dwFrame;
+			EnsureScopeShaders();
+			remap(r2_RT_ssfx_motion_vectors, rt_ssfx_motion_vectors);
+			u_setrt(rt_upscaled_glass_tags, nullptr, nullptr, nullptr);
+			RCache.set_CullMode(CULL_NONE);
+			RCache.set_Stencil(FALSE);
+			RCache.set_ColorWriteEnable();
+			const float w = float(PostWidth), h = float(PostHeight);
+			u32 Offset = 0;
+			const u32 C = color_rgba(255, 255, 255, 255);
+			FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(3, g_combine->vb_stride, Offset);
+			pv->set(0, h * 2, EPS_S, 1.f, C, 0.f, 2.f);
+			pv++;
+			pv->set(0, 0, EPS_S, 1.f, C, 0.f, 0.f);
+			pv++;
+			pv->set(w * 2, 0, EPS_S, 1.f, C, 2.f, 0.f);
+			pv++;
+			RCache.Vertex.Unlock(3, g_combine->vb_stride);
+			RCache.set_Geometry(g_combine);
+			RCache.set_Element(s_svp_glass_tags->E[1]);
+			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 3, 0, 1);
+		}
+		remap(r2_RT_ssfx_motion_vectors, rt_upscaled_glass_tags);
+	}
+	RCache.Invalidate();
 }
 
 void CRenderTarget::u_setrt(const ref_rt& _1, const ref_rt& _2, const ref_rt& _3, const ref_rt& _4, ID3DDepthStencilView* zb)
@@ -398,22 +456,12 @@ void CRenderTarget::create_sized_targets()
 	{
 		u32 w = Width;
 		u32 h = Height;
-		// UPSCALER: the scene renders at render size into its own base targets, post-processing at display size
-		const bool upscaled = isMain && Upscaler::Enabled();
-		// the scope has no post stage of its own: past its scene comes only the image the lens samples
-		const u32 pw = isMain ? PostWidth : w;
-		const u32 ph = isMain ? PostHeight : h;
-		auto twin = [&](ref_rt& rt, LPCSTR Name, bool uav = false) {
-			if (!upscaled)
-				return;
-			string256 display_name;
-			xr_sprintf(display_name, "%s$display", Name);
-			upscaler_twins.push_back({ rt, ref_rt() });
-			upscaler_twins.back().second.create(display_name, pw, ph, rt->fmt, 1, uav);
-		};
+		// render size (Real) w x h; SSS 24's upscaled post chain and the UI run at the target size pw x ph
+		const u32 pw = PostWidth;
+		const u32 ph = PostHeight;
 
 		// PiP base RT/ZB, main restores from the swapchain, SVP renders into its own
-		if (isMain && !upscaled)
+		if (isMain)
 		{
 			baseRT = HW.secret_pBaseRT;
 			baseZB = HW.secret_pBaseZB;
@@ -428,14 +476,16 @@ void CRenderTarget::create_sized_targets()
 		}
 
 		rt_Position = create_unique(r2_RT_P, w, h, D3DFMT_A16B16G16R16F, SampleCount);
-		twin(rt_Position, r2_RT_P);
 
 		if (RImplementation.o.dx10_msaa)
 		{
 			rt_MSAADepth = create_unique(r2_RT_MSAAdepth, w, h, D3DFMT_D24S8, SampleCount);
 		}
 
-		// Redotix99's 3D shader scope depth copy: main view only, created by its first copy (r4_R_render.cpp)
+		// Redotix99's 3D shader scope depth copy; SSS 24 also draws the scope mask and the upscaler depth through it
+		if (RImplementation.o.ssfx_core)
+			rt_tempzb = create_unique("$user$temp_zb", pw, ph, D3DFMT_D24S8);
+		// else created by the legacy scope's first copy (r4_R_render.cpp)
 
 		// select albedo & accum
 		if (RImplementation.o.mrtmixdepth)
@@ -466,24 +516,21 @@ void CRenderTarget::create_sized_targets()
 				rt_Accumulator_temp = create_unique(r2_RT_accum_temp, w, h, D3DFMT_A16B16G16R16F, SampleCount);
 			}
 		}
-		twin(rt_Color, r2_RT_albedo);
 
 		// generic(LDR) RTs
 		//LV - we should change their formats into D3DFMT_A16B16G16R16F for better HDR support.
 		if (RImplementation.o.dx11_hdr10) {
 			rt_Generic_0 = create_unique(r2_RT_generic0, w, h, D3DFMT_A16B16G16R16F, 1);
 			rt_Generic_1 = create_unique(r2_RT_generic1, w, h, D3DFMT_A16B16G16R16F, 1);
-			rt_Generic = create_unique(r2_RT_generic, pw, ph, D3DFMT_A16B16G16R16F, 1);
+			rt_Generic = create_unique(r2_RT_generic, w, h, D3DFMT_A16B16G16R16F, 1);
 		} else {
 			rt_Generic_0 = create_unique(r2_RT_generic0, w, h, D3DFMT_A8R8G8B8, 1);
 			rt_Generic_1 = create_unique(r2_RT_generic1, w, h, D3DFMT_A8R8G8B8, 1);
-			rt_Generic = create_unique(r2_RT_generic, pw, ph, D3DFMT_A8R8G8B8, 1);
+			rt_Generic = create_unique(r2_RT_generic, w, h, D3DFMT_A8R8G8B8, 1);
 		}
-		twin(rt_Generic_0, r2_RT_generic0, true); // the DLSS output
-		twin(rt_Generic_1, r2_RT_generic1);
 
 		if (isMain) // the fakescope and night vision passes that read it never run in the scope pass
-			rt_fakescope = create_unique(r2_RT_scopert, pw, ph, D3DFMT_A8R8G8B8, 1); //crookr fakescope
+			rt_fakescope = create_unique(r2_RT_scopert, w, h, D3DFMT_A8R8G8B8, 1); //crookr fakescope
 
 		//--DSR-- HeatVision_start
 		rt_Heat = create_unique(r2_RT_heat, w, h, D3DFMT_A8R8G8B8, SampleCount);
@@ -494,27 +541,29 @@ void CRenderTarget::create_sized_targets()
 		} else {
 			rt_Generic_temp = create_unique("$user$generic_temp", w, h, D3DFMT_A8R8G8B8, RImplementation.o.dx10_msaa ? SampleCount : 1);
 		}
-		twin(rt_Generic_temp, "$user$generic_temp");
 
 		rt_dof = create_unique(r2_RT_dof, pw, ph, RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8);
 
 		// pip rt_secondVP format must match rt_Generic_0/rt_Color so phase_svp_capture's CopyResource
 		// (and the legacy fakescope copy) have matching formats, else D3D rejects the copy
-		// UPSCALER: the scope's image is its post-stage size, DLSS writes it as a UAV
 		if (isMain)
 			rt_secondVP = create_unique(r2_RT_secondVP, w, h, rt_Color->fmt); //--#SM+#-- +SecondVP+
 		else
-			rt_secondVP = create_unique(r2_RT_secondVP, PostWidth, PostHeight, rt_Color->fmt, 1, Upscaler::ScopeEnabled());
+			rt_secondVP = create_unique(r2_RT_secondVP, PostWidth, PostHeight,
+				RImplementation.o.ssfx_core ? (RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8) : rt_Color->fmt); // the late image's format
 		if (RImplementation.o.dx11_hdr10)
 			rt_ui_pda = create_unique(r2_RT_ui, pw, ph, D3DFMT_A2R10G10B10); // NOTE: this is a hack to use DXGI R10G10B10A2_UNORM
 		else
 			rt_ui_pda = create_unique(r2_RT_ui, pw, ph, D3DFMT_A8R8G8B8);
 
-		// pip mipped svp color source, feeds the near-blur prefilter so each sparse ring area-averages
+		// pip mipped svp color source, feeds the near-blur prefilter so each sparse ring area-averages; the near blur
+		// runs on the captured image, at the image size
 		if (!isMain && rt_Generic_0->pSurface)
 		{
 			D3D_TEXTURE2D_DESC md;
 			rt_Generic_0->pSurface->GetDesc(&md);
+			md.Width = pw;
+			md.Height = ph;
 			md.MipLevels = 0;
 			md.BindFlags = D3D_BIND_SHADER_RESOURCE | D3D_BIND_RENDER_TARGET;
 			md.MiscFlags = D3D_RESOURCE_MISC_GENERATE_MIPS;
@@ -524,10 +573,10 @@ void CRenderTarget::create_sized_targets()
 			m_svp_nb_mip_tex = dxRenderDeviceRender::Instance().Resources->_CreateTexture("$user$svp_nb_mip");
 			m_svp_nb_mip_tex->surface_set(m_svp_nb_mip_surf);
 			// one texel per 16 px tile (NB_TILE in svp_nearblur_common.h)
-			create_sized(rt_svp_nb_reach[0], "$user$svp_nb_reach", (w + 15) / 16, (h + 15) / 16, D3DFMT_R16F);
-			create_sized(rt_svp_nb_reach[1], "$user$svp_nb_reach_tmp", (w + 15) / 16, (h + 15) / 16, D3DFMT_R16F);
+			create_sized(rt_svp_nb_reach[0], "$user$svp_nb_reach", (pw + 15) / 16, (ph + 15) / 16, D3DFMT_R16F);
+			create_sized(rt_svp_nb_reach[1], "$user$svp_nb_reach_tmp", (pw + 15) / 16, (ph + 15) / 16, D3DFMT_R16F);
 			// position z alone (fp16 like rt_Position), a quarter of the bytes per gather depth tap
-			create_sized(rt_svp_nb_z, "$user$svp_nb_z", w, h, D3DFMT_R16F);
+			create_sized(rt_svp_nb_z, "$user$svp_nb_z", pw, ph, D3DFMT_R16F);
 		}
 
 		if (ps_r4_atlas)
@@ -546,46 +595,58 @@ void CRenderTarget::create_sized_targets()
 
 		// TODO: R11G11B10F? needs another horrible hack + cast + update to converter function
 		if (RImplementation.o.dx11_hdr10) {
-			rt_HDR10_HalfRes[0] = create_unique(r4_RT_HDR10_halfres0, pw/2,  ph/2,  D3DFMT_A16B16G16R16F);
-			rt_HDR10_HalfRes[1] = create_unique(r4_RT_HDR10_halfres1, pw/2,  ph/2,  D3DFMT_A16B16G16R16F);
+			rt_HDR10_HalfRes[0] = create_unique(r4_RT_HDR10_halfres0, w/2,  h/2,  D3DFMT_A16B16G16R16F);
+			rt_HDR10_HalfRes[1] = create_unique(r4_RT_HDR10_halfres1, w/2,  h/2,  D3DFMT_A16B16G16R16F);
 		}
 		// PDA, probably not ideal though
 // RT - KD
-		rt_sunshafts_0 = create_unique(r2_RT_sunshafts0, pw, ph, D3DFMT_A8R8G8B8);
-		rt_sunshafts_1 = create_unique(r2_RT_sunshafts1, pw, ph, D3DFMT_A8R8G8B8);
+		rt_sunshafts_0 = create_unique(r2_RT_sunshafts0, w, h, D3DFMT_A8R8G8B8);
+		rt_sunshafts_1 = create_unique(r2_RT_sunshafts1, w, h, D3DFMT_A8R8G8B8);
 
 		// RT Blur
-		rt_blur_h_2 = create_unique(r2_RT_blur_h_2, u32(pw/2), u32(ph/2), D3DFMT_A8R8G8B8);
-		rt_blur_2 = create_unique(r2_RT_blur_2, u32(pw/2), u32(ph/2), D3DFMT_A8R8G8B8);
+		rt_blur_h_2 = create_unique(r2_RT_blur_h_2, u32(w/2), u32(h/2), D3DFMT_A8R8G8B8);
+		rt_blur_2 = create_unique(r2_RT_blur_2, u32(w/2), u32(h/2), D3DFMT_A8R8G8B8);
 
-		rt_blur_h_4 = create_unique(r2_RT_blur_h_4, u32(pw/4), u32(ph/4), D3DFMT_A8R8G8B8);
-		rt_blur_4 = create_unique(r2_RT_blur_4, u32(pw/4), u32(ph/4), D3DFMT_A8R8G8B8);
+		rt_blur_h_4 = create_unique(r2_RT_blur_h_4, u32(w/4), u32(h/4), D3DFMT_A8R8G8B8);
+		rt_blur_4 = create_unique(r2_RT_blur_4, u32(w/4), u32(h/4), D3DFMT_A8R8G8B8);
 
-		rt_blur_h_8 = create_unique(r2_RT_blur_h_8, u32(pw/8), u32(ph/8), D3DFMT_A8R8G8B8);
-		rt_blur_8 = create_unique(r2_RT_blur_8, u32(pw/8), u32(ph/8), D3DFMT_A8R8G8B8);
+		rt_blur_h_8 = create_unique(r2_RT_blur_h_8, u32(w/8), u32(h/8), D3DFMT_A8R8G8B8);
+		rt_blur_8 = create_unique(r2_RT_blur_8, u32(w/8), u32(h/8), D3DFMT_A8R8G8B8);
 
-		rt_pp_bloom = create_unique(r2_RT_pp_bloom, pw, ph, D3DFMT_A8R8G8B8);
+		rt_pp_bloom = create_unique(r2_RT_pp_bloom, w, h, D3DFMT_A8R8G8B8);
 
 		// Screen Space Shaders Stuff
-		rt_ssfx_taa = create_unique(r2_RT_ssfx_taa, w, h, D3DFMT_A16B16G16R16F, SampleCount); // Temp RT
+		// Buffers at Target resolution
+		if (RImplementation.o.ssfx_core)
+		{
+			const D3DFORMAT scene_fmt = RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8;
+			rt_sceneFinal = create_unique(r2_RT_sceneFinal, pw, ph, scene_fmt, 1);
+			rt_sceneAA = create_unique(r2_RT_sceneAA, pw, ph, scene_fmt, 1, true); // UAV ( Upscalers Output )
 
-		if (RImplementation.o.dx11_hdr10)
-			rt_ssfx_prev_frame = create_unique(r2_RT_ssfx_prev_frame, w, h, D3DFMT_A16B16G16R16F); // Temp RT
-		else
-			rt_ssfx_prev_frame = create_unique(r2_RT_ssfx_prev_frame, w, h, D3DFMT_A8R8G8B8); // Temp RT
+			rt_upscaled_pos = create_unique(r2_RT_upscaled_pos, pw, ph, D3DFMT_A16B16G16R16F);
+			rt_upscaled_heat = create_unique(r2_RT_upscaled_heat, pw, ph, D3DFMT_A8R8G8B8);
+			rt_upscaled_pos_pv = create_unique(r2_RT_upscaled_pos_pv, pw, ph, D3DFMT_A16B16G16R16F); // Pos.xy, Depth, Heat
+			rt_upscaled_data_pv = create_unique(r2_RT_upscaled_data_pv, pw, ph, D3DFMT_A8R8G8B8); // Prev HUD, MV History
+			if (isMain && (w != pw || h != ph)) // only late_bind reads it, on the upscaled main view
+				rt_upscaled_glass_tags = create_unique("$user$upscaled_glass_tags", pw, ph, D3DFMT_A16B16G16R16F);
+
+			if (isMain) // the stock 3DSS mask passes run on the main view only
+				rt_ssfx_3dssmask = create_unique("$user$3dssmask", pw, ph, D3DFMT_L8);
+
+			// TAA
+			rt_ssfx_taa_data = create_unique(r2_RT_ssfx_taa_data, pw, ph, D3DFMT_A16B16G16R16F, SampleCount); // TAA data (MV, Depth, MV Len history)
+			rt_ssfx_taa_pv_frame = create_unique(r2_RT_ssfx_taa_pv_frame, w, h, scene_fmt); // TAA Prev Frame
+		}
 
 		rt_ssfx_motion_vectors =
 			create_unique(r2_RT_ssfx_motion_vectors, w, h, D3DFMT_A16B16G16R16F, SampleCount); // HUD mask & Velocity buffer
-		twin(rt_ssfx_motion_vectors, r2_RT_ssfx_motion_vectors);
 		
 		rt_ssfx = create_unique(r2_RT_ssfx, w, h, D3DFMT_A8R8G8B8); // Temp RT
 		rt_ssfx_temp = create_unique(r2_RT_ssfx_temp, w, h, D3DFMT_A8R8G8B8); // Temp RT
 		rt_ssfx_temp2 = create_unique(r2_RT_ssfx_temp2, w, h, D3DFMT_A8R8G8B8); // Temp RT
 		rt_ssfx_temp3 = create_unique(r2_RT_ssfx_temp3, w, h, D3DFMT_A8R8G8B8); // Temp RT
-		twin(rt_ssfx, r2_RT_ssfx);
-		twin(rt_ssfx_temp, r2_RT_ssfx_temp);
-		twin(rt_ssfx_temp2, r2_RT_ssfx_temp2);
-		twin(rt_ssfx_temp3, r2_RT_ssfx_temp3);
+
+		rt_ssfx_pos_special = create_unique(r2_RT_ssfx_pos_special, w, h, D3DFMT_A16B16G16R16F, 1); // Special Pos
 
 		rt_ssfx_accum = create_unique(r2_RT_ssfx_accum, w, h, D3DFMT_A16B16G16R16F, SampleCount); // Volumetric Acc
 		rt_ssfx_ssr = create_unique(r2_RT_ssfx_ssr, w, h, D3DFMT_A8R8G8B8); // SSR Acc
@@ -603,27 +664,33 @@ void CRenderTarget::create_sized_targets()
 
 		if (RImplementation.o.ssfx_bloom)
 		{
-			rt_ssfx_bloom1 = create_unique(r2_RT_ssfx_bloom1, pw / 2.0f, ph / 2.0f, D3DFMT_A16B16G16R16F); // Bloom
+			rt_ssfx_bloom1 = create_unique(r2_RT_ssfx_bloom1, w / 2.0f, h / 2.0f, D3DFMT_A16B16G16R16F); // Bloom
 			rt_ssfx_bloom_emissive = create_unique(r2_RT_ssfx_bloom_emissive, w, h, D3DFMT_A8R8G8B8, SampleCount); // Emissive
-			rt_ssfx_bloom_lens = create_unique(r2_RT_ssfx_bloom_lens, pw / 4.0f, ph / 4.0f, D3DFMT_A8R8G8B8); // Lens
+			rt_ssfx_bloom_lens = create_unique(r2_RT_ssfx_bloom_lens, w / 4.0f, h / 4.0f, D3DFMT_A8R8G8B8); // Lens
 
-			rt_ssfx_bloom_tmp2 = create_unique(r2_RT_ssfx_bloom_tmp2, pw / 2.0f, ph / 2.0f, D3DFMT_A16B16G16R16F); // Bloom / 2
-			rt_ssfx_bloom_tmp4 = create_unique(r2_RT_ssfx_bloom_tmp4, pw / 4.0f, ph / 4.0f, D3DFMT_A16B16G16R16F); // Bloom / 4
-			rt_ssfx_bloom_tmp8 = create_unique(r2_RT_ssfx_bloom_tmp8, pw / 8.0f, ph / 8.0f, D3DFMT_A16B16G16R16F); // Bloom / 8
-			rt_ssfx_bloom_tmp16 = create_unique(r2_RT_ssfx_bloom_tmp16, pw / 16.0f, ph / 16.0f, D3DFMT_A16B16G16R16F); // Bloom / 16
-			rt_ssfx_bloom_tmp32 = create_unique(r2_RT_ssfx_bloom_tmp32, pw / 32.0f, ph / 32.0f, D3DFMT_A16B16G16R16F); // Bloom / 32
-			rt_ssfx_bloom_tmp64 = create_unique(r2_RT_ssfx_bloom_tmp64, pw / 64.0f, ph / 64.0f, D3DFMT_A16B16G16R16F); // Bloom / 64
+			rt_ssfx_bloom_tmp2 = create_unique(r2_RT_ssfx_bloom_tmp2, w / 2.0f, h / 2.0f, D3DFMT_A16B16G16R16F); // Bloom / 2
+			rt_ssfx_bloom_tmp4 = create_unique(r2_RT_ssfx_bloom_tmp4, w / 4.0f, h / 4.0f, D3DFMT_A16B16G16R16F); // Bloom / 4
+			rt_ssfx_bloom_tmp8 = create_unique(r2_RT_ssfx_bloom_tmp8, w / 8.0f, h / 8.0f, D3DFMT_A16B16G16R16F); // Bloom / 8
+			rt_ssfx_bloom_tmp16 = create_unique(r2_RT_ssfx_bloom_tmp16, w / 16.0f, h / 16.0f, D3DFMT_A16B16G16R16F); // Bloom / 16
+			rt_ssfx_bloom_tmp32 = create_unique(r2_RT_ssfx_bloom_tmp32, w / 32.0f, h / 32.0f, D3DFMT_A16B16G16R16F); // Bloom / 32
+			rt_ssfx_bloom_tmp64 = create_unique(r2_RT_ssfx_bloom_tmp64, w / 64.0f, h / 64.0f, D3DFMT_A16B16G16R16F); // Bloom / 64
 
-			rt_ssfx_bloom_tmp32_2 = create_unique(r2_RT_ssfx_bloom_tmp32_2, pw / 32.0f, ph / 32.0f, D3DFMT_A16B16G16R16F); // Bloom / 32
-			rt_ssfx_bloom_tmp16_2 = create_unique(r2_RT_ssfx_bloom_tmp16_2, pw / 16.0f, ph / 16.0f, D3DFMT_A16B16G16R16F); // Bloom / 16
-			rt_ssfx_bloom_tmp8_2 = create_unique(r2_RT_ssfx_bloom_tmp8_2, pw / 8.0f, ph / 8.0f, D3DFMT_A16B16G16R16F); // Bloom / 8
-			rt_ssfx_bloom_tmp4_2 = create_unique(r2_RT_ssfx_bloom_tmp4_2, pw / 4.0f, ph / 4.0f, D3DFMT_A16B16G16R16F); // Bloom / 4
+			rt_ssfx_bloom_tmp32_2 = create_unique(r2_RT_ssfx_bloom_tmp32_2, w / 32.0f, h / 32.0f, D3DFMT_A16B16G16R16F); // Bloom / 32
+			rt_ssfx_bloom_tmp16_2 = create_unique(r2_RT_ssfx_bloom_tmp16_2, w / 16.0f, h / 16.0f, D3DFMT_A16B16G16R16F); // Bloom / 16
+			rt_ssfx_bloom_tmp8_2 = create_unique(r2_RT_ssfx_bloom_tmp8_2, w / 8.0f, h / 8.0f, D3DFMT_A16B16G16R16F); // Bloom / 8
+			rt_ssfx_bloom_tmp4_2 = create_unique(r2_RT_ssfx_bloom_tmp4_2, w / 4.0f, h / 4.0f, D3DFMT_A16B16G16R16F); // Bloom / 4
 		}
 
 		rt_ssfx_volumetric = create_unique(r2_RT_ssfx_volumetric, w / 8.0f, h / 8.0f, D3DFMT_A16B16G16R16F); // Volumetric
 		rt_ssfx_volumetric_tmp = create_unique(r2_RT_ssfx_volumetric_tmp, w / 8.0f, h / 8.0f, D3DFMT_A16B16G16R16F); // Volumetric
 		rt_ssfx_rain = create_unique(r2_RT_ssfx_rain, w / 8.0f, h / 8.0f, D3DFMT_A8R8G8B8); // Rain refraction buffer
-		rt_ssfx_water_waves = create_unique(r2_RT_ssfx_water_waves, 512, 512, D3DFMT_A8R8G8B8); // Water Waves
+		// view-independent: one set shared by both viewports
+		rt_ssfx_rain_ripples_prev.create(r2_RT_ssfx_rain_ripples_prev, 512, 512, D3DFMT_G16R16F, 1); // Rain ripples
+		rt_ssfx_rain_ripples.create(r2_RT_ssfx_rain_ripples, 512, 512, D3DFMT_G16R16F, -1); // Rain ripples ( Mipmaps )
+		rt_ssfx_terrain_height.create(r2_RT_ssfx_terrain_h, 2048, 2048, D3DFMT_A8R8G8B8, -1); // Height data x 4 (Mipmaps)
+
+		rt_ssfx_water_waves = create_unique(r2_RT_ssfx_water_waves, 256, 256, D3DFMT_A8R8G8B8, -1); // Water Waves ( Mipmaps )
+		rt_ssfx_water_waves_tmp.create(r2_RT_ssfx_water_waves_tmp, 256, 256, D3DFMT_A8R8G8B8, 1); // Water Waves temp, shared
 
 		rt_ssfx_prevPos = create_unique(r2_RT_ssfx_prevPos, w, h, D3DFMT_A16B16G16R16F, SampleCount);
 
@@ -640,14 +707,12 @@ void CRenderTarget::create_sized_targets()
 		//	temp: for higher quality blends
 		if (RImplementation.o.advancedpp)
 			rt_Generic_2 = create_unique(r2_RT_generic2, w, h, D3DFMT_A16B16G16R16F, SampleCount);
-		if (rt_Generic_2)
-			twin(rt_Generic_2, r2_RT_generic2);
 	}
 
 	//SMAA
 	{
-		const u32 w = isMain ? PostWidth : Width;
-		const u32 h = isMain ? PostHeight : Height;
+		const u32 w = Width;
+		const u32 h = Height;
 		rt_smaa_edgetex = create_unique(r2_RT_smaa_edgetex, w, h, D3DFMT_A8R8G8B8);
 		rt_smaa_blendtex = create_unique(r2_RT_smaa_blendtex, w, h, D3DFMT_A8R8G8B8);
 	}
@@ -676,7 +741,7 @@ void CRenderTarget::resize(u32 width, u32 height, u32 post_width, u32 post_heigh
 }
 
 CRenderTarget::CRenderTarget()
-	: CRenderTarget(nullptr, Upscaler::RenderWidth(), Upscaler::RenderHeight(), Upscaler::DisplayWidth(), Upscaler::DisplayHeight()) // UPSCALER: Upscaler::Configure picks the size
+	: CRenderTarget(nullptr, Device.Real_Width, Device.Real_Height, Device.Target_Width, Device.Target_Height)
 {
 }
 
@@ -776,6 +841,8 @@ CRenderTarget::CRenderTarget(LPCSTR name, u32 width, u32 height, u32 post_width,
 	b_ssfx_ssr = xr_new<CBlender_ssfx_ssr>(); // SSR
 	b_ssfx_volumetric_blur = xr_new<CBlender_ssfx_volumetric_blur>(); // Volumetric Blur
 	b_ssfx_ao = xr_new<CBlender_ssfx_ao>(); // AO
+    b_ssfx_dlss = xr_new<CBlender_ssfx_dlss>(); // DLSS
+    b_ssfx_terrain = xr_new<CBlender_ssfx_terrain>();
 
 	// HDAO
 	b_hdao_cs = xr_new<CBlender_CS_HDAO>();
@@ -857,6 +924,7 @@ CRenderTarget::CRenderTarget(LPCSTR name, u32 width, u32 height, u32 post_width,
 	s_occq.create(b_occq, "r2\\occq");
 
 	// Screen Space Shaders Stuff
+    s_ssfx_special_pos.create("ssfx_special_pos"); // Special Pos buffer ( No HUD POS, POS and MAT_ID )
 	s_ssfx_fog_scattering.create(b_ssfx_fog_scattering, "ssfx_fog_scattering"); // SSS Fog Scattering
 	s_ssfx_motion_blur.create(b_ssfx_motion_blur, "ssfx_motion_blur"); // SSS Motion Blur
 	s_ssfx_taa.create(b_ssfx_taa, "ssfx_taa"); // SSS TAA
@@ -871,18 +939,25 @@ CRenderTarget::CRenderTarget(LPCSTR name, u32 width, u32 height, u32 post_width,
 	s_ssfx_volumetric_blur.create(b_ssfx_volumetric_blur, "ssfx_volumetric_blur"); // Volumetric Blur
 	
 	s_ssfx_water_ssr.create("ssfx_water_ssr"); // Water SSR
-	s_ssfx_water.create("ssfx_water"); // Water
+	//s_ssfx_water.create("ssfx_water"); // Water
 	s_ssfx_water_blur.create(b_ssfx_water_blur, "ssfx_water_blur"); // Water
 
 	s_ssfx_ao.create(b_ssfx_ao, "ssfx_ao"); // SSR
 
-	// SSS 23: Deprecated
-	/*string32 cskin_buffer;
+    s_ssfx_3dss_mask.create("ssfx_3dss_mask");
+    s_ssfx_3dss_edge.create("ssfx_3dss_border");
+    s_ssfx_dlss.create(b_ssfx_dlss, "ssfx_upscale_pos"); // DLSS
+
+    if (RImplementation.o.ssfx_ice)
+        s_ssfx_ice.create("ssfx_ice"); // Ice Shader
+
+    // SSS 23: Deprecated
+	string32 cskin_buffer;
 	for (int skin_num = 0; skin_num < 5; skin_num++)
 	{
 		sprintf(cskin_buffer, "ssfx_hud_skin%i", skin_num);
 		s_ssfx_hud[skin_num].create(cskin_buffer);
-	}*/
+	}
 
 	// DIRECT (spot)
 	D3DFORMAT depth_format = (D3DFORMAT)RImplementation.o.HW_smap_FORMAT;
@@ -900,6 +975,20 @@ CRenderTarget::CRenderTarget(LPCSTR name, u32 width, u32 height, u32 post_width,
 			rt_smap_depth = create_unique(r2_RT_smap_depth, size, size, depth_format);
 		else
 			rt_smap_depth = RImplementation.TargetMain->rt_smap_depth;
+
+        if (RImplementation.o.ssfx_core)
+        {
+            LPCSTR smap_name[] = { r2_RT_sun_smap_depth0, r2_RT_sun_smap_depth1, r2_RT_sun_smap_depth2 };
+
+            for (int i = 0; i < 3; ++i)
+            {
+                int ResFactor = size;
+                if (ps_ssfx_sun_resolution[i] > 0)
+                    ResFactor = std::min(4096, std::max(512, int(ps_ssfx_sun_resolution[i])));
+
+                rt_sun_smap_depth[i].create(smap_name[i], ResFactor, ResFactor, depth_format);
+            }
+        }
 
 		if (RImplementation.o.dx10_minmax_sm)
 		{
@@ -1173,7 +1262,8 @@ CRenderTarget::CRenderTarget(LPCSTR name, u32 width, u32 height, u32 post_width,
 	if (isMain)
 	{
 		reticle_glow_create(); // 3DSS reticle glow targets and passes (r4_rendertarget_phase_3dss_reticle.cpp)
-		scope_glass_shade_create(); // scope glass shading passes (svp_optics.cpp)
+		if (svp_lens_shaders_installed)
+			scope_glass_shade_create(); // scope glass shading passes (svp_optics.cpp)
 	}
 
 	// Build textures
@@ -1588,6 +1678,8 @@ CRenderTarget::~CRenderTarget()
 	xr_delete(b_smaa);
 
 	// [ SSS Stuff ]
+    g_FSR3Wrapper.Destroy(); // FSR
+    xr_delete(b_ssfx_dlss); // DLSS
 	xr_delete(b_ssfx_fog_scattering); // SSS MotionBlur
 	xr_delete(b_ssfx_motion_blur); // SSS MotionBlur
 	xr_delete(b_ssfx_taa); // SSS TAA

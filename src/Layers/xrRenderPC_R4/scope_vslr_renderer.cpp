@@ -546,14 +546,17 @@ void ScopeVslr::capture_mirror(CRenderTarget& target, IRenderable& viewer, const
 void ScopeVslr::keep_sun_shadow(float bias)
 {
 	const auto* main = RImplementation.TargetMain;
-	if (!main || !main->rt_smap_depth)
+	if (!main)
 		return;
-	if (!sun_shadow_)
+	const ref_rt& far_smap = main->sun_smap(SE_SUN_FAR);
+	if (!far_smap)
+		return;
+	if (!sun_shadow_ || sun_shadow_->dwWidth != far_smap->dwWidth) // ssfx_cascades_resolution sizes the far map
 		sun_shadow_.create(
-			sun_shadow_texture, RImplementation.o.smapsize, RImplementation.o.smapsize, (D3DFORMAT)RImplementation.o.HW_smap_FORMAT);
+			sun_shadow_texture, far_smap->dwWidth, far_smap->dwHeight, (D3DFORMAT)RImplementation.o.HW_smap_FORMAT);
 	if (!sun_shadow_->pSurface)
 		return;
-	HW.pContext->CopyResource(sun_shadow_->pSurface, main->rt_smap_depth->pSurface);
+	HW.pContext->CopyResource(sun_shadow_->pSurface, far_smap->pSurface);
 	// As the installed far-cascade accumulation builds m_shadow (accum_direct_cascade), in world space.
 	const light* sun = (light*)RImplementation.Lights.sun_adapted._get();
 	const Fmatrix adjust = { .5f, 0.f, 0.f, 0.f, 0.f, -.5f, 0.f, 0.f, 0.f, 0.f, ps_r2_sun_depth_far_scale, 0.f, .5f, .5f, bias, 1.f };
@@ -666,7 +669,7 @@ void ScopeVslr::draw_sphere(CRenderTarget& target)
 		return;
 	// the combine continues into whatever target was bound (base RT without PP, rt_Generic, rt_Color)
 	const DeviceView combine_view(target);
-	target.u_setrt(target.rt_Color, nullptr, nullptr, HW.pBaseZB);
+	target.u_setrt(RImplementation.o.ssfx_core ? target.rt_sceneFinal : target.rt_Color, nullptr, nullptr, HW.pBaseZB);
 	RCache.set_Element(resolve_->E[element_sphere]);
 	vector_constant("vslr_sphere", sphere_position_, sphere_radius_m);
 	RCache.set_c("vslr_origin", published_.x, published_.y, published_.z, 0);

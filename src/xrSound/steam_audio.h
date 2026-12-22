@@ -81,6 +81,7 @@ struct Settings
 	int debug = 0; // snd_steam_audio_debug: path overlay (steam_audio_debug.cpp) and path log lines
 	int dump = 0; // snd_steam_audio_dump N: records the mix to appdata steam_audio_dump_N.raw (float32 stereo 44.1 kHz)
 	int status = 0; // snd_steam_audio_status, read only: 1 scene ready, 2 mix bus, 4 x baked pathing regions
+	// (what is loaded, not whether it renders: snd_steam_audio 0 keeps the scene and bus, so the value stays)
 };
 extern Settings g_settings;
 // How far indoors the listener is, 0..1 (gunfire_tails.cpp, every frame): the room reverb's decay, and the

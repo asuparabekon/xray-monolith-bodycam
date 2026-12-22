@@ -3,7 +3,7 @@
 // (plight_local). The sun's shadow is the main view's widest cascade; outside it the baked sky
 // visibility stands in. Screen-space terms (ambient occlusion, indirect light) are left out.
 //
-// Contract with the installed shaders (checked by tests/reference/svp_reference_installed_check.mjs):
+// Contract with the installed shaders:
 // lmodel.h plight_infinity(m, P, N, albedo_gloss, light_direction) returns the sun's light-model term,
 // hmodel.h hmodel(out diffuse, out specular, m, hemi, albedo_gloss, P, N) the ambient diffuse light
 // (albedo included), plight_local(m, P, N, albedo_gloss, light_position, 1 / range^2, out rsqr) a

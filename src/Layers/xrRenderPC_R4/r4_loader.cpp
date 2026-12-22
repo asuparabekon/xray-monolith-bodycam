@@ -120,6 +120,16 @@ void CRender::level_Load(IReader* fs)
 			PERF_SCOPE("level_component", "details");
 			Details->Load();
 		}
+
+		// Create Water Shader & Terrain height data
+        if (RImplementation.o.ssfx_water)
+            Target->s_ssfx_water.create("ssfx_water");
+
+        if (RImplementation.o.ssfx_terrain)
+        {
+            UpdateSSFXTerrain_Textures = true;
+            Target->s_ssfx_terrain.create(Target->b_ssfx_terrain, "ssfx_terrain_build");
+        }
 	}
 
 	// Sectors

@@ -1,7 +1,6 @@
 ; Shaders the boot asks for, compiled ahead on worker threads when the shader cache is empty (r4_shader_warmup.cpp).
 ; Used until a boot writes appdata/shader_boot_list.ltx. Names only: a mod's changed source still compiles fresh.
 ; Regenerate: boot once with an empty shader cache, then copy appdata/shader_boot_list.ltx here.
-ps -1 upscaler_resolve
 vs -1 stub_notransform_t
 ps -1 hdr10_bloom_downsample
 vs -1 stub_screen_space
@@ -131,7 +130,6 @@ ps -1 scope_tube_source
 ps -1 scope_tube_light
 ps -1 models_scope_glass_shade
 ps -1 models_scope_glass_shade_nvg
-ps -1 models_scope_glass_shade_image
 ps -1 models_scope_glass_shade_edge
 ps -1 postprocess
 vs -1 stub_notransform_postpr

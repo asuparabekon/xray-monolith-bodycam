@@ -18,8 +18,11 @@ extern int ps_r2_shadow_omnipart_vischeck;
 
 bool check_grass_shadow(light* L, CFrustum VB)
 {
-	// Grass shadows are allowed?
-	if (ps_ssfx_grass_shadows.x < 3 || !psDeviceFlags2.test(rsGrassShadow))
+	// A zero cascade count also disables local-light grass shadows.
+	if (ps_ssfx_grass_shadows.x < 1)
+		return false;
+	if (!psDeviceFlags2.test(rsGrassShadow) ||
+		!ps_r2_ls_flags.test(R2FLAG_LIGHTS_DETAILS))
 		return false;
 
 	// Inside the range?
@@ -456,7 +459,11 @@ void CRender::render_lights(light_Package& LP)
 						shadow_stats->face_lap(light_shadow_stats::F_CAPTURE);
 					bool bDeffered_Shadows, bForward_Shadows;
 					lamp_has_casters(L, bDeffered_Shadows, bForward_Shadows);
+#if RENDER==R_R2
+					if (bDeffered_Shadows || bForward_Shadows || grass_shadow(L, decorative_light))
+#else
 					if (bDeffered_Shadows || bForward_Shadows)
+#endif
 					{
 						L_spot_s.push_back(L);
 						Target->phase_smap_spot(L);

@@ -206,6 +206,14 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
 	dwHeight = HW.DevPP.BackBufferHeight;
 #endif	//	USE_DX10
 
+#if defined(USE_DX11)
+	// The DX11 frame and render targets use these dimensions instead of dwWidth/dwHeight.
+	// Refresh them from the resized swap chain before recreating any targets.
+	Device.Target_Width = dwWidth;
+	Device.Target_Height = dwHeight;
+	Device.Device_CalcUpscaling();
+#endif
+
 	fWidth_2 = float(dwWidth / 2);
 	fHeight_2 = float(dwHeight / 2);
 	Resources->reset_end();
@@ -298,6 +306,9 @@ void dxRenderDeviceRender::OnDeviceCreate(LPCSTR shName)
 	}
 #if defined(USE_DX11)
 	ShaderBus::enable_gpu_lanes();
+	ShaderBus::set_pass_slots(_min(CBackend::mtMaxPixelShaderTextures, CBackend::mtMaxComputeShaderTextures));
+#elif defined(USE_DX10)
+	ShaderBus::set_pass_slots(CBackend::mtMaxPixelShaderTextures);
 #endif
 #if defined(USE_DX10) || defined(USE_DX11)
 	ShaderBus::enable_buffers();
@@ -519,7 +530,10 @@ void dxRenderDeviceRender::Begin()
     if(Resources) Resources->CollectTextureLoads();
 #endif
 #if !defined(USE_DX10) && !defined(USE_DX11)
-	CHK_DX(HW.pDevice->BeginScene());
+	const HRESULT sceneResult = HW.pDevice->BeginScene();
+	if (SUCCEEDED(sceneResult))
+		g_dx9_scene_active = true;
+	CHK_DX(sceneResult);
 #endif	//	USE_DX10
 
 #if defined(USE_DX11)
@@ -612,7 +626,9 @@ void dxRenderDeviceRender::End()
 		shader_compile_screen_fade(); // the boot's compile screen fades into the first frames
 		svp_frame_burst_capture(); // r__svp_frame_burst saves this frame
 #endif
+        Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
+        Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
 		svp_stats_present_ms = present_timer.GetElapsed_ms_f();
 		// Occluded windows or failed Presents show nothing
 		if (record)
@@ -625,10 +641,17 @@ void dxRenderDeviceRender::End()
 	if (record)
 		record->present[1] = CPU::QPC();
 #else //!USE_DX10 || USE_DX11
-	CHK_DX(HW.pDevice->EndScene());
+	const HRESULT sceneResult = HW.pDevice->EndScene();
+	if (SUCCEEDED(sceneResult))
+		g_dx9_scene_active = false;
+	CHK_DX(sceneResult);
 
 	if (Device.true_pip_on || (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady))
-		HW.pDevice->Present(NULL, NULL, NULL, NULL);
+    {
+        Device.SetStreamlineMarker(sl::PCLMarker::ePresentStart);
+        HW.pDevice->Present(NULL, NULL, NULL, NULL);
+        Device.SetStreamlineMarker(sl::PCLMarker::ePresentEnd);
+    }
 #endif //-USE_DX10
 #if defined(USE_DX11)
 	bus_readback_poll();

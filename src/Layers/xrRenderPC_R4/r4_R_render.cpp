@@ -13,7 +13,6 @@
 #include "../xrRender/SkeletonX.h"              // pip CSkeletonX for the skinned lens bone transform
 #include "svp_optics.h"
 #include "svp_camera.h"                         // pip svpCamera + the hud geometry snapshot
-#include "upscaler/upscaler.h"
 #include "svp_lens_lighting.h"
 #include "scope_vslr_renderer.h"
 #include "svp_stats.h"                          // pip per-viewport render-stats overlay
@@ -43,7 +42,7 @@ void CRender::render_menu()
 
 	// Main Render
 	{
-		Target->u_setrt(Target->rt_Generic_0, 0, 0, HW.pBaseZB); // LDR RT
+        Target->u_setrt(RImplementation.o.ssfx_core ? Target->rt_sceneAA : Target->rt_Generic_0, 0, 0, HW.pBaseZB); // LDR RT
 		g_pGamePersistent->OnRenderPPUI_main(); // PP-UI
 	}
 
@@ -87,9 +86,6 @@ extern u32 g_r;
 
 void CRender::Render()
 {
-	// A shadow recorder task the last frame did not wait on still draws with its shaders and holds the recorder.
-	sun_cascades_task.wait();
-	lamp_shadows_task.wait();
 	// r__shader_reload swaps shaders here, on the thread that draws with them.
 	dxRenderDeviceRender::Instance().Resources->ServiceShaderReload();
 	if (ps_pfx_volumetric_debug)
@@ -109,6 +105,9 @@ void CRender::Render()
 		CDSGraphManager::bus_hidden_bits = 0;
 		CDSGraphManager::bus_forward_bits = 0;
 	}
+
+    Device.dwWidth = Device.Target_Width;
+    Device.dwHeight = Device.Target_Height;
 
 	rmNormal();
 
@@ -136,12 +135,17 @@ void CRender::Render()
 
 	if (m_bFirstFrameAfterReset)
 	{
+        UpdateSSFXTerrain_Textures = true;
+
 		for (light* L : v_all_lights)//critical!!!
 			L->m_moving_frames = 0;
 
 		m_bFirstFrameAfterReset = false;
 		return;
 	}
+
+    Device.dwWidth = Device.Real_Width;
+    Device.dwHeight = Device.Real_Height;
 
 	// lock one optic route for every scope consumer this frame
 	Device.m_SecondViewport.LatchOpticConfig(
@@ -201,6 +205,10 @@ void CRender::Render()
 
 	// PiP owns viewport replay and shared-light scheduling.
 	renderViewports(bSUN);
+	// a frame that skipped a recorded pass leaves its task drawing with the frame's shaders and targets: none may
+	// run into a shader reload, a reset, a level unload or the next frame
+	sun_cascades_task.wait();
+	lamp_shadows_task.wait();
 }
 
 void CRender::renderGBuffer(bool clearGraph)
@@ -262,6 +270,13 @@ void CRender::renderGBuffer(bool clearGraph)
 		if (Target == TargetMain) svp_stats::section_begin(svp_stats::SEC_G_DYNAMIC);
 		GMBase.r_dsgraph_render_dynamic(0, clearGraph && !bus_mask);
 		if (Target == TargetMain) svp_stats::section_end(svp_stats::SEC_G_DYNAMIC);
+
+        if (RImplementation.o.ssfx_ice)
+        {
+            HW.pContext->CopyResource(Target->rt_ssfx_temp->pSurface, Target->rt_Color->pSurface);
+            HW.pContext->CopyResource(Target->rt_ssfx_accum->pSurface, Target->rt_Position->pSurface);
+            GMBase.r_dsgraph_render_water(clearGraph);
+        }
 		Target->disable_aniso();
 	}
 
@@ -316,6 +331,9 @@ void CRender::renderGBuffer(bool clearGraph)
 		PIX_EVENT_C(DEFER_PART1_SPLIT, dx10_marker_gbuffer);
 		// level
 		Target->phase_scene_begin();
+		// SSS 24 keeps the position without the HUD (special pos); here before the HUD, so it also lacks grass and LODs
+		if (RImplementation.o.ssfx_core)
+			HW.pContext->CopyResource(Target->rt_Accumulator->pSurface, Target->rt_Position->pSurface);
 		if (Target == TargetMain) // pip weapon HUD only in the main view, not the scope image
 		{
 			renderMainHud(clearGraph);
@@ -377,6 +395,17 @@ void CRender::renderGBuffer(bool clearGraph)
 		Target->mark_msaa_edges();
 	}
 
+    if (RImplementation.o.ssfx_core)
+    {
+        Target->phase_ssfx_special_pos();
+
+        if (RImplementation.o.ssfx_terrain && UpdateSSFXTerrain_Textures)
+        {
+            UpdateSSFXTerrain_Textures = false;
+            Target->phase_ssfx_build_terrain();
+        }
+    }
+
 	//	TODO: DX10: Implement DX10 rain.
 	if (ps_r2_ls_flags.test(R3FLAG_DYN_WET_SURF))
 	{
@@ -389,7 +418,7 @@ void CRender::renderGBuffer(bool clearGraph)
 	{
 		// Save previus and current matrices
 		{
-			static Fmatrix mm_saved_viewproj;
+			static Fmatrix mm_saved_viewproj, mm_prev_to_cur;
 
 			if (!Device.m_SecondViewport.IsSVPFrame())
 			{
@@ -398,6 +427,13 @@ void CRender::renderGBuffer(bool clearGraph)
 				Target->Matrix_previous.mul(mm_saved_viewproj, Device.mInvView);
 				Target->Matrix_current.set(Device.matrices[0].mProject);
 				mm_saved_viewproj.set(unjittered_full);
+
+                Fmatrix inv_prev;
+                inv_prev.invert(mm_prev_to_cur);
+                mm_prev_to_cur.mul_43(Device.matrices[0].mView, inv_prev);
+                Target->Matrix_Prev_to_Cur.set(mm_prev_to_cur);
+
+                mm_prev_to_cur.set(Device.matrices[0].mView);
 			}
 			else if (svp_pass)
 			{
@@ -410,6 +446,7 @@ void CRender::renderGBuffer(bool clearGraph)
 				Target->Matrix_current.set(Device.matrices[1].mProject);
 				svp_prev_inv_view.invert(Device.matrices_previous[1].mView);
 				Target->Position_previous.set(svp_prev_inv_view.c);
+				Target->Matrix_Prev_to_Cur.mul_43(Device.matrices[1].mView, svp_prev_inv_view);
 			}
 		}
 
@@ -604,7 +641,7 @@ void CRender::renderSceneLighting(BOOL bSUN, bool svp)
 	}
 
 	{
-		if (RImplementation.o.ssfx_volumetric)
+		if (RImplementation.o.ssfx_volumetric && RImplementation.o.advancedpp)
 		{
 			PIX_EVENT(phase_ssfx_volumetric_blur);
 			Target->phase_ssfx_volumetric_blur();
@@ -747,10 +784,9 @@ void CRender::render_forward()
 		if (Target == TargetMain && GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_forward();
 		//g_pGamePersistent->Environment().RenderLast(); // rain/thunder-bolts
 
-		// Item and camera attachment UI draws before the sorted HUD so nearer glass and the post chain cover it.
-		// When the upscaler is active, defer 3D HUD/PDA UI until after Upscaler::Evaluate so it renders crisp
-		// and unjittered at native display resolution instead of being temporally upscaled without UI motion vectors.
-		if (g_hud && !Upscaler::Enabled() && !(Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp))
+		// Item and camera attachment UI draws before the sorted HUD so nearer glass and the post chain cover it
+		// pip main view only, the scope image has no attachment UI
+		if (g_hud && !(Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp))
 		{
 			PROF_EVENT("render_hud", PROF_CAT(Rendering));
 			if (g_hud->RenderActiveItemUIQuery())
@@ -759,8 +795,7 @@ void CRender::render_forward()
 				GMBase.r_dsgraph_render_cam_ui();
 		}
 
-		if (!Upscaler::Enabled() || Target != TargetMain)
-			GMBase.r_dsgraph_render_sorted_hud();
+		GMBase.r_dsgraph_render_sorted_hud();
 	}
 
 	RImplementation.o.distortion = FALSE; // disable distorion

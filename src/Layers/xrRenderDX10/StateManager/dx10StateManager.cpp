@@ -50,7 +50,6 @@ void dx10StateManager::Reset()
 
 	m_bOverrideScissoring = false;
 	m_bOverrideScissoringValue = FALSE;
-	m_uiStencilMark = 0;
 	m_uiSampleMask = 0xffffffff;
 #ifdef USE_DX11
 	m_premultipliedTargets = 0;
@@ -203,26 +202,7 @@ void dx10StateManager::Apply()
 			m_bDSSChanged = false;
 		}
 
-		ID3DDepthStencilState* state = m_pDepthStencilState;
-		UINT ref = m_uiStencilRef;
-		if (m_uiStencilMark && state)
-		{
-			D3D_DEPTH_STENCIL_DESC desc;
-			state->GetDesc(&desc);
-			if (!desc.StencilEnable)
-			{
-				desc.StencilEnable = TRUE;
-				desc.StencilReadMask = 0;
-				desc.StencilWriteMask = u8(m_uiStencilMark);
-				desc.FrontFace.StencilFunc = desc.BackFace.StencilFunc = D3D_COMPARISON_ALWAYS;
-				desc.FrontFace.StencilPassOp = desc.BackFace.StencilPassOp = D3D_STENCIL_OP_REPLACE;
-				desc.FrontFace.StencilFailOp = desc.BackFace.StencilFailOp = D3D_STENCIL_OP_KEEP;
-				desc.FrontFace.StencilDepthFailOp = desc.BackFace.StencilDepthFailOp = D3D_STENCIL_OP_KEEP;
-				state = DSSManager.GetState(desc);
-				ref = m_uiStencilMark;
-			}
-		}
-		RContext()->OMSetDepthStencilState(state, ref);
+		RContext()->OMSetDepthStencilState(m_pDepthStencilState, m_uiStencilRef);
 		m_bDSSNeedApply = false;
 	}
 
@@ -494,12 +474,6 @@ void dx10StateManager::EnableScissoring(BOOL bEnable)
 		m_bRSChanged = true;
 		m_RDesc.ScissorEnable = bEnable;
 	}
-}
-
-void dx10StateManager::MarkStencil(u32 bit)
-{
-	m_uiStencilMark = bit;
-	m_bDSSNeedApply = true;
 }
 
 void dx10StateManager::OverrideScissoring(bool bOverride, BOOL bValue)

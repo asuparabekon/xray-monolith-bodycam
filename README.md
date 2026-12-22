@@ -5,6 +5,22 @@ S.T.A.L.K.E.R. Anomaly and G.A.M.M.A. It adds a bodycam camera and weapon-handli
 true picture-in-picture scopes, vector reticles, Steam Audio spatial sound, faster loading and
 faster grass. DX11 only.
 
+## Unreleased
+
+- **Screen Space Shaders 24.** The engine is merged with upstream's SSS 24 support and needs SSS 24. Its DLSS
+  and FSR 3 upscalers (`ssfx_upscaler`) replace the fork's own `r__upscaler`, and scope optics draw after
+  anti-aliasing at display size. See [docs/UPSCALER.md](docs/UPSCALER.md).
+- **Scope DLSS.** With `ssfx_upscaler dlss`, a magnified scope gets its own DLSS upscale inside the eyepiece.
+- **3DSS for GAMMA 5.06.** Supported with Bodycam GAMMA Patch 2.3; update the two together.
+- **NPC aim.** With NPC aim settle on, an NPC's aim eases onto its target and keeps up with a moving one, and its
+  shots, sniper shots included, go where the weapon points. See [NPCs](docs/CLASSIC.md#npcs).
+- **PiP without its lens shaders.** Without the Bodycam GAMMA Patch's lens shaders, `r__svpscope` stays off, says
+  why in the log, and 3DSS draws its own scope.
+- **Crash fixes.** Loading a save with weapons on a Hideout Furniture showcase, and the use of freed sampler
+  states in the recorded sun shadows, the likely cause of the Dead City crash reported on AMD.
+- **Texture streaming.** Non-power-of-two compressed textures no longer lose their small mips on native Windows.
+  Thanks to Trohmm.
+
 ## What's new in v0.4.1
 
 - **Scope DLSS.** With `r__upscaler` on, a magnified scope gets its own DLSS upscale inside the eyepiece,
@@ -191,11 +207,11 @@ Overhaul. It works with either motion mode, or with the bodycam layer off. See
 
 ### Upscaling
 
-`r__upscaler` renders the scene below display size and rebuilds it with NVIDIA DLSS (`quality`,
-`balanced`, `performance`), or uses DLSS as anti-aliasing at full size (`dlaa`). Post-processing
-and the UI stay at display size; a magnified scope gets its own DLSS upscale at half the display
-height. Needs an RTX GPU and Screen Space Shaders; see
-[docs/UPSCALER.md](docs/UPSCALER.md).
+Screen Space Shaders 24's `ssfx_upscaler` renders the scene below display size and rebuilds it with
+NVIDIA DLSS or AMD FSR 3; `ssfx_upscaler_resolution` picks the scale. Post-processing and the UI stay
+at display size; with DLSS a magnified scope gets its own DLSS upscale. Set it on SSS 24's Upscalers page in
+MCM: SSS applies that page on every game load, over the console and `user.ltx`, and it starts disabled. DLSS
+needs an RTX GPU; see [docs/UPSCALER.md](docs/UPSCALER.md).
 
 ### Grass
 
@@ -236,7 +252,7 @@ Open `src/engine-vs2026.sln`, pick an x64 DX11 configuration and build.
 | `bodycam_motion_mode 0` / `1` | Classic or Reference motion |
 | `r__svpscope 0` / `2` | Stock scopes or true PiP |
 | `snd_steam_audio 0` / `1` | Stock OpenAL sound or Steam Audio (default) |
-| `r__upscaler off` / `dlaa` / `quality` / `balanced` / `performance` | Native rendering or DLSS, on `vid_restart` |
+| `ssfx_upscaler off` / `fsr` / `dlss` | Native rendering, FSR 3 or DLSS (Screen Space Shaders 24) |
 | `r__svp_diag 1` | Log scope activation and passes |
 | `r__svp_cop_diag 1` / `2` | Log optic camera and HUD pose, `2` adds per-frame alignment |
 | `r__svp_report 1` | Write a one-off configuration report |
@@ -276,7 +292,7 @@ also with `r__svp_cop_diag 2`.
 - TheLostInPlace and m22 for the PiP scopes and the fps-clean grass pipeline;
 - Valve for [Steam Audio](https://github.com/ValveSoftware/steam-audio) (Apache 2.0, see
   `THIRD-PARTY-NOTICES.txt`);
-- NVIDIA for the [DLSS SDK](https://github.com/NVIDIA/DLSS);
+- NVIDIA for [Streamline](https://github.com/NVIDIA-RTX/Streamline) and DLSS, and AMD for FidelityFX FSR 3;
 - the authors and maintainers of 3DSS, ARC, MAS, MASG, and the supported weapon packs;
 - the OpenXRay, IX-Ray, Call of Chernobyl, and wider Anomaly modding communities.
 

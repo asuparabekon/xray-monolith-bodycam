@@ -42,10 +42,10 @@ STEAM_OWNED = (
 )
 STEAM_HOOK = re.compile(r'SteamAudio(Debug)?::|GunfireTails::|steam_audio|gunfire_tails|sm_SteamAudioWorld|'
                         r'\b(indoor_take|is_tail|is_echo|sound_items)\b')
-# The upscaler (docs/UPSCALER.md).
-UPSCALER_OWNED = (re.compile(r'^src/Layers/xrRenderPC_R4/upscaler/'),)
-UPSCALER_HOOK = re.compile(r'Upscaler::|UPSCALER|upscaler/upscaler\.h|\b(rt_)?upscaler_\w+|ps_r__upscaler|'
-                           r'\bCameraCut\(|\bcamera_cut(_pending)?\b|\b(MarkStencil|SetSceneMipBias|UseSceneMipBias)\b')
+# The scope DLSS on Screen Space Shaders 24's Streamline upscaler (docs/UPSCALER.md); it has no files of its own.
+UPSCALER_OWNED = ()
+UPSCALER_HOOK = re.compile(r'SL_DLSS_\w*Scope|\bm_scope(_viewport|Width|Height|Reset)\b|\bg_svp_scope_upscaled\b|'
+                           r'\bCameraCut\(|\bcamera_cut(_pending)?\b')
 MODULES = (
     (ROOT / 'docs/BODYCAM_PORTING.md', OWNED, HOOK),
     (ROOT / 'docs/STEAM_AUDIO.md', STEAM_OWNED, STEAM_HOOK),

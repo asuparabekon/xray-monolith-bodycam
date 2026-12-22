@@ -5,9 +5,8 @@
 #include "r__sector.h"
 #include "../../xrCore/FixedMap.h"
 // The draws of the physical scope glass: the late forward layer (no deferred glass), the G-buffer
-// material, its shading after the combine or under night vision before it, and with the upscaler the
-// optical image at display size after the upscale.
-enum class ScopeGlassPass { forward, gbuffer, shade, shade_night_vision, shade_image, shade_edge };
+// material, its shading after the combine or under night vision before it, and the inked lens edge.
+enum class ScopeGlassPass { forward, gbuffer, shade, shade_night_vision, shade_edge };
 class CDSGraphManager : public IDSGraphManager
 {
 public:
@@ -231,10 +230,13 @@ public:
 	void r_dsgraph_render_ScopeSorted();
 	void r_dsgraph_render_ScopeOverlay(); // pip non-lens 3DSS late-pass meshes after the lens composite
 	void r_dsgraph_render_ReflexSorted(); // 3DSS reflex reticles in the reticle pass
+	void r_dsgraph_render_ScopeSorted_fix(int phase);
 #endif
 	void r_dsgraph_render_cam_ui();
 	void r_dsgraph_render_water_ssr();
 	void r_dsgraph_render_water(bool clearGraph = true); // pip clearGraph false keeps mapWater for the next viewport
+	void r_dsgraph_render_hudfull();
+	void r_dsgraph_render_afterupscaling();
 
 	void r_dsgraph_capture(bool lights = false, bool dynamic = false, CObject* O = nullptr);
 	void r_dsgraph_capture_lights();

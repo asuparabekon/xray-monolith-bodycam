@@ -20,9 +20,12 @@ bool NpcHandlingActive();
 // movement-linked spread). head_speed is the turn speed the engine used (rad/s). The resulting aim offset stays in
 // the rule state; the engine's head is left as the engine turned it.
 void NpcAimEnd(CAI_Stalker& npc, const MonsterSpace::SBoneRotation& head, float head_speed, float dt);
+// True while the settle aim drives the NPC's shot and pose (aim settle on, strength above 0).
+bool NpcAimSettled(const CAI_Stalker& npc);
 // The aim offset (head yaw and pitch, radians) on top of the engine's head; false when there is none.
 bool NpcAimOffset(const CAI_Stalker& npc, float& yaw, float& pitch);
-// Turns a direction by the aim offset: CAI_Stalker::g_fireParams (the shot) and CSightManager (the aim pose).
+// Turns a direction by the aim offset: CAI_Stalker::g_fireParams (the shot and the line-of-fire check) and CSightManager
+// (the aim pose).
 void NpcAimDirection(const CAI_Stalker& npc, Fvector& direction);
 // CStalkerActionCombatBase::fire: false while reaction, raise or sprint exit holds fire.
 bool NpcMayFire(CAI_Stalker& npc);

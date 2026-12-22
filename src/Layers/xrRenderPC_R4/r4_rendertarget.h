@@ -99,6 +99,8 @@ public:
 	IBlender* b_ssfx_ssr;
 	IBlender* b_ssfx_volumetric_blur;
 	IBlender* b_ssfx_ao;
+	IBlender* b_ssfx_dlss;
+    IBlender* b_ssfx_terrain;
 
 #ifdef DEBUG
 	struct		dbg_line_t		{
@@ -129,9 +131,6 @@ public:
 	bool m_sized_targets_built = false;
 	ref_rt create_unique(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount = 1, bool uav = false);
 	void create_sized_targets();
-	// UPSCALER: targets the scene and the post stage both use, with display-size twins that trade resources at the upscale
-	xr_vector<std::pair<ref_rt, ref_rt>> upscaler_twins;
-	bool upscaler_post = false;
 
 	// MRT-path
 	ref_rt rt_Depth; // Z-buffer like - initial depth
@@ -209,20 +208,36 @@ public:
 	ref_rt rt_smap_surf; // 32bit,		color
 	ref_rt rt_smap_depth; // 24(32) bit,	depth
 	ref_rt rt_smap_depth_minmax; //	is used for min/max sm
+	
+	ref_rt rt_sun_smap_depth[3];
+
 	//	TODO: DX10: CHeck if we need old-style SMAP
 	//	IDirect3DSurface9*			rt_smap_ZB;		//
 
 	// Screen Space Shaders Stuff
+	ref_rt rt_sceneAA;
+	ref_rt rt_sceneFinal;
+    ref_rt rt_upscaled_pos;
+    ref_rt rt_upscaled_heat;
+    ref_rt rt_upscaled_pos_pv;
+    ref_rt rt_upscaled_data_pv;
+    ref_rt rt_upscaled_glass_tags; // the G-buffer glass tags at the output size, for the late passes when upscaled
+    u32 upscaled_glass_tags_frame = 0;
+
 	ref_rt rt_ssfx;
 	ref_rt rt_ssfx_temp;
 	ref_rt rt_ssfx_temp2;
 	ref_rt rt_ssfx_temp3;
 
+    ref_rt rt_ssfx_pos_special;
+    ref_rt rt_ssfx_terrain_height;
 	ref_rt rt_ssfx_accum;
 	//ref_rt rt_ssfx_hud; // DEPRECATED
 	ref_rt rt_ssfx_ssr;
 	ref_rt rt_ssfx_water;
 	ref_rt rt_ssfx_water_waves;
+	ref_rt rt_ssfx_water_waves_tmp;
+		
 	ref_rt rt_ssfx_ao;
 	ref_rt rt_ssfx_il;
 
@@ -234,6 +249,8 @@ public:
 	ref_rt rt_ssfx_bloom_emissive;
 	ref_rt rt_ssfx_bloom_lens;
 	ref_rt rt_ssfx_rain;
+	ref_rt rt_ssfx_rain_ripples;
+    ref_rt rt_ssfx_rain_ripples_prev;
 	ref_rt rt_ssfx_volumetric;
 	ref_rt rt_ssfx_volumetric_tmp;
 
@@ -249,24 +266,37 @@ public:
 	ref_rt rt_ssfx_bloom_tmp8_2;
 	ref_rt rt_ssfx_bloom_tmp4_2;
 
-	ref_rt rt_ssfx_taa;
-	ref_rt rt_ssfx_prev_frame;
+	//ref_rt rt_ssfx_taa;
+	ref_rt rt_ssfx_taa_pv_frame;
 	ref_rt rt_ssfx_motion_vectors;
+    ref_rt rt_ssfx_taa_data;
 
 	ref_rt rt_ssfx_prevPos;
+    ref_rt rt_ssfx_3dssmask;
 
+    ref_shader s_ssfx_3dss_mask;
+    ref_shader s_ssfx_3dss_edge;
+	ref_shader s_ssfx_dlss;
+	ref_shader s_ssfx_ice;
+    ref_shader s_ssfx_terrain;
 	ref_shader s_ssfx_water;
 	ref_shader s_ssfx_water_blur;
 	ref_shader s_ssfx_water_ssr;
 	ref_shader s_ssfx_ao;
-	//ref_shader s_ssfx_hud[5]; // SSS23: DEPRECATED
+	ref_shader s_ssfx_hud[5]; // SSS24
 
-	Fmatrix Matrix_previous, Matrix_current;
+	Fmatrix Matrix_previous, Matrix_current, Matrix_Prev_to_Cur;
 	//Fmatrix Matrix_HUD_previous, Matrix_HUD_current;
 	Fvector3 Position_previous;
 	//bool RVelocity;
 
 	ref_rt rt_tempzb; // Redotix99: for 3D Shader Based Scopes
+	// The frame the passes after anti-aliasing draw on: under SSS the output-size image, its upscaled position and
+	// the full-resolution HUD depth, else the scene targets.
+	ref_rt& late_image();
+	ref_rt& late_position();
+	ID3DDepthStencilView* late_depth();
+	void late_bind();
 	ref_rt rt_bus_mask; // shader bus mask, R32F, tag times 2^-24
 	ref_rt rt_bus_object_id; // shader bus object ids, R32F, id + 1 times 2^-24
 	ref_rt rt_bus_mask_layer; // shader bus mask layer, R32F, layer bits times 2^-24
@@ -293,8 +323,6 @@ public:
     ref_rt rt_scope_reference_weapon_dof_blur[2];
     ref_rt rt_scope_reference_weapon_dof;
     u32 scope_reference_weapon_dof_frame = u32(-1);
-    ref_rt rt_scope_reference_upscaled;
-    u32 scope_reference_upscaled_frame = u32(-1);
     ref_shader s_scope_reference_filter;
     ref_rt rt_scope_reference_filter[4]; // highlights, horizontal blur, vertical blur, dispersion
     ref_texture t_scope_reference_filter_source;
@@ -332,13 +360,12 @@ public:
     void phase_scope_glass_deferred();
     // Lens glass shading (svp_optics.cpp, scope_glass_shading.h): the glass mesh drawn again over its own
     // depth after the installed combine, or under night vision into its light buffer before it.
-    ref_shader s_scope_glass_shade[4][6]; // [shade, night vision, image, edge][skinning mode -1..4]
+    ref_shader s_scope_glass_shade[3][6]; // [shade, night vision, edge][skinning mode -1..4]
     bool scope_glass_shade_compiles = false;
     void scope_glass_shade_create();
     ref_shader& scope_glass_material(ScopeGlassPass pass, int skinning, bool hud);
     void scope_glass_shade_bind();
     void phase_scope_glass_shade(bool night_vision);
-    void phase_scope_glass_image();
     void phase_scope_glass_edge();
     u32 combine_quad();
     void combine_bind(const ref_shader& shader);
@@ -353,6 +380,7 @@ public:
 	ref_shader s_svp_distort_stamp; // pip neutral distort-mask stamp over the composited lens
 	ref_shader s_svp_taa_stamp; // pip raw taa skip mask over the composited lens
 	ref_shader s_svp_lens_stencil; // pip 3DSS lens stencil (254) stamp under the late-pass overlays
+	ref_shader s_svp_glass_tags; // point copy of the motion vectors (glass tags in w) to the output size
 	ref_shader s_svp_lens_stencil_glass; // pip the same stamp where deferred physical glass is the visible lens
 	bool m_scope_shaders_ready = false;
 	// taa history seeds from the current frame on the next resolve, true at creation and on scope edges
@@ -399,6 +427,7 @@ private:
 	ref_shader s_accum_volume;
 	// Shadow bindings expire with the target and its shaders.
 	ref_selement m_sun_volume_binding, m_spot_volume_binding;
+	u32 m_sun_volume_sub_phase = u32(-1);
 	ref_shader s_blur;
 	ref_shader s_dof;
 	ref_shader s_pp_bloom;
@@ -427,6 +456,7 @@ private:
 	ref_shader s_accum_volume_msaa[8];
 
 	// Screen Space Shaders Stuff
+    ref_shader s_ssfx_special_pos;
 	ref_shader s_ssfx_fog_scattering;
 	ref_shader s_ssfx_motion_blur;
 	ref_shader s_ssfx_taa;
@@ -531,7 +561,7 @@ public:
 	// the SVP target is square so svpCamera reads these for its aspect; resize() changes them
 	u32 Width;
 	u32 Height;
-	// UPSCALER: size of the post stage, which draws the scope image and reticles; display size for an upscaled main view
+	// size of the post stage, which draws the scope image and reticles
 	u32 PostWidth;
 	u32 PostHeight;
 
@@ -619,12 +649,9 @@ public:
 	void phase_svp_capture(); // pip copy the SVP combined color into rt_secondVP for the lens to sample
 	const ref_rt& scope_reference_image() const
 	{
-		if (scope_reference_upscaled_frame == Device.dwFrame)
-			return rt_scope_reference_upscaled;
 		return scope_reference_weapon_dof_frame == Device.dwFrame ? rt_scope_reference_weapon_dof : rt_scope_reference_raw;
 	}
 	void phase_scope_reference_weapon_dof();
-	void phase_scope_reference_upscale();
 	void phase_scope_reference_filters(const ref_rt& source, float threshold, float range, float contrast);
 	bool scope_reference_submit(const SvpReferencePacket& packet);
 	bool prepare_scope_physical_glass();
@@ -685,7 +712,8 @@ public:
 	void phase_wallmarks();
 	void phase_smap_direct(light* L, u32 sub_phase);
 	void phase_smap_direct_tsh(light* L, u32 sub_phase);
-	void phase_smap_direct_record(); // phase_smap_direct(sun, SE_SUN_FAR) for a recorder thread
+	void phase_smap_direct_record(u32 sub_phase); // phase_smap_direct(sun, sub_phase) for a recorder thread
+	const ref_rt& sun_smap(u32 sub_phase) const;
 	void phase_smap_spot_clear();
 	void phase_smap_spot(light* L);
 	void phase_smap_spot_record(light* L); // phase_smap_spot on a recorder
@@ -695,10 +723,21 @@ public:
 	void shadow_direct(light* L, u32 dls_phase);
 
 	// SSS Stuff
+    void phase_ssfx_build_terrain();
+    void phase_ssfx_special_pos();
+    void phase_ssfx_upscale_pos();
+	void phase_ssfx_dlss_sharp();
+	void init_ssfx_dlss();
+	void phase_ssfx_dlss();
+	void init_ssfx_fsr();
+	void phase_ssfx_fsr();
+
+    void phase_ssfx_pos_prev();
 	void phase_ssfx_taa();
 	void phase_ssfx_motion_blur();
 	void phase_ssfx_fog_scattering();
 	void phase_ssfx_rain(); // Bloom PP
+	void phase_ssfx_rain_ripples();
 	void phase_ssfx_bloom(); // Bloom PP
 	void phase_ssfx_sss(); // SSS
 	void phase_ssfx_sss_ext(light_Package& LP); // SSS Spot lights

@@ -74,8 +74,6 @@
 #include "hud_model_prefetch.h"
 extern ENGINE_API bool g_dedicated_server;
 extern ENGINE_API BOOL	g_bootComplete;
-extern CUISequencer* g_tutorial;
-extern CUISequencer* g_tutorial2;
 
 float g_cl_lvInterp = 0.1;
 u32 lvInterpSteps = 0;
@@ -378,10 +376,6 @@ CLevel::~CLevel()
     // and I didn't find better place to put this code in
     // XXX nitrocaster: find better place for this clean()
     CTradeParameters::clean();
-    if (g_tutorial && g_tutorial->m_pStoredInputReceiver == this)
-        g_tutorial->m_pStoredInputReceiver = nullptr;
-    if (g_tutorial2 && g_tutorial2->m_pStoredInputReceiver == this)
-        g_tutorial2->m_pStoredInputReceiver = nullptr;
     if (IsDemoPlay())
     {
         StopPlayDemo();
@@ -1126,6 +1120,7 @@ void CLevel::OnFrame()
 {
 	PROF_EVENT("CLevel::OnFrame()", PROF_CAT(GameLogic));
     PERF_SCOPE("main_level_frame", "CLevel::OnFrame", Device.dwFrame);
+    Device.SetStreamlineMarker(sl::PCLMarker::eSimulationStart);
 
     // demonized: update wallmarks before rendering
     ::Render->update_Wallmarks();
@@ -1370,6 +1365,8 @@ void CLevel::OnFrame()
 
 	for (auto& glow : g_pGamePersistent->ScriptGlows)
 		glow->Update();
+
+    Device.SetStreamlineMarker(sl::PCLMarker::eSimulationEnd);
 }
 
 int psLUA_GCSTEP = 300;

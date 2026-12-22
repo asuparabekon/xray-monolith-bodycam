@@ -179,6 +179,8 @@ extern BOOL g_aimmode_remember;
 extern BOOL g_freelook_while_reloading;
 extern BOOL useSeparateUBGLKeybind;
 extern int ps_hud_ik_compensation;
+extern float ps_hud_ik_tolerance;
+extern float ps_hud_ik_tolerance_offset;
 extern int g_nearwall;
 extern int g_nearwall_trace;
 extern BOOL drawPickupItemNames;
@@ -312,6 +314,7 @@ extern float movement_manager_move_along_path_query_pos_threshold_sqr;
 ENGINE_API extern float g_console_sensitive;
 
 extern BOOL g_auto_reload;
+extern int g_shotgun_finish_shell_on_cancel;
 extern BOOL g_fire_reloads_ubgl;
 extern BOOL g_launcher_dynamic_range;
 BOOL g_launcher_dynamic_range_zoom = TRUE;
@@ -2726,6 +2729,8 @@ void CCC_RegisterCommands()
 	CMD3(CCC_Mask, "hud_info", &psHUD_Flags, HUD_INFO);
 	CMD3(CCC_Mask, "hud_draw", &psHUD_Flags, HUD_DRAW);
 	CMD4(CCC_Integer, "hud_ik_compensation", &ps_hud_ik_compensation, 0, 1);
+	CMD4(CCC_Float, "hud_ik_tolerance", &ps_hud_ik_tolerance, 0.f, 10.f);
+	CMD4(CCC_Float, "hud_ik_tolerance_offset", &ps_hud_ik_tolerance_offset, 0.f, 1.f);
 
 	// hud
 	psHUD_Flags.set(HUD_CROSSHAIR, true);
@@ -3038,6 +3043,7 @@ void CCC_RegisterCommands()
 	CMD4(CCC_Integer, "g_nearwall_trace", &g_nearwall_trace, 0, 1);
 
 	CMD4(CCC_Integer, "g_auto_reload", &g_auto_reload, 0, 1);
+	CMD4(CCC_Integer, "g_shotgun_finish_shell_on_cancel", &g_shotgun_finish_shell_on_cancel, 0, 1);
 	CMD3(CCC_Mask, "g_crosshair_show_always", &psCrosshair_Flags, CROSSHAIR_SHOW_ALWAYS);
 	CMD3(CCC_Mask, "g_crosshair_independent", &psCrosshair_Flags, CROSSHAIR_INDEPENDENT);
 	

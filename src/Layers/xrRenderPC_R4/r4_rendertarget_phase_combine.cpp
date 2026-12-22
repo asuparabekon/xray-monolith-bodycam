@@ -8,11 +8,12 @@
 
 #include "../xrRender/dxEnvironmentRender.h"
 #include "svp_lens_lighting.h"
-#include "upscaler/upscaler.h"
 #include "svp_combine_timers.h" // pip combine sub timers for the breakdown panel
 #include "lut_identity.h"
 #include "../xrRender/SkeletonX.h"
 void bus_readback_capture(u32 source, ID3D11Resource* res);
+
+#include "NGXWrapper.h"
 
 #define STENCIL_CULL 0
 
@@ -61,8 +62,7 @@ void CRenderTarget::rotate_luminance()
 void CRenderTarget::phase_combine()
 {
     PERF_SCOPE(Device.m_SecondViewport.m_render_pass_is_svp ? "pip_combine" : "main_combine", "phase_combine");
-    // With deferred glass the glass shading samples the optical image, so the image is drawn first
-    // (UPSCALER: unjittered, at display size, as the late reticle reads it).
+    // With deferred glass the glass shading samples the optical image, so the image is drawn first.
     if (this == RImplementation.TargetMain && scope_glass_deferred_current())
     {
         svp_stats::section_begin(svp_stats::SEC_D_OCULAR);
@@ -341,8 +341,7 @@ void CRenderTarget::phase_combine()
 
 	// Without deferred glass the optical image is drawn here, before the forward
 	// glass and the scene post-process.
-	// UPSCALER: the upscaled view draws it after the upscale, at the size of the passes that read it
-	if (this == RImplementation.TargetMain && !scope_glass_deferred_current() && !Upscaler::Enabled())
+	if (this == RImplementation.TargetMain && !scope_glass_deferred_current())
 	{
 		svp_stats::section_begin(svp_stats::SEC_D_OCULAR);
 		phase_scope_reference_ocular();
@@ -427,23 +426,32 @@ void CRenderTarget::phase_combine()
 		HW.pContext->CopyResource(rt_ssfx_water->pSurface, rt_ssfx_temp->pSurface);
 		svp_copy_end(SVP_CP_SCENE);
 
-		// Water SSR Blur
-		{
-			PIX_EVENT(phase_ssfx_water_blur);
-			phase_ssfx_water_blur();
-		}
+        if (this == RImplementation.TargetMain) // one ripple step per frame
+            phase_ssfx_rain_ripples();
 
-		// Water waves
-		{
-			PIX_EVENT(phase_ssfx_water_waves);
-			phase_ssfx_water_waves();
-		}
+        if (!RImplementation.o.ssfx_ice) // Disable waves phase
+        {
+            if (RImplementation.GMBase.RGraph.mapWater.size() > 0)
+            {
+                // Water SSR Blur
+                {
+                    PIX_EVENT(phase_ssfx_water_blur);
+                    phase_ssfx_water_blur();
+                }
+
+                // Water waves
+                {
+                    PIX_EVENT(phase_ssfx_water_waves);
+                    phase_ssfx_water_waves();
+                }
+            }
+        }
 	}
 
 	if (!RImplementation.o.dx10_msaa)
-		u_setrt(rt_Generic_0, 0, 0, HW.pBaseZB);
-	else
-		u_setrt(rt_Generic_0_r, 0, 0, rt_MSAADepth->pZRT);
+        u_setrt(rt_Generic_0, 0, rt_ssfx_motion_vectors, HW.pBaseZB);
+    else
+        u_setrt(rt_Generic_0_r, 0, rt_ssfx_motion_vectors, rt_MSAADepth->pZRT);
 
 	// Final water rendering ( All the code above can be omitted if the Water module isn't installed )
 	// pip the SSS water shader flattens the scope water (ssfx_issvp), force_water_reflect turns the
@@ -578,39 +586,9 @@ void CRenderTarget::phase_combine()
 
 	bus_readback_capture(ShaderBus::readback_scene, rt_Generic_0->pSurface);
 	// for msaa we need a resolved color buffer - Holger
-	SSManager.UseSceneMipBias(false);
 	timers.begin(svp_stats::SEC_C_BLOOM);
 	phase_bloom(); // HDR RT invalidated here
 	timers.end(svp_stats::SEC_C_BLOOM);
-	// UPSCALER: everything below runs at display size; bloom above builds from combine's render-size highlights
-	Upscaler::Evaluate(*this, ssfx_PrevPos_Requiered);
-	if (upscaler_post)
-	{
-		// Render sorted transparent HUD (3D PDA screen pda_overlay, holo reticles) and 3D HUD/detector UI
-		// at native display resolution with unjittered projection after DLSS upscale.
-		if (this == RImplementation.TargetMain)
-		{
-			u_setrt(rt_Generic_0, nullptr, nullptr, HW.pBaseZB);
-			RCache.set_CullMode(CULL_CCW);
-			RCache.set_Stencil(FALSE);
-			RCache.set_ColorWriteEnable();
-			RImplementation.GMBase.r_dsgraph_render_sorted_hud();
-			if (g_hud)
-			{
-				if (g_hud->RenderActiveItemUIQuery())
-					RImplementation.GMBase.r_dsgraph_render_hud_ui();
-				if (g_hud->RenderCamAttachedUIQuery())
-					RImplementation.GMBase.r_dsgraph_render_cam_ui();
-			}
-		}
-		if (!scope_glass_deferred_current())
-		{
-			svp_stats::section_begin(svp_stats::SEC_D_OCULAR);
-			phase_scope_reference_ocular();
-			svp_stats::section_end(svp_stats::SEC_D_OCULAR);
-		}
-		phase_scope_glass_image();
-	}
 
 	//RImplementation.rmNormal();
 	//u_setrt(rt_Generic_1,0,0,HW.pBaseZB);
@@ -704,27 +682,11 @@ void CRenderTarget::phase_combine()
         scope_reference_capture_end();
     svp_stats::section_end(svp_stats::SEC_D_REFCAP);
 
-	// the Reference lens shows this capture, already upscaled by DLSS, and phase_svp_capture skips the scope image
-	// this frame: nothing reads the scope pass's post chain below, only the history and exposure the next frame needs
-	if (svp_pass && Upscaler::ScopeEnabled() && scope_reference_raw_frame == Device.dwFrame)
-	{
-		if (ssfx_PrevPos_Requiered)
-		{
-			svp_copy_begin(SVP_CP_HIST, rt_copy_bytes(rt_ssfx_prevPos));
-			HW.pContext->CopyResource(rt_ssfx_prevPos->pSurface, rt_Position->pSurface);
-			svp_copy_end(SVP_CP_HIST);
-		}
-		RCache.set_Stencil(FALSE);
-		rotate_luminance();
-		bus_readback_capture(ShaderBus::readback_backbuffer, nullptr);
-		return;
-	}
-
 	// pip the SVP runs TAA before motion blur + the lens paint so it reprojects with the SVP's own
-	// motion vectors, the main view keeps its TAA at the end (below); UPSCALER: DLSS replaces it on an upscaled scope
+	// motion vectors, the main view keeps its TAA at the end (below)
 	timers.begin(svp_stats::SEC_D_AAMB);
-	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 &&
-		Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp && !Upscaler::ScopeEnabled())
+	if (!RImplementation.o.ssfx_core && RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 &&
+		Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp)
 	{
 		phase_ssfx_taa();
 	}
@@ -738,6 +700,9 @@ void CRenderTarget::phase_combine()
 	}
 	timers.end(svp_stats::SEC_D_AAMB);
 
+    // Vanilla Path -------------------------------------------
+    if (!RImplementation.o.ssfx_core)
+    {
 	// pip composite the lens once on the MAIN view only, whenever a 3DSS scope is aimed under true_pip
 	// (magnified or a 1x reflex/eyepiece was captured), true_pip off keeps the stock scope_3D_fake_enabled gate
 	if (this == RImplementation.TargetMain
@@ -857,9 +822,8 @@ void CRenderTarget::phase_combine()
 		PIX_EVENT(phase_fakescope);
 		phase_fakescope(); //crookr
 	}
-
-    //SMAA (skip when DLSS already anti-aliased the main pass or will anti-alias the scope)
-	if (ps_smaa_quality && !upscaler_post && !(svp_pass && Upscaler::ScopeEnabled()))
+    //SMAA
+	if (ps_smaa_quality)
 	{
         PIX_EVENT(SMAA);
         phase_smaa();
@@ -868,7 +832,7 @@ void CRenderTarget::phase_combine()
 	
 	timers.end(svp_stats::SEC_D_POST2);
 	// main + off path TAA at the stock position (the true-PiP SVP ran its TAA early, above)
-	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 && !upscaler_post &&
+	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0 &&
 		!(Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp))
 	{
 		PIX_EVENT(phase_ssfx_taa);
@@ -889,13 +853,246 @@ void CRenderTarget::phase_combine()
 		RImplementation.GMBase.RGraph.mapScopeHUDOverlay.clear();
 	}
 
-	if (ssfx_PrevPos_Requiered && !upscaler_post)
+	if (ssfx_PrevPos_Requiered)
 	{
 		PIX_EVENT(copy_prev_pos);
 		svp_copy_begin(SVP_CP_HIST, rt_copy_bytes(rt_ssfx_prevPos));
 		HW.pContext->CopyResource(rt_ssfx_prevPos->pSurface, rt_Position->pSurface);
 		svp_copy_end(SVP_CP_HIST);
 	}
+    }
+    else // SSS Path -------------------------------------------
+    {
+        const bool svp_pass_now = Device.true_pip_on && Device.m_SecondViewport.m_render_pass_is_svp;
+        // Reset to Target Resolution
+        Device.dwWidth = Device.Target_Width;
+        Device.dwHeight = Device.Target_Height;
+        set_viewport_size(HW.pContext, Device.dwWidth, Device.dwHeight);
+
+        timers.begin(svp_stats::SEC_C_TAA);
+        // the scope view upscales only through its own DLSS instance, sized for its image (EnsureTargetSVP)
+        const bool upscale = this == RImplementation.TargetMain
+            ? ps_ssfx_upscaler > Device.Upscalers::NONE && !RImplementation.o.dx10_msaa
+            : g_svp_scope_upscaled;
+        if (!upscale)
+        {
+            if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0)
+            {
+                PIX_EVENT(phase_ssfx_taa);
+                phase_ssfx_taa();
+            }
+            else
+            {
+                HW.pContext->CopyResource(rt_sceneAA->pSurface, rt_Generic_0->pSurface);
+            }
+        }
+        else
+        {
+            // Update rt_tempzb
+            if (this == RImplementation.TargetMain)
+            {
+                ID3D11Resource *zbuffer_res;
+                HW.pBaseZB->GetResource(&zbuffer_res);
+                HW.pContext->CopyResource(rt_tempzb->pSurface, zbuffer_res);
+                _RELEASE(zbuffer_res);
+            }
+
+            switch (this == RImplementation.TargetMain ? ps_ssfx_upscaler : int(Device.Upscalers::DLSS))
+            {
+            case Device.Upscalers::FSR:
+                phase_ssfx_fsr();
+                phase_ssfx_dlss_sharp();
+                break;
+            case Device.Upscalers::DLSS:
+                phase_ssfx_dlss();
+                phase_ssfx_dlss_sharp();
+                break;
+            }
+        }
+        timers.end(svp_stats::SEC_C_TAA);
+
+        // :: SceneAA is the output --->
+
+        {
+            // Full res HUD stencil & Depth without jitter ( Useful for multiple effects )
+            PIX_EVENT(SSFX_FULLRES_STENCIL);
+            FLOAT ColorRGBA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            HW.pContext->ClearRenderTargetView(rt_ssfx_taa_data->pRT, ColorRGBA); // Repurpose the 16b TAA data buffer
+
+            // The stencil too: without an upscaler nothing else resets it, and the 3DSS late meshes skip the lens stamps in it
+            HW.pContext->ClearDepthStencilView(rt_tempzb->pZRT, D3D_CLEAR_DEPTH | D3D_CLEAR_STENCIL, 1.0f, 0);
+            u_setrt(rt_ssfx_taa_data, NULL, NULL, NULL, rt_tempzb->pZRT);
+            if (this == RImplementation.TargetMain) // the HUD lists are the main view's
+            {
+                RImplementation.GMBase.r_dsgraph_render_hudfull();
+
+                if (scope_3D_fake_enabled)
+                    RImplementation.GMBase.r_dsgraph_render_ScopeSorted_fix(0); // 3DSS Scope
+            }
+        }
+
+        // Upscale position buffer & heat buffer ( Compatibility for 3DSS, NV and HV )
+        {
+            PIX_EVENT(SSFX_POS_UPSCALE);
+            phase_ssfx_upscale_pos();
+        }
+
+        if (this == RImplementation.TargetMain && scope_3D_fake_enabled && !RImplementation.GMBase.RGraph.mapScopeHUDFix.empty())
+        {
+            // Fix gap
+            PIX_EVENT(SCOPE_RENDERING_3DSS);
+            // Scope mask
+            FLOAT ColorRGBA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            HW.pContext->ClearRenderTargetView(rt_ssfx_3dssmask->pRT, ColorRGBA);
+
+            u_setrt(rt_ssfx_3dssmask, 0, 0, rt_tempzb->pZRT);
+            RImplementation.GMBase.r_dsgraph_render_ScopeSorted_fix(0); // Mask
+
+            // Dilated mask
+            u_setrt(rt_sceneAA, 0, 0, 0);
+            RImplementation.GMBase.r_dsgraph_render_ScopeSorted_fix(1); // Border fix
+        }
+
+        // pip composite the lens once on the MAIN view only, whenever a 3DSS scope is aimed under true_pip
+        // (magnified or a 1x reflex/eyepiece was captured), true_pip off keeps the stock 3DSS gate
+        if (this == RImplementation.TargetMain
+            && ((scope_3D_fake_enabled && !RImplementation.GMBase.RGraph.mapScopeHUDFix.empty())
+                || (Device.true_pip_on
+                    && (Device.m_SecondViewport.IsSVPActive()
+                        || !RImplementation.GMBase.RGraph.mapReflexHUDSorted.empty()
+                        || !RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty()
+                        || !RImplementation.GMBase.RGraph.mapScopeHUDOverlay.empty()))))
+        {
+            PIX_EVENT(phase_3DSSReticle);
+            svp_stats::cpu_begin(svp_stats::CPU_LENS);
+            svp_stats::section_begin(svp_stats::SEC_D_RETICLE);
+            phase_3DSSReticle(); // PiP reticle/depth overlays and Redotix99's 3D Shader Based Scopes
+            svp_stats::section_end(svp_stats::SEC_D_RETICLE);
+            svp_stats::cpu_end(svp_stats::CPU_LENS);
+        }
+
+        // Real HUD glass follows opaque optical composition, before bloom/NVG/scene effects
+        // (only without deferred glass, scope_glass_forward_layer_allowed).
+        if (this == RImplementation.TargetMain && scope_glass_forward_layer_allowed() && prepare_scope_physical_glass()) {
+            u_setrt(late_image(), nullptr, late_position(), late_depth());
+            RCache.set_Stencil(FALSE);
+            RCache.set_ColorWriteEnable();
+            svp_stats::section_begin(svp_stats::SEC_D_PHYSGLASS);
+            RImplementation.GMBase.r_dsgraph_render_physical_glass(ScopeGlassPass::forward);
+            svp_stats::section_end(svp_stats::SEC_D_PHYSGLASS);
+        }
+
+        // Always clear, after the main view drew them
+        if (this == RImplementation.TargetMain)
+        {
+            RImplementation.GMBase.RGraph.HUDMask.clear();        // r_dsgraph_render_hudfull()
+            RImplementation.GMBase.RGraph.mapScopeHUDFix.clear(); // r_dsgraph_render_ScopeSorted_fix()
+        }
+
+        ///////////////////////////////////////////////////////////////////
+        if (ssfx_PrevPos_Requiered)
+        {
+            PIX_EVENT(copy_prev_pos);
+            svp_copy_begin(SVP_CP_HIST, rt_copy_bytes(rt_ssfx_prevPos));
+            HW.pContext->CopyResource(rt_ssfx_prevPos->pSurface, rt_Position->pSurface);
+            svp_copy_end(SVP_CP_HIST);
+        }
+
+        // Render stuff after upscaling
+        if (this == RImplementation.TargetMain && !RImplementation.GMBase.RGraph.afterUpscaling.empty())
+        {
+            u_setrt(rt_sceneAA, 0, 0, rt_tempzb->pZRT);
+            RImplementation.GMBase.r_dsgraph_render_afterupscaling();
+        }
+
+        // Off keeps the stock IsSVPFrame skip; the true-PiP SVP pass blurs and blooms its own buffers
+        if (svp_pass_now || !Device.m_SecondViewport.IsSVPFrame())
+        {
+            Device.dwWidth = Device.Real_Width;
+            Device.dwHeight = Device.Real_Height;
+            set_viewport_size(HW.pContext, Device.Real_Width, Device.Real_Height);
+
+            timers.begin(svp_stats::SEC_C_BLUR);
+            phase_blur();
+            timers.end(svp_stats::SEC_C_BLUR);
+
+            if (RImplementation.o.ssfx_bloom)
+            {
+                if (!svp_pass_now || ps_r__svp_bloom)
+                {
+                    PIX_EVENT(SSFX_BLOOM);
+                    timers.begin(svp_stats::SEC_C_BLOOM);
+                    phase_ssfx_bloom();
+                    timers.end(svp_stats::SEC_C_BLOOM);
+                }
+                else
+                    HW.pContext->ClearRenderTargetView(rt_ssfx_bloom1->pRT, ColorRGBA);
+            }
+
+            Device.dwWidth = Device.Target_Width;
+            Device.dwHeight = Device.Target_Height;
+            set_viewport_size(HW.pContext, Device.dwWidth, Device.dwHeight);
+
+            if (!RImplementation.o.ssfx_bloom) // Vanilla Bloom after resolution restore
+                phase_pp_bloom();
+        }
+
+        // pip dof/lut run in the SVP combine AND again over the composited lens in the main pass
+        if (ps_r2_ls_flags.test(R2FLAG_DOF))
+        {
+            timers.begin(svp_stats::SEC_C_DOF);
+            phase_dof();
+            timers.end(svp_stats::SEC_C_DOF);
+        }
+
+        // lean drops the lut grade and its copy back, only once the resolved shader verifies as a passthrough
+        const bool lean_lut = (ps_r__pp_lean != 0) && lean_lut_identity();
+        if (lean_lut)
+            svp_counters.lean_flags |= svp_stats::LEAN_LUT;
+        else
+        {
+            timers.begin(svp_stats::SEC_C_LUT);
+            phase_lut();
+            timers.end(svp_stats::SEC_C_LUT);
+        }
+
+        timers.begin(svp_stats::SEC_D_POST2);
+        // pip the eye side overlays apply once on the main pass
+        if (ps_r2_mask_control.x > 0 && !svp_pass_now)
+        {
+            phase_gasmask_dudv();
+
+            if (ps_r2_drops_control.x > 0)
+                phase_gasmask_drops();
+        }
+
+        if (ps_r2_nightvision > 0 && !svp_pass_now)
+        {
+            reticle_glow_compose_before_nightvision(); // 3DSS reticle light through the night vision tube
+            if (!svp_nvg_pass())
+                phase_nightvision();
+        }
+
+        if (ps_r2_heatvision > 0 && !svp_pass_now)
+            phase_heatvision();
+
+        // pip the physical scope renders the sight when the true-PiP SVP is live, the 2D shader-scope
+        // overlay (crookr fakescope) would paint its own floating reticle over the rigid image
+        if (scope_fake_enabled && !(Device.true_pip_on && Device.m_SecondViewport.IsSVPActive()))
+            phase_fakescope(); //crookr
+        timers.end(svp_stats::SEC_D_POST2);
+
+        timers.begin(svp_stats::SEC_D_CLEARS);
+        // pip clear the scope capture maps at the main-pass tail after every consumer
+        if (this == RImplementation.TargetMain)
+        {
+            RImplementation.GMBase.RGraph.mapScopeHUDSorted.clear();
+            RImplementation.GMBase.RGraph.mapScopeHUDObjective.clear();
+            RImplementation.GMBase.RGraph.mapPhysicalScopeGlass.clear();
+            RImplementation.GMBase.RGraph.mapReflexHUDSorted.clear();
+            RImplementation.GMBase.RGraph.mapScopeHUDOverlay.clear();
+        }
+    }
 
 	// PP enabled ?
 	//	Render to RT texture to be able to copy RT even in windowed mode.
@@ -908,12 +1105,12 @@ void CRenderTarget::phase_combine()
 	// Combine everything + perform AA
 	if (RImplementation.o.dx10_msaa)
 	{
-		if (PP_Complex) u_setrt(rt_Generic, 0, 0, HW.pBaseZB); // LDR RT
+        if (PP_Complex) u_setrt(RImplementation.o.ssfx_core ? rt_sceneFinal : rt_Generic, 0, 0, HW.pBaseZB); // LDR RT
 		else u_setrt(Device.dwWidth, Device.dwHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
 	}
 	else
 	{
-		if (PP_Complex) u_setrt(rt_Color, 0, 0, HW.pBaseZB); // LDR RT
+        if (PP_Complex) u_setrt(RImplementation.o.ssfx_core ? rt_sceneFinal : rt_Color, 0, 0, HW.pBaseZB); // LDR RT
 		else u_setrt(Device.dwWidth, Device.dwHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
 	}
 	//. u_setrt				( Device.dwWidth,Device.dwHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
@@ -1183,7 +1380,6 @@ void CRenderTarget::phase_combine()
 }
 
 // The combine's fullscreen quad, its texture coordinates tiling the jitter texture, and its constants.
-// UPSCALER: the upscaled view's lens glass composition draws with them after the upscale.
 u32 CRenderTarget::combine_quad()
 {
 	u32 offset = 0;

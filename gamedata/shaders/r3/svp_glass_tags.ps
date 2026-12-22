@@ -1,0 +1,12 @@
+// The motion vectors at the output size: each output pixel takes its render-size pixel, so the glass tags in w
+// stay exact tags (no filtering between glass and the scene).
+#include "common.h"
+
+Texture2D s_glass_tags;
+
+float4 main(p_TL I) : SV_Target
+{
+	uint w, h;
+	s_glass_tags.GetDimensions(w, h);
+	return s_glass_tags.Load(int3(min(uint2(I.Tex0 * float2(w, h)), uint2(w - 1, h - 1)), 0));
+}

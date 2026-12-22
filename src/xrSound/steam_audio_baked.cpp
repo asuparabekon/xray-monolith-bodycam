@@ -475,8 +475,9 @@ void UpdateBaked(const IPLVector3& listener, bool& commit)
 			}
 			// A level without a file is ordinary (bake it to get paths); a file that no longer matches is worth a warning.
 			if (g_scene.baked.regions.empty())
-				Msg("%s[STEAM-AUDIO] %s: no pathing, the room reverb traced (-steam_audio_bake rebuilds it)",
-					strstr(g_scene.baked.state.c_str(), "other geometry") ? "! " : "", g_scene.baked.state.c_str());
+				Msg("%s[STEAM-AUDIO] %s: %s, the room reverb traced (-steam_audio_bake rebuilds it)",
+					strstr(g_scene.baked.state.c_str(), "other geometry") ? "! " : "", g_scene.baked.state.c_str(),
+					g_scene.baked.coarse.batch ? "coarse paths only" : "no pathing");
 			else
 				Msg("[STEAM-AUDIO] %s", g_scene.baked.state.c_str());
 		}

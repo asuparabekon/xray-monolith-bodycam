@@ -170,7 +170,7 @@ void dxRender_Visual::ApplyScopeGlass()
 {
 	// Built aside and published in one store: the render thread may be drawing this visual (DrawShader).
 	ref_shader glass;
-	if (scope_glass_lens && scope_glass_source_shader(*dbg_shader))
+	if (svp_lens_shaders_installed && scope_glass_lens && scope_glass_source_shader(*dbg_shader))
 		glass.create("models\\scope_glass", *dbg_texture);
 	scope_glass_shader = glass;
 }

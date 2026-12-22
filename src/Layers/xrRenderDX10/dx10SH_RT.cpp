@@ -114,6 +114,12 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool m
 	ZeroMemory(&desc, sizeof(desc));
 	desc.Width = dwWidth;
 	desc.Height = dwHeight;
+	// SSS24 uses -1 samples to request a mip chain; the shader bus uses mips.
+	if (SampleCount == u32(-1))
+	{
+		SampleCount = 1;
+		mips = true;
+	}
 	desc.MipLevels = mips && !bUseAsDepth && SampleCount == 1 ? 0 : 1;
 	desc.ArraySize = 1;
 	desc.Format = dx10FMT;
@@ -199,20 +205,6 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool m
 
 	pTexture = DEV->_CreateTexture(Name);
 	pTexture->surface_set(pSurface);
-}
-
-void CRT::swap(CRT& other)
-{
-	std::swap(pSurface, other.pSurface);
-	std::swap(pRT, other.pRT);
-	std::swap(pZRT, other.pZRT);
-#ifdef USE_DX11
-	std::swap(pUAView, other.pUAView);
-#endif
-	std::swap(dwWidth, other.dwWidth);
-	std::swap(dwHeight, other.dwHeight);
-	std::swap(fmt, other.fmt);
-	pTexture->surface_swap(*other.pTexture);
 }
 
 void CRT::destroy()

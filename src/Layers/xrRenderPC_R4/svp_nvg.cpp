@@ -28,9 +28,10 @@ bool CRenderTarget::svp_nvg_pass()
 	const float width = float(Device.dwWidth);
 	const float height = float(Device.dwHeight);
 	u32 offset = 0;
-	ref_rt& destination = RImplementation.o.dx10_msaa ? rt_Generic : rt_Color;
+	// under SSS the pass reads rt_sceneAA and writes rt_sceneFinal, as phase_nightvision does
+	ref_rt& destination = RImplementation.o.ssfx_core ? rt_sceneFinal : RImplementation.o.dx10_msaa ? rt_Generic : rt_Color;
 
-	u_setrt(destination, nullptr, nullptr, HW.pBaseZB);
+	u_setrt(destination, nullptr, nullptr, late_depth());
 	RCache.set_CullMode(CULL_NONE);
 
 	auto draw_quad = [&]()
@@ -86,7 +87,7 @@ bool CRenderTarget::svp_nvg_pass()
 	draw_quad();
 
 	RCache.set_Stencil(FALSE);
-	HW.pContext->CopyResource(rt_Generic_0->pSurface, destination->pSurface);
+	HW.pContext->CopyResource(late_image()->pSurface, destination->pSurface);
 
 	if (ps_r__svp_diag)
 	{

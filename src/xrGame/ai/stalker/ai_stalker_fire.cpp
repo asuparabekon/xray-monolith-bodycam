@@ -148,8 +148,8 @@ float CAI_Stalker::GetWeaponAccuracy() const
 
 void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 {
-	// Bodycam NPC handling: only a weapon asking for its shot (pHudItem) gets the NPC rules' aim offset; the AI's own
-	// line-of-fire check (update_can_kill_info) and scripts pass no item and see the engine's aim.
+	// Bodycam NPC handling: the shot, the AI's own line-of-fire and ally check (update_can_kill_info) and scripts all
+	// get the NPC rules' aim, so the checks agree with the shot. Script animations keep the engine's direction.
 	//.	VERIFY				(inventory().ActiveItem());
 	if (!inventory().ActiveItem())
 	{
@@ -213,7 +213,7 @@ void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 			{
 				P = eye_matrix.c;
 				D = eye_matrix.k;
-				if (pHudItem && Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the shot follows the NPC rules' aim
+				if (Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the shot follows the NPC rules' aim
 					Bodycam::NpcAimDirection(*this, D);
 				if (weapon_shot_effector().IsActive())
 					D = weapon_shot_effector_direction(D);
@@ -222,7 +222,7 @@ void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 			else
 			{
 				D.setHP(-movement().m_head.current.yaw, -movement().m_head.current.pitch);
-				if (pHudItem && Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the shot follows the NPC rules' aim
+				if (Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the shot follows the NPC rules' aim
 					Bodycam::NpcAimDirection(*this, D);
 				if (weapon_shot_effector().IsActive())
 					D = weapon_shot_effector_direction(D);
@@ -233,7 +233,15 @@ void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 			}
 
 			if (sniper_fire_mode())
-				D.setHP(-movement().m_head.target.yaw, -movement().m_head.target.pitch);
+			{
+				if (Bodycam::NpcHandlingActive() && Bodycam::NpcAimSettled(*this)) // Bodycam NPC handling: snipers shoot along the settle aim too
+				{
+					D.setHP(-movement().m_head.current.yaw, -movement().m_head.current.pitch);
+					Bodycam::NpcAimDirection(*this, D);
+				}
+				else
+					D.setHP(-movement().m_head.target.yaw, -movement().m_head.target.pitch);
+			}
 
 			return;
 		}
@@ -241,7 +249,7 @@ void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 		{
 			P = eye_matrix.c;
 			D = eye_matrix.k;
-			if (pHudItem && Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the shot follows the NPC rules' aim
+			if (Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the shot follows the NPC rules' aim
 				Bodycam::NpcAimDirection(*this, D);
 			if (weapon_shot_effector().IsActive())
 				D = weapon_shot_effector_direction(D);
@@ -249,7 +257,15 @@ void CAI_Stalker::g_fireParams(const CHudItem* pHudItem, Fvector& P, Fvector& D)
 			VERIFY(!fis_zero(D.square_magnitude()));
 
 			if (sniper_fire_mode())
-				D.setHP(-movement().m_head.target.yaw, -movement().m_head.target.pitch);
+			{
+				if (Bodycam::NpcHandlingActive() && Bodycam::NpcAimSettled(*this)) // Bodycam NPC handling: snipers shoot along the settle aim too
+				{
+					D.setHP(-movement().m_head.current.yaw, -movement().m_head.current.pitch);
+					Bodycam::NpcAimDirection(*this, D);
+				}
+				else
+					D.setHP(-movement().m_head.target.yaw, -movement().m_head.target.pitch);
+			}
 
 			return;
 		}

@@ -8,6 +8,7 @@
 #include "../xrSound/Sound.h"
 #include "player_hud.h"
 #include "svp_optic_config_script.h"
+#include "../Layers/xrRender/xrRender_console.h" // svp_lens_shaders_installed
 
 using namespace luabind;
 
@@ -170,15 +171,6 @@ void console_registrator::script_register(lua_State* L)
 		def("is_svp_active", &is_svp_active),
 		def("svp_detected_offset", &svp_detected_offset),
 		def("svp_detected_obj_mm", &svp_detected_obj_mm),
-		def("svp_optic_api_connect", &svp_optic_api_connect),
-		def("svp_optic_api_describe", &svp_optic_api_describe),
-		def("svp_validate_optic_fields", &svp_validate_optic_fields),
-		def("svp_validate_optic_profile", &svp_validate_optic_profile),
-		def("svp_optic_context_live", &svp_optic_context_live),
-		def("svp_begin_optic_context", &svp_begin_optic_context),
-		def("svp_apply_optic_profile", &svp_apply_optic_profile),
-		def("svp_clear_optic_profile", &svp_clear_optic_profile),
-		def("svp_current_optic_profile", &svp_current_optic_profile),
 
 		class_<CConsole>("CConsole")
 		.def("execute", &console_execute, raw<1>())
@@ -194,5 +186,20 @@ void console_registrator::script_register(lua_State* L)
 		.def("get_token", &CConsole::GetToken)
 		.def("get_token_list", &get_console_token_list)
 		.def("execute_deferred", &execute_console_command_deferred)
+	];
+	// Without the PiP lens shaders the engine has no typed optic API: publishers stay off as on an engine without it.
+	if (!svp_lens_shaders_installed)
+		return;
+	module(L)
+	[
+		def("svp_optic_api_connect", &svp_optic_api_connect),
+		def("svp_optic_api_describe", &svp_optic_api_describe),
+		def("svp_validate_optic_fields", &svp_validate_optic_fields),
+		def("svp_validate_optic_profile", &svp_validate_optic_profile),
+		def("svp_optic_context_live", &svp_optic_context_live),
+		def("svp_begin_optic_context", &svp_begin_optic_context),
+		def("svp_apply_optic_profile", &svp_apply_optic_profile),
+		def("svp_clear_optic_profile", &svp_clear_optic_profile),
+		def("svp_current_optic_profile", &svp_current_optic_profile)
 	];
 }

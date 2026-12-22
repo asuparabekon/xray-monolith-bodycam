@@ -70,8 +70,8 @@ struct NpcSettings
 	float strength = 100.f; // %, scales every time and error; 0 leaves the engine's own NPC aim.
 	float rank_scale = 50.f; // %, a novice gets 1 + scale times the times and errors, a legend 1 - scale / 2.
 	bool aim_settle = true;
-	float aim_settle_time = .45f; // Seconds to within 5 % of the target.
-	float turn_error = 15.f; // %, share of a new target's turn the aim starts short of it.
+	float aim_settle_time = .45f; // Seconds to within 5 % of a turn, with no turn error.
+	float turn_error = 15.f; // %, share of a turn the aim starts short of; decays over the settle time.
 	bool raise = true; // Raise and ADS time; the weapon's own aim blend time.
 	float sprint_exit_time = .48f; // Seconds.
 	bool recoil = true;

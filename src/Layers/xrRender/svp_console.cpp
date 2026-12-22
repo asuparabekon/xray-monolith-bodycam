@@ -8,9 +8,30 @@
 #include "../../xrEngine/device.h"
 #include "../../xrEngine/svp_console_policy.h"
 
-int scope_svp_enabled = 0; // true PiP scope mode with zero off and positive inputs objective
+int scope_svp_enabled = 0; // effective true PiP mode: r__svpscope while the PiP lens shaders are installed, else 0
+static int svp_scope_requested = 0; // r__svpscope as set, the value user.ltx keeps
+bool svp_lens_shaders_installed = true; // until the renderer looks in the shader folder
+
+// every PiP reader follows scope_svp_enabled, so missing lens shaders leave the stock route alone
+static void svp_scope_mode_apply()
+{
+	const int mode = svp_lens_shaders_installed ? svp_scope_requested : 0;
+	if (mode == scope_svp_enabled)
+		return;
+	scope_svp_enabled = mode;
+	Device.m_SecondViewport.SetOpticScopeMode(static_cast<u8>(mode));
+}
+
+void svp_set_lens_shaders_installed(bool installed)
+{
+	if (!installed && svp_lens_shaders_installed)
+		Msg("* [SVP] PiP lens shaders not installed, true PiP off (stock scope route)");
+	svp_lens_shaders_installed = installed;
+	svp_scope_mode_apply();
+}
 // SVP perf diagnostics: throttled log of [SVP-RES] over-render ratio + [SVP-ALLOC] target size while scoped, 0 = off
 int ps_r__svp_diag = 0;
+bool g_svp_scope_upscaled = false;
 // svp optics diagnostics, 1 = throttled [SVPCOP]/[SVP-HUD]/[SVP-BARREL], 2 = adds the per-frame [SVP-AIM] reticle-vs-screen-center delta
 int ps_r__svp_cop_diag = 0;
 float ps_r__svp_reference_ghosts = 1.f;
@@ -28,7 +49,7 @@ extern int ps_scope_vslr_smooth;
 extern int ps_scope_vslr_move_interval;
 extern int ps_scope_vslr_cost;
 extern float ps_scope_vslr_indirect;
-int ps_r__scope_glass = 1; // route configured materials when resources are created; reload required after changing
+int ps_r__scope_glass = 1; // DrawShader routes glass meshes to the glass material while on; read at draw time
 int ps_r__scope_glass_debug = 0; // log each configured scope-glass material route during resource creation
 float ps_r__svp_lens_environment = 1.f;
 float ps_r__svp_lens_environment_ads = .25f;
@@ -152,18 +173,22 @@ public:
 		}
 
 		const int canonical = requested ? 2 : 0;
-		const int previous = *value;
-		if (canonical == previous)
+		if (canonical && !svp_lens_shaders_installed)
+			Msg("* [SVP] PiP lens shaders not installed, true PiP stays off");
+		if (canonical == svp_scope_requested)
 		{
 			if (requested != canonical)
-				Msg("[SVP-CONFIG] requested=%d mode=%d state=unchanged", requested, canonical);
+				Msg("[SVP-CONFIG] requested=%d mode=%d state=unchanged", requested, *value);
 			return;
 		}
 
-		*value = canonical;
-		Device.m_SecondViewport.SetOpticScopeMode(static_cast<u8>(canonical));
-		Msg("[SVP-CONFIG] requested=%d mode=%d state=invalidated", requested, canonical);
+		svp_scope_requested = canonical;
+		svp_scope_mode_apply();
+		Msg("[SVP-CONFIG] requested=%d mode=%d state=invalidated", requested, *value);
 	}
+
+	// keep the chosen mode when the lens shaders are missing for a session
+	void Save(IWriter* F) override { F->w_printf("%s %d\r\n", cName, svp_scope_requested); }
 };
 
 void svp_console_init()
@@ -171,8 +196,8 @@ void svp_console_init()
 #if defined(USE_DX11)
 	// Keep the shared default off for other renderers
 	// DX11 starts in objective true PiP unless user config disables it
-	scope_svp_enabled = 2;
-	Device.m_SecondViewport.SetOpticScopeMode(2);
+	svp_scope_requested = 2;
+	svp_scope_mode_apply();
 	CMD4(CCC_SvpScopeMode, "r__svpscope", &scope_svp_enabled, 0, 2);
 	CMD4(CCC_Integer, "r__svp_diag", &ps_r__svp_diag, 0, 1); // SVP perf diagnostics log (0 = off)
 	CMD4(CCC_Integer, "r__svp_reference_native_compare", &ps_r__svp_reference_native_compare, 0, 1);

@@ -146,6 +146,7 @@ public:
 		u32 bLandscape : 1;
 		u32 isLandscape : 1;
 		u32 isWater : 1;
+        u32 afterUpscaling : 1;
 
 		// pip widened to 4 bits (reflex sights use ==10, non-lens late-pass meshes ==11)
 		u32 iScopeLense : 4; //  Redotix99: for 3D Shader Based Scopes

@@ -302,24 +302,12 @@ void CRenderTarget::phase_scope_reference_weapon_dof()
 	scope_reference_weapon_dof_frame = Device.dwFrame;
 }
 
-// UPSCALER: the finished capture into the scope's image size; the filters and the composite read the result
-void CRenderTarget::phase_scope_reference_upscale()
-{
-	scope_reference_upscaled_frame = u32(-1);
-	if (!Upscaler::ScopeEnabled())
-		return;
-	svp_reference_target(rt_scope_reference_upscaled, "$user$svp_reference_upscaled", PostWidth, PostHeight, D3DFMT_A16B16G16R16F, true);
-	Upscaler::EvaluateScope(*this, scope_reference_image()->pSurface, rt_scope_reference_upscaled->pSurface, true);
-	scope_reference_upscaled_frame = Device.dwFrame;
-}
-
 void CRenderTarget::scope_reference_capture_end()
 {
 	const auto& p = RImplementation.TargetMain->scope_reference_packet;
 	scope_reference_raw_frame = Device.dwFrame;
 	scope_reference_raw_stamp = p.Stamp();
 	phase_scope_reference_weapon_dof();
-	phase_scope_reference_upscale();
 	phase_scope_reference_filters(scope_reference_image(), p.threshold, p.range, p.contrast);
 	svp_reference_unbind();
 	SetActive(true);
@@ -338,14 +326,6 @@ bool CRenderTarget::phase_scope_reference_ocular()
 		vp.svp_camera_frame != Device.dwFrame || vp.svp_camera_session != p.session || vp.svp_lens_frame != Device.dwFrame)
 		return false;
 	EnsureScopeShaders();
-	// UPSCALER: before the upscale the scene's matrices carry its jitter; the image is drawn without it, as
-	// the late reticle and the glass shading read it. SetActive below restores the scene's matrices.
-	if (Upscaler::Enabled() && !upscaler_post)
-	{
-		Device.mProjectHud = Device.matrices[0].mProjectHud;
-		Device.mFullTransformHud.mul(Device.mProjectHud, Device.mViewHud);
-	}
-
 	svp_reference_unbind();
 	svp_reference_target(rt_scope_reference_ocular, "$user$svp_reference_ocular", PostWidth, PostHeight);
 	const float transparent[4] = { 0, 0, 0, 0 };

@@ -90,14 +90,13 @@ controller per physics step (`[F7-PHYS]`, `mp=1` while the feature is on).
 
 ### Sprint Transition gun bob
 
-From the entry decision (about 0.1 s after the press) until the hand-off, a
+From the entry decision (on the first frame of the start) until the hand-off, a
 weapon without its own run-to-sprint clip bobs on the native footstep
 schedule. The bob is sized by the Reference step cycle at the current speed:
 translation, a depth push, and pitch, yaw and roll about the grip (fixed
 ratios in `classic_sprint_bob.h`). It fades in over half a step and out over
-one step, and resets on a mode or camera change. A start that completes in
-the first 0.1 s gets no bob. A weapon switched in during the start makes its
-own entry decision.
+one step, and resets on a mode or camera change. A weapon switched in during
+the start makes its own entry decision.
 
 ### Per-action regrip
 
@@ -125,11 +124,11 @@ own switch and works with the others and every player feature off.
 
 | Rule | Switch | What it does | Match Player takes |
 | --- | --- | --- | --- |
-| Aim settle | `npc_aim_settle_enable` | The aim follows the sight target with a critically damped spring that comes within 5 % in the settle time (`npc_aim_settle_time`, 0.45 s), capped by the head's turn speed. A new target starts the aim short by `npc_turn_error` (15 %) of the turn. The first shots after a turn miss and walk onto the target. Replaces the engine's fine-aim slowdown (`ai_aim_min_speed`, `ai_aim_min_angle`, `ai_aim_max_angle`), so GAMMA's hardcore AI aim no longer locks on. | Camera Decoupling's hip follow: ln 20 / (follow speed × damping) |
-| Raise and ADS time | `npc_raise_enable` | The first shot waits for the weapon's aim blend time (`zoom_rotate_time` with its attachments) after a new target, a reload and a run; after a run also the sprint-to-fire time (`npc_sprint_exit_time`, 0.48 s). An NPC does not fire while it runs. | Sprint Transition's exit time |
+| Aim settle | `npc_aim_settle_enable` | The aim turns to the head's target with a critically damped spring, capped by the head's turn speed; with no turn error it comes within 5 % of a turn in the settle time (`npc_aim_settle_time`, 0.45 s). Each turn starts it short by `npc_turn_error` (15 %) of the turn, and the shortfall decays with the same spring (at 15 %, within 5 % of the turn after 1.2 settle times). While the NPC looks at an enemy it sees, the enemy's bearing change carries the aim along, so a moving enemy is tracked without lag. Without an enemy the aim follows the head, so idle NPCs look as stock and the aim eases back to the head after an enemy is lost. The first shots after a turn miss and walk onto the target. It replaces the engine's fine-aim slowdown (`select_speed` with `ai_aim_min_speed`, `ai_aim_min_angle`, `ai_aim_max_angle`, which GAMMA's hardcore AI aim tunes) for the shots (sniper fire mode included), the fire gate, the line-of-fire and ally check and the visible aim, so a fast lock-on cannot reach them; the head and vision keep the engine's turn. | Camera Decoupling's hip follow: ln 20 / (follow speed × damping) |
+| Raise and ADS time | `npc_raise_enable` | The first shot waits for the weapon's aim blend time (`zoom_rotate_time` with its attachments) after a new target, a reload and a run; after a run also the sprint-to-fire time (`npc_sprint_exit_time`, 0.48 s). After a new target it adds to the reaction delay. An NPC does not fire while it runs. | Sprint Transition's exit time |
 | Recoil | `npc_recoil_enable` | Each shot kicks the aim with the Reference controller recoil (the character recoil asset), scaled by the weapon's recoil family scale and `npc_recoil_strength` (30 %). During a burst the NPC pulls against the kick as a player pulls the mouse, at the rate the recoil recovers after a burst (the asset's damping, 15/s) over the rank factor, so a burst climbs a little and then holds: an experienced NPC holds an SMG burst fired down the sights about 0.2 deg above its aim, a novice 0.3 deg, a veteran 0.13 deg. After the burst the rest recovers. The engine's NPC shot recoil is skipped for that shot. | Reference recoil's hip or ADS intensity |
 | Movement-linked spread | `npc_movement_spread_enable` | Speeding up, stopping (the Movement-linked handling spring on the NPC's measured velocity, over a 0.5 m lever) and turning (0.02 s of the head's turn rate) add to the spread. GAMMA's stance spread (`disp_*`) stays. | — |
-| Reaction delay | `npc_reaction_enable` | The first aimed shot at a new target waits `npc_reaction_time` (0.25 s). | — |
+| Reaction delay | `npc_reaction_enable` | The first aimed shot at a new target waits `npc_reaction_time` (0.25 s), plus the raise time when Raise and ADS time is on. Both are counted from when the target is acquired. | — |
 
 Under Match Player (`npc_match_player`, on) a rule takes the player feature's
 settings while that feature is on, and its own value while it is off. Strength
@@ -140,9 +139,9 @@ times and errors and a legend 0.75 times. GAMMA's rank and accuracy settings
 and the `CAI_Stalker__GetWeaponAccuracy` script hook still apply on top.
 Scripted fire (`set_item` fire orders) skips the fire gate but keeps the aim,
 recoil and spread rules. The aim settle and recoil move the NPC's visible aim
-(head, shoulders, spine, weapon) and its shots, not the head angles the AI
-sees, picks sight targets and turns its body with, so the AI decides as it
-would without the rules.
+(head, shoulders, spine, weapon), its shots and the fire checks that must
+agree with them (fire angle, line of fire, allies in the way), not the head
+angles the AI sees, picks sight targets and turns its body with.
 
 The work is C++ per NPC: one spring step per frame, a few multiply-adds per
 shot. With `npc_enable` off each hook is one branch and NPCs behave as before.

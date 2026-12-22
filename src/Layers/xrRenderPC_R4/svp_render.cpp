@@ -5,7 +5,6 @@
 #include "svp_stats.h"
 #include "svp_target.h"
 #include "../xrRender/SkeletonX.h"
-#include "upscaler/upscaler.h"
 
 namespace
 {
@@ -108,8 +107,8 @@ void CRender::renderViewports(BOOL bSUN)
 				ps_dev_param_7.z, ps_dev_param_7.w);
 		}
 	}
-	if (Device.true_pip_on || Upscaler::Enabled())
-		TargetMain->SetActive(Upscaler::Enabled()); // UPSCALER: the last frame ended in the display-size post stage
+	if (Device.true_pip_on)
+		TargetMain->SetActive();
 	svp_stats::section_begin(svp_stats::SEC_MAIN_GBUFFER);
 	const u32 gbuffer_frame = Device.dwFrame; // grass builds its instance spans once per frame for both gbuffers
 	const bool main_kept_graph = svp;

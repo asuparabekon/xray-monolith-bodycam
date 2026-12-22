@@ -14,8 +14,9 @@ separate MO2 mod.
 The grass optimisation, once its own package (`xray-monolith-bodycam-grass-optimisation-patch`), is an
 option of the Bodycam GAMMA Patch's installer.
 
-The core zip holds `bin\` (exe, pdb, Steam Audio's `phonon.dll` for `snd_steam_audio` and NVIDIA's
-`nvngx_dlss.dll` for `r__upscaler`),
+The core zip holds `bin\` (exe, pdb, Steam Audio's `phonon.dll` for `snd_steam_audio`, NVIDIA's
+`sl.interposer.dll`, and `bin\streamline\` with the Streamline plugins and `nvngx_dlss.dll` for
+`ssfx_upscaler dlss`; docs/UPSCALER.md),
 `db\mods\00_modded_exes_gamedata.db0`, `README.md`, `License.txt`, `THIRD-PARTY-NOTICES.txt`,
 `docs/DISTRIBUTION.md` and a `BUILD-MANIFEST.txt` with the sha256 of each file and the repo commit.
 The mod zip, built as `Bodycam GAMMA Patch <version>.zip` and published as

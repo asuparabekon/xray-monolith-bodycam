@@ -270,6 +270,7 @@ public:
 		eSubstateReloadInProcess,
 		eSubstateReloadEnd,
 		eSubstateReloadInProcessEmptyEnd,
+		eSubstateReloadUnjam,
 	};
 
 	enum
@@ -660,6 +661,13 @@ public:
 			);
 		}
 	}
+
+	IC LPCSTR GetScopeAliveDetector() const
+	{
+		return *m_zoom_params.m_sUseBinocularVision;
+	}
+
+	void SetScopeAliveDetector(LPCSTR s);
 
 	void SetFlameParticles(LPCSTR s)
 	{

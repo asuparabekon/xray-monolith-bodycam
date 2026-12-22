@@ -29,35 +29,52 @@ inline double WrapRadians(double angle)
 	return std::remainder(angle, kTwoPi);
 }
 
-// x yaw, y pitch, radians.
+// x yaw, y pitch, radians. target: the head target last frame.
 struct AimState
 {
 	bool active = false;
+	Classic::Vec3 target;
 	Classic::HandlingSpring aim, short_by;
 };
 
-// Moves the aim after the engine's head and returns it. The aim trails the head with the settle spring, as
-// Camera Decoupling's gun trails the camera, and never turns faster than max_speed (rad/s), so it is never
-// closer to the target than the engine's own head. It also stays short of the head by turn_error times the
-// head's remaining turn to its target; that shortfall follows with the same spring, so the error is largest
-// during and right after a turn and decays over the settle time once the head has arrived.
-inline Classic::Vec3 UpdateAim(
-	AimState& state, Classic::Vec3 head, Classic::Vec3 target, double settle_time, double turn_error, double max_speed, double dt)
+// Moves the aim toward the engine's head target and returns it; it replaces the engine's fine-aim slowdown
+// (select_speed) for the shot and the pose.
+// - `motion` is how far the target itself moved this frame (the enemy's bearing change seen from the eye, continuous
+//   even when the head target follows it in steps): the aim moves with it, so a moving target is tracked without
+//   lag. It is capped at the head speed, so a jumpy bearing (an enemy right above) cannot fling the aim.
+// - The rest of the target's move is a turn: the aim turns with the settle spring, as Camera Decoupling's gun follows
+//   the camera, and with no turn error comes within 5 % of a turn in settle_time. A turn also puts the aim short of
+//   the target by turn_error of it; the shortfall decays with the same spring, so it is largest right after a turn
+//   and gone about a settle time later (at 15 %, within 5 % of the turn after 1.2 settle times). The shortfall comes
+//   from the target alone, never from the aim, so the aim converges for any turn_error; above 1 it would turn the
+//   aim away from the target, so it is capped there (the aim then waits for the shortfall to decay).
+// The aim never turns faster than max_speed (rad/s, the head's own turn speed), so it is never closer to the target
+// than a head turning at full speed without fine-aim. `start` is where the aim begins (its first turn is from there).
+inline Classic::Vec3 UpdateAim(AimState& state, Classic::Vec3 start, Classic::Vec3 target, Classic::Vec3 motion,
+	double settle_time, double turn_error, double max_speed, double dt)
 {
 	if (!state.active)
 	{
 		state.active = true;
-		state.aim = { head, {} };
+		state.aim = { start, {} };
+		state.target = start;
 		state.short_by = {};
 	}
 	const double rate = kSettleTimeConstants / std::max(settle_time, kMinSettleTime);
-	// The head unwrapped next to the aim, so a turn through +-pi takes the short way.
-	const Classic::Vec3 at{ state.aim.value.x + WrapRadians(head.x - state.aim.value.x),
-		state.aim.value.y + WrapRadians(head.y - state.aim.value.y), 0 };
-	const Classic::Vec3 remaining{ WrapRadians(target.x - head.x), WrapRadians(target.y - head.y), 0 };
-	Classic::Follow(state.short_by, Classic::Scale(remaining, turn_error), rate, dt);
+	const double share = std::clamp(turn_error, 0., 1.);
+	// Angles unwrapped next to the aim, so a turn through +-pi takes the short way.
+	motion = { WrapRadians(motion.x), WrapRadians(motion.y), 0 };
+	const double motion_by = Classic::Length(motion);
+	if (motion_by > max_speed * dt)
+		motion = Classic::Scale(motion, max_speed * dt / motion_by);
+	const Classic::Vec3 moved{ WrapRadians(target.x - state.target.x), WrapRadians(target.y - state.target.y), 0 };
+	state.target = target;
+	state.short_by.value = Classic::Add(state.short_by.value, Classic::Scale(Classic::Sub(moved, motion), share));
+	Classic::Follow(state.short_by, {}, rate, dt);
 	const Classic::Vec3 from = state.aim.value;
-	Classic::Follow(state.aim, Classic::Sub(at, state.short_by.value), rate, dt);
+	state.aim.value = Classic::Add(from, motion);
+	const Classic::Vec3 remaining{ WrapRadians(target.x - state.aim.value.x), WrapRadians(target.y - state.aim.value.y), 0 };
+	Classic::Follow(state.aim, Classic::Add(state.aim.value, Classic::Sub(remaining, state.short_by.value)), rate, dt);
 	const double step = Classic::Length(Classic::Sub(state.aim.value, from));
 	const double cap = max_speed * dt;
 	if (step > cap)

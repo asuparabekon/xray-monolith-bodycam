@@ -173,6 +173,8 @@ void CRender::sun_cascades_record_async(BOOL bSUN)
 		sun_cascade_prepare(i);
 		sun::cascade& cascade = m_sun_cascades[i];
 		sun_cascade_has_casters(cascade, s_sun_async.deferred[i], s_sun_async.forward[i]);
+		if (m_sun_skip[i])
+			s_sun_async.deferred[i] = s_sun_async.forward[i] = false; // delayed: its graph was not traversed
 		// lighting smoothing runs once per object per frame and ray casts on the first call: here, not on the worker
 		for (auto& queue : cascade.GMCascade.RGraph.mapDynamicPasses[0])
 			for (auto& packet : queue)
@@ -207,9 +209,9 @@ void CRender::sun_cascade_casters(u32 cascade_ind, bool clear_graph, CRenderTarg
 {
 	sun::cascade& cascade = m_sun_cascades[cascade_ind];
 	if (recording_target)
-		recording_target->phase_smap_direct_record();
+		recording_target->phase_smap_direct_record(cascade_ind);
 	else
-		Target->phase_smap_direct((light*)Lights.sun_adapted._get(), SE_SUN_FAR);
+		Target->phase_smap_direct((light*)Lights.sun_adapted._get(), cascade_ind);
 	RCache.set_xform_world(Fidentity);
 	RCache.set_xform_view(Fidentity);
 	RCache.set_xform_project(cascade.xform);
@@ -244,10 +246,11 @@ void CRender::sun_cascade_smap(u32 cascade_ind)
 		return;
 	}
 	// the size and targets phase_smap_direct leaves on the active target, which the passes that follow read
-	Target->u_setrt(Target->rt_smap_surf, NULL, NULL, Target->rt_smap_depth->pZRT);
+	const ref_rt& smap = Target->sun_smap(cascade_ind);
+	Target->u_setrt(Target->rt_smap_surf, NULL, NULL, smap->pZRT);
 	if (verify)
 	{
-		ID3D11Texture2D* depth = (ID3D11Texture2D*)Target->rt_smap_depth->pSurface;
+		ID3D11Texture2D* depth = (ID3D11Texture2D*)smap->pSurface;
 		recorder_verify_depth(depth, 0, cascade_ind);
 		sun_cascade_casters(cascade_ind, true, nullptr);
 		recorder_verify_depth(depth, 1, cascade_ind);
@@ -268,6 +271,13 @@ void CRender::sun_cascade_prepare(u32 cascade_ind)
 	xr_vector<Fplane> cull_planes;
 	Fvector3& cull_COP = cascade.cull_COP;
 	Fmatrix& cull_xform = cascade.cull_xform;
+
+    float smapsize = float(o.smapsize);
+
+#if defined(USE_DX11)
+    if (RImplementation.o.ssfx_core)
+        smapsize = Target->rt_sun_smap_depth[cascade_ind]->dwWidth;
+#endif
 
 	{
 		PROF_EVENT("Render Cascade: Prepass", PROF_CAT(Rendering));
@@ -352,7 +362,7 @@ void CRender::sun_cascade_prepare(u32 cascade_ind)
 																map_size * 0.5f, 0.1, dist + map_size);
 
 			// build viewport xform
-			float view_dim = float(o.smapsize);
+            float view_dim = smapsize;
 			Fmatrix m_viewport = {
 				view_dim / 2.f, 0.0f, 0.0f, 0.0f,
 				0.0f, -view_dim / 2.f, 0.0f, 0.0f,
@@ -452,7 +462,7 @@ void CRender::sun_cascade_prepare(u32 cascade_ind)
 
 			cascade.xform = cull_xform;
 
-			s32 limit = o.smapsize - 1;
+			s32 limit = smapsize - 1;
 			fuckingsun->X.D.minX = 0;
 			fuckingsun->X.D.maxX = limit;
 			fuckingsun->X.D.minY = 0;
@@ -462,6 +472,23 @@ void CRender::sun_cascade_prepare(u32 cascade_ind)
 			FPU::m24r();
 		}
 	}
+
+#if defined(USE_DX11)
+	// ssfx_cascades_delay: a delayed cascade keeps its map and is sampled with the matrix it was drawn with
+	m_sun_skip[cascade_ind] = false;
+	if (RImplementation.o.ssfx_core)
+	{
+		if (Device.dwFrame <= m_sun_frame[cascade_ind])
+			m_sun_skip[cascade_ind] = true;
+		else
+		{
+			m_sun_frame[cascade_ind] = Device.dwFrame + ps_ssfx_sun_delay[cascade_ind];
+			m_sun_savematrix[cascade_ind] = cull_xform;
+		}
+	}
+	if (m_sun_skip[cascade_ind])
+		return;
+#endif
 
 	// Begin SMAP-render
     {
@@ -491,9 +518,13 @@ void CRender::sun_cascade_draw(u32 cascade_ind)
         PROF_EVENT("Render Cascade: SMAP Finalize", PROF_CAT(Rendering));
 
         fuckingsun->X.D.combine = cull_xform;
-
-        // Render shadow-map
+        // Render shadow-map; a delayed cascade (ssfx_cascades_delay) keeps its map and the matrix it was drawn with
         //. !!! We should clip based on shrinked frustum (again)
+#if defined(USE_DX11)
+        if (m_sun_skip[cascade_ind])
+            fuckingsun->X.D.combine = m_sun_savematrix[cascade_ind];
+        else
+#endif
         {
             bool bDeffered_Shadows, bForward_Shadows;
 #if defined(USE_DX11)
@@ -502,7 +533,12 @@ void CRender::sun_cascade_draw(u32 cascade_ind)
             else
 #endif
                 sun_cascade_has_casters(cascade, bDeffered_Shadows, bForward_Shadows);
+            const bool bGrassShadows = Details && Details->dtSlots && psDeviceFlags2.test(rsGrassShadow) && cascade_ind < ps_ssfx_grass_shadows.x;
+#if RENDER==R_R2
+            if (bDeffered_Shadows || bForward_Shadows || bGrassShadows)
+#else
             if (bDeffered_Shadows || bForward_Shadows)
+#endif
             {
 #if defined(USE_DX10) || defined(USE_DX11)
                 PIX_EVENT(SE_SUN_SMAP);
@@ -511,7 +547,7 @@ void CRender::sun_cascade_draw(u32 cascade_ind)
                 sun_cascade_smap(cascade_ind);
                 sun_sub_end(SUN_SUB_SMAP);
 
-                if (psDeviceFlags2.test(rsGrassShadow) && cascade_ind <= ps_ssfx_grass_shadows.x)
+                if (bGrassShadows)
                 {
 #if defined(USE_DX10) || defined(USE_DX11)
                     PIX_EVENT(SE_SUN_SMAP_GRASS);

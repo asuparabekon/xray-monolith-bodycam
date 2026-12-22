@@ -40,13 +40,6 @@ void CRenderDevice::UpdateFrameCameraDimensions()
 void CRenderDevice::_SetupStates()
 {
 	// General Render States
-	mView.identity();
-	mProject.identity();
-	mFullTransform.identity();
-	vCameraPosition.set(0, 0, 0);
-	vCameraDirection.set(0, 0, 1);
-	vCameraTop.set(0, 1, 0);
-	vCameraRight.set(1, 0, 0);
 
 	m_pRender->SetupStates();
 
@@ -127,6 +120,15 @@ void CRenderDevice::_Create(LPCSTR shName)
 
 	// after creation
 	b_is_Ready = TRUE;
+	// The camera starts at the origin once. A reset (vid_restart) keeps it: scripts can reset mid-frame, after
+	// the camera was applied, and the rest of that frame (F8 HUD eye, frame_camera, Lua) must see the real one.
+	mView.identity();
+	mProject.identity();
+	mFullTransform.identity();
+	vCameraPosition.set(0, 0, 0);
+	vCameraDirection.set(0, 0, 1);
+	vCameraTop.set(0, 1, 0);
+	vCameraRight.set(1, 0, 0);
 	{
 		PERF_SCOPE("boot_render_states", "SetupStates");
 		_SetupStates();
@@ -254,6 +256,11 @@ PROTECT_API void CRenderDevice::Create()
 	UpdateFrameCameraDimensions();
 	frame_camera.fov = fFOV;
 	frame_camera.aspect = fASPECT;
+
+    Target_Width = dwWidth;
+    Target_Height = dwHeight;
+
+    Device_CalcUpscaling();
 
 	DisableProcessWindowsGhosting();
 

@@ -93,13 +93,13 @@ public:
 	enum MaxTextures
 	{
 		//	Actually these values are 128
-		mtMaxPixelShaderTextures = 16,
+		mtMaxPixelShaderTextures = 128,
 		mtMaxVertexShaderTextures = 4,
 		mtMaxGeometryShaderTextures = 16,
 #	ifdef USE_DX11
 		mtMaxHullShaderTextures = 16,
 		mtMaxDomainShaderTextures = 16,
-		mtMaxComputeShaderTextures = 16,
+		mtMaxComputeShaderTextures = 128,
 #	endif
 	};
 
@@ -161,7 +161,7 @@ public:
 	DWORD dummy0; //	Padding to avoid warning	
 	DWORD dummy1; //	Padding to avoid warning	
 	DWORD dummy2; //	Padding to avoid warning	
-#endif
+#endif    
 private:
 	// Render-targets
 	ID3DRenderTargetView* pRT[4];
@@ -231,6 +231,7 @@ private:
 
 	// Lists-expanded
 	CTexture* textures_ps [mtMaxPixelShaderTextures]; // stages
+	u32 textures_ps_used; // pixel stages from here up are empty
 	//CTexture*						textures_vs	[5	];	// dmap + 4 vs
 	CTexture* textures_vs [mtMaxVertexShaderTextures]; // 4 vs
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -239,6 +240,7 @@ private:
 	CTexture* textures_hs [mtMaxHullShaderTextures]; // 4 vs
 	CTexture* textures_ds [mtMaxDomainShaderTextures]; // 4 vs
 	CTexture* textures_cs [mtMaxComputeShaderTextures]; // 4 vs
+	u32 textures_cs_used; // compute stages from here up are empty
 #	endif
 #endif	//	USE_DX10
 #ifdef _EDITOR
@@ -266,7 +268,7 @@ public:
 		u32 xforms;
 		u32 target_rt;
 		u32 target_zb;
-
+        
 		R_statistics r;
 	} stat;
 
@@ -495,6 +497,7 @@ public:
 	ICF void RenderInstancedIndirect(D3DPRIMITIVETYPE T, ID3D11Buffer* args, u32 offset);
 	ICF void RenderInstancedUAV(
 		D3DPRIMITIVETYPE T, u32 baseV, u32 countV, u32 startI, u32 PC, u32 instances, u32 slot, ID3D11UnorderedAccessView* uav);
+    ICF void RenderInstancedIndexed(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instanceCount, u32 startInstanceLocation);
 	ICF void Compute(UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ);
 	ICF void ComputeIndirect(ID3D11Buffer* args, UINT offset);
 #endif

@@ -5,7 +5,7 @@
 #include "svp_target_size.h"
 #include "svp_stats.h"
 #include "svp_optics.h"
-#include "upscaler/upscaler.h"
+#include "NGXWrapper.h"
 #include "../../xrEngine/igame_persistent.h"
 
 extern float ps_r__svp_adaptive_res;
@@ -17,7 +17,7 @@ svp::TargetSettings target_settings()
 	return { svp_flat_window(), ps_r__svp_adaptive_res };
 }
 
-// half the main view's display height per side; UPSCALER: Device.dwHeight is the render size during the main scene
+// half the main view's display height per side
 svp::TargetFrame target_frame()
 {
 	const u32 display = RImplementation.TargetMain->PostHeight;
@@ -32,11 +32,18 @@ void CRender::EnsureTargetSVP()
 	PERF_SCOPE("svp_target_prepare", "EnsureTargetSVP", Device.dwFrame);
 	if (TargetMain)
 		TargetMain->EnsureScopeShaders(); // pip load the lens glue shaders on first aim (idempotent)
-	// the lens's image size; UPSCALER: the image keeps the size the scope's DLSS was created for and the scene renders
-	// the lens's size below it, so a new lens only resizes the scene targets
+	// the lens's image size
 	const auto lens = svp::Size(target_settings(), target_frame());
-	u32 svp_w, svp_h, image_w, image_h;
-	Upscaler::ConfigureScope(lens.width, lens.height, svp_w, svp_h, image_w, image_h);
+	const u32 image_w = lens.width, image_h = lens.height;
+	// with the main view on DLSS the scope view gets its own instance and renders at the same scale; when DLSS
+	// cannot take this image size the scope view renders at it natively
+	bool upscaled = o.ssfx_core && !o.dx10_msaa && ps_ssfx_upscaler == Device.Upscalers::DLSS &&
+		g_SLWrapper.SL_DLSS_Available() && svp_lens_shaders_present();
+	g_SLWrapper.SL_DLSS_ConfigureScope(upscaled ? image_w : 0, upscaled ? image_h : 0);
+	upscaled = upscaled && g_SLWrapper.SL_DLSS_ScopeConfigured(image_w, image_h);
+	const float scale = upscaled ? Device.Current_RenderScale : 1.f;
+	const u32 svp_w = _max(1u, u32(image_w * scale)), svp_h = _max(1u, u32(image_h * scale));
+	g_svp_scope_upscaled = upscaled;
 	if (TargetSVP && TargetSVP->Width == svp_w && TargetSVP->Height == svp_h && TargetSVP->PostWidth == image_w &&
 		TargetSVP->PostHeight == image_h)
 		return;
@@ -65,6 +72,8 @@ void CRender::EnsureTargetSVP()
 	{
 		Msg("! [SVP-ALLOC] SVP target creation FAILED (out of VRAM?), scope pass disabled");
 		xr_delete(TargetSVP);
+		g_SLWrapper.SL_DLSS_ConfigureScope(0, 0);
+		g_svp_scope_upscaled = false;
 		return;
 	}
 	// the resized targets hold no image yet: the temporal passes start over as after a new target
@@ -188,6 +197,7 @@ void CRender::ResetSVPHistory()
 		TargetMain->m_taa_seed_history = true;
 	if (TargetSVP)
 		TargetSVP->m_taa_seed_history = true;
+	g_SLWrapper.SL_DLSS_ResetScope();
 
 	if (TargetSVP)
 	{
@@ -252,17 +262,14 @@ void CRenderTarget::RemapTextures()
 void CRenderTarget::SetActive(bool force)
 {
 	const bool isMain = this == RImplementation.TargetMain;
-	// UPSCALER: the view is in its render-size scene stage or, after the upscale, its display-size post stage
-	const bool post = Upscaler::Activate(*this, isMain);
-	const u32 width = post ? PostWidth : Width;
-	const u32 height = post ? PostHeight : Height;
+	const u32 width = Width;
+	const u32 height = Height;
 	if (isMain)
 	{
 		// main restores from the persistent swapchain RTV/DSV, not HW.pBaseRT, which SetActive
 		// clobbers per target so re-reading it would capture the SVP RT and freeze the screen
-		// UPSCALER: an upscaled scene has its own base targets
-		baseRT = rt_baseRT && !post ? rt_baseRT->pRT : HW.secret_pBaseRT;
-		baseZB = rt_baseZB && !post ? rt_baseZB->pZRT : HW.secret_pBaseZB;
+		baseRT = HW.secret_pBaseRT;
+		baseZB = HW.secret_pBaseZB;
 	}
 	HW.pBaseRT = baseRT;
 	HW.pBaseZB = baseZB;
@@ -275,15 +282,11 @@ void CRenderTarget::SetActive(bool force)
 
 	const u32 view = isMain ? 0 : 1;
 	auto m = Device.matrices[view];
-	if (!post)
-		Upscaler::Jitter(view, m.mProject, m.mProjectHud);
 	if (g_pGamePersistent)
 	{
 		g_pGamePersistent->m_pGShaderConstants->hud_params.w = !isMain;
 		Device.m_SecondViewport.m_render_pass_is_svp = !isMain;
 		RImplementation.SetMatrices(m.mView, m.mProject, m.mProjectHud);
-		if (!post)
-			Upscaler::ApplyPreviousJitter(view);
 		if (isMain) // F8: the main HUD transform pairs with HUD-frame matrices
 			Device.mFullTransformHud.mul(Device.mProjectHud, Device.mViewHud);
 	}
@@ -293,6 +296,11 @@ void CRenderTarget::SetActive(bool force)
 
 	Device.dwWidth = width;
 	Device.dwHeight = height;
+	// SSS 24 reads the active view's render (Real) and upscaled (Target) sizes from these globals
+	Device.Real_Width = width;
+	Device.Real_Height = height;
+	Device.Target_Width = PostWidth;
+	Device.Target_Height = PostHeight;
 	Device.fASPECT = (float)height / (float)width;
 	Device.fWidth_2 = width >> 1;
 	Device.fHeight_2 = height >> 1;

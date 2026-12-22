@@ -111,6 +111,8 @@ void CRenderTarget::reticle_glow_create()
 	rt_reticle_glow_quad.create("$user$reticle_glow_quad", (PostWidth + 3) / 4, (PostHeight + 3) / 4, D3DFMT_A8R8G8B8);
 	static CBlender_reticle_glow_mask mask;
 	s_reticle_glow_mask.create(&mask, "reticle_glow_mask");
+	if (!svp_lens_shaders_installed)
+		return; // the tube illumination below is PiP-only
 	rt_tube_source.create("$user$tube_source", 1, 1, D3DFMT_A16B16G16R16F);
 	t_tube_reticle.create("$user$tube_reticle");
 	s_tube_illumination.create(&tube_illumination_blender(), "tube_illumination");
@@ -314,7 +316,7 @@ C3DSSReticleGlow::~C3DSSReticleGlow()
 void CRenderTarget::render_3DSS_reticles()
 {
 	auto& G = RImplementation.GMBase.RGraph;
-	u_setrt(RImplementation.Target->rt_Generic_0, RImplementation.Target->rt_Position, 0, HW.pBaseZB);
+	u_setrt(late_image(), late_position(), 0, late_depth());
 	RCache.set_CullMode(CULL_CCW);
 	RCache.set_Stencil(FALSE);
 	RCache.set_ColorWriteEnable();
@@ -328,9 +330,10 @@ void CRenderTarget::render_3DSS_reticles()
 		RImplementation.GMBase.r_dsgraph_render_ReflexSorted();
 	}
 
-	CopyTextureSurface(rt_Generic_2->pTexture._get(), RImplementation.Target->rt_Position->pTexture._get());
+	if (!RImplementation.o.ssfx_core) // under SSS the lens reads the packed upscaled position (late_bind)
+		CopyTextureSurface(rt_Generic_2->pTexture._get(), RImplementation.Target->rt_Position->pTexture._get());
 
-	CopyTextureSurface(rt_Generic_temp->pTexture._get(), rt_Generic_0->pTexture._get());
+	CopyTextureSurface(rt_Generic_temp->pTexture._get(), late_image()->pTexture._get());
 
 	if (reflex_glow && !G.mapScopeHUDSorted.empty())
 	{
@@ -343,15 +346,16 @@ void CRenderTarget::render_3DSS_reticles()
 		// Required: the lens marks itself in SSS's motion vectors (w = 1, SSS TAA's skip mask, as its PDA screen
 		// does). Without it TAA blends the last frame's reticle in at the wrong place and the reticle smears and
 		// shimmers whenever the sight moves. Slot 1 is free: the lens writes no position. Without SSS motion vectors
-		// the mark goes nowhere.
+		// the mark goes nowhere. Under SSS 24 the lens draws after TAA, so there is nothing to mark.
 		CRenderTarget* T = RImplementation.Target;
-		RCache.set_RT(RImplementation.o.ssfx_motionvectors ? T->rt_ssfx_motion_vectors->pRT : nullptr, 1);
+		const bool mark = RImplementation.o.ssfx_motionvectors && !RImplementation.o.ssfx_core;
+		RCache.set_RT(mark ? T->rt_ssfx_motion_vectors->pRT : nullptr, 1);
 		{
 			C3DSSReticleGlow glow(this, true, true);
 			glow.note(G.mapScopeHUDSorted);
 			RImplementation.render_Reticle();
 		}
-		RCache.set_RT(T->rt_Position->pRT, 1);
+		RCache.set_RT(T->late_position()->pRT, 1);
 	}
 	g_reticle_image_glow = 0.f;
 }
@@ -360,10 +364,11 @@ void CRenderTarget::render_3DSS_reticles()
 // frame when night vision took the reticle (reticle_glow_compose_before_nightvision)
 void CRenderTarget::reticle_glow_compose()
 {
-	tube_illumination_composite(RImplementation.o.dx10_msaa ? rt_Generic : rt_Color, false);
+	ref_rt& frame = RImplementation.o.ssfx_core ? rt_sceneFinal : RImplementation.o.dx10_msaa ? rt_Generic : rt_Color;
+	tube_illumination_composite(frame, false);
 	if (this != RImplementation.TargetMain || reticle_glow_frame != Device.dwFrame || reticle_glow_composed_frame == Device.dwFrame)
 		return;
-	reticle_glow_composite(RImplementation.o.dx10_msaa ? rt_Generic : rt_Color, false);
+	reticle_glow_composite(frame, false);
 }
 
 // Night vision intensifies the reticle's light like the rest of the scene: under it the reticle's light is added
@@ -371,10 +376,10 @@ void CRenderTarget::reticle_glow_compose()
 // instead of over the final frame.
 void CRenderTarget::reticle_glow_compose_before_nightvision()
 {
-	tube_illumination_composite(rt_Generic_0, true);
+	tube_illumination_composite(late_image(), true);
 	if (this != RImplementation.TargetMain || reticle_glow_frame != Device.dwFrame)
 		return;
-	reticle_glow_composite(rt_Generic_0, true);
+	reticle_glow_composite(late_image(), true);
 	reticle_glow_composed_frame = Device.dwFrame;
 }
 

@@ -10,7 +10,7 @@ bool CRenderTarget::svp_nearblur_pass(const ref_rt& destination)
 {
 	// pip near-field defocus replaces the plain copy in the realism mode, an uncoupled display
 	// and a live thermal sensor keep full depth of field so they take the plain copy
-	if (ps_r__svp_near_blur > 0.01f && scope_svp_enabled >= 2 && svp_optic_eye_coupled() && !svp_thermal_overlay_active() && rt_Position &&
+	if (ps_r__svp_near_blur > 0.01f && scope_svp_enabled >= 2 && svp_optic_eye_coupled() && !svp_thermal_overlay_active() && late_position() &&
 		destination->pRT)
 	{
 		EnsureScopeShaders();
@@ -20,24 +20,24 @@ bool CRenderTarget::svp_nearblur_pass(const ref_rt& destination)
 			// pip prefilter the svp color into a mip chain so each sparse ring area-averages its cell
 			if (m_svp_nb_mip_surf)
 			{
-				HW.pContext->CopySubresourceRegion(m_svp_nb_mip_surf, 0, 0, 0, 0, rt_Generic_0->pSurface, 0, nullptr);
+				HW.pContext->CopySubresourceRegion(m_svp_nb_mip_surf, 0, 0, 0, 0, late_image()->pSurface, 0, nullptr);
 				HW.pContext->GenerateMips(m_svp_nb_mip_tex->get_SRView());
 			}
 			{
 				ref_texture t;
 				t.create("$user$svp_nearblur_src");
-				ID3DBaseTexture* src = m_svp_nb_mip_surf ? m_svp_nb_mip_surf : rt_Generic_0->pSurface;
+				ID3DBaseTexture* src = m_svp_nb_mip_surf ? m_svp_nb_mip_surf : late_image()->pSurface;
 				if (!t->surface_is(src))
 					t->surface_set(src);
 			}
 			{
 				ref_texture t;
 				t.create("$user$svp_nearblur_pos");
-				if (!t->surface_is(rt_Position->pSurface))
-					t->surface_set(rt_Position->pSurface);
+				if (!t->surface_is(late_position()->pSurface))
+					t->surface_set(late_position()->pSurface);
 			}
-			const float w = float(Width);
-			const float h = float(Height);
+			const float w = float(PostWidth);
+			const float h = float(PostHeight);
 			Fvector4 nb;
 			// near-field defocus by the real thin-lens CoC of the objective aperture
 			// y = k in px*m (CoC px = k * (1/z - 1/focus))
@@ -93,7 +93,7 @@ bool CRenderTarget::svp_nearblur_pass(const ref_rt& destination)
 				return Offset;
 			};
 			// the tile and gather passes read depth from the packed z copy
-			u_setrt(Width, Height, rt_svp_nb_z->pRT, nullptr, nullptr, nullptr);
+			u_setrt(PostWidth, PostHeight, rt_svp_nb_z->pRT, nullptr, nullptr, nullptr);
 			{
 				const u32 Offset = draw(s_svp_nb_z->E[1], w, h);
 				RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 3, 0, 1);
@@ -118,7 +118,7 @@ bool CRenderTarget::svp_nearblur_pass(const ref_rt& destination)
 					RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 3, 0, 1);
 				}
 			}
-			u_setrt(Width, Height, destination->pRT, nullptr, nullptr, nullptr);
+			u_setrt(PostWidth, PostHeight, destination->pRT, nullptr, nullptr, nullptr);
 			const u32 Offset = draw(s_svp_nearblur->E[1], w, h);
 			// set_c is stateful, screen_res must be the SVP dims for the SV_Position uv
 			RCache.set_c("screen_res", w, h, 1.f / w, 1.f / h);

@@ -18,6 +18,7 @@
 #include "PHMovementControl.h"
 #include "sight_action.h"
 #include "sight_manager.h"
+#include "visual_memory_manager.h"
 #include "stalker_combat_planner.h"
 #include "stalker_decision_space.h"
 #include "stalker_movement_manager_smart_cover.h"
@@ -26,8 +27,12 @@
 #include "../Include/xrRender/Kinematics.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <optional>
+
+// The engine's "head is on the enemy" angle (stalker_combat_action_base.cpp, ai_aim_fire_angle).
+extern float g_ai_aim_fire_angle;
 
 namespace Bodycam
 {
@@ -67,6 +72,11 @@ struct NpcState
 	bool head_known = false;
 	float engine_yaw = 0.f, engine_pitch = 0.f, offset_yaw = 0.f, offset_pitch = 0.f;
 	float turn_rate = 0.f; // rad/s
+	bool aim_settled = false; // The settle aim drives the shot and pose this frame (aim settle on, strength above 0).
+	u32 aim_frame = 0; // Frame of the last aim update.
+	// The selected enemy's bearing from the eye last frame (head angles, radians), for the aim's target motion.
+	u16 bearing_enemy = u16(-1);
+	float bearing_yaw = 0.f, bearing_pitch = 0.f;
 	NpcRules::AimState aim;
 	BodycamReference::ControllerRecoil recoil;
 	Classic::HandlingState handling;
@@ -76,6 +86,9 @@ struct NpcState
 };
 
 xr_map<u16, NpcState> g_npcs;
+// Last frame npc_enable was seen off; an aim last updated before it is stale. Atomic: NpcHandlingActive also runs on
+// the scheduler thread (g_fireParams), so it only stamps the frame and the main thread's NpcAimEnd does the reset.
+std::atomic<u32> g_disabled_frame{ 0 };
 
 // Seconds since a recorded time; a time that never happened is long ago.
 float SecondsSince(u32 now, u32 time)
@@ -175,7 +188,10 @@ void Observe(CAI_Stalker& npc, NpcState& state, u32 now)
 
 bool NpcHandlingActive()
 {
-	return GetConfig().npc.enable;
+	const bool enabled = GetConfig().npc.enable;
+	if (!enabled)
+		g_disabled_frame.store(Device.dwFrame, std::memory_order_relaxed);
+	return enabled;
 }
 
 void NpcAimEnd(CAI_Stalker& npc, const MonsterSpace::SBoneRotation& head, float head_speed, float dt)
@@ -186,7 +202,16 @@ void NpcAimEnd(CAI_Stalker& npc, const MonsterSpace::SBoneRotation& head, float 
 
 	Observe(npc, state, now);
 	CWeapon* weapon = ActiveWeapon(npc);
-	const CEntityAlive* enemy = npc.memory().enemy().selected();
+	if (state.aim_frame <= g_disabled_frame.load(std::memory_order_relaxed))
+	{
+		// First update since npc_enable was switched back on (or ever).
+		state.aim = {};
+		state.bearing_enemy = u16(-1);
+	}
+	state.aim_frame = Device.dwFrame;
+	// The head's own move since last frame.
+	const Classic::Vec3 head_moved{ state.head_known ? angle_normalize_signed(head.current.yaw - state.engine_yaw) : 0.,
+		state.head_known ? angle_normalize_signed(head.current.pitch - state.engine_pitch) : 0., 0 };
 	if (dt > 0.f && state.head_known)
 	{
 		const float yaw_turn = angle_difference(head.current.yaw, state.engine_yaw);
@@ -199,17 +224,49 @@ void NpcAimEnd(CAI_Stalker& npc, const MonsterSpace::SBoneRotation& head, float 
 
 	const float scale = RankScale(npc);
 	float yaw = head.current.yaw, pitch = head.current.pitch;
-	// Aim settle: the aim trails the engine's head with the settle spring, capped by the head's speed. Following
-	// the head, not its target, keeps the engine's own approach (select_speed), so the rule only adds error.
-	if (enemy && settings.aim_settle && scale > 0.f)
+	// Aim settle: the aim turns to the head's target with the settle spring, capped by the head's speed, in place
+	// of the engine's fine-aim approach (select_speed), so a fast engine lock-on cannot reach the shot. With an enemy
+	// it aims at the head's target; without one it follows the head itself, carried by the head's own move, so an
+	// idle NPC's aim is its head (look as stock) and after the enemy is lost the offset eases back to 0 with the
+	// spring, never cut. The aim is never restarted at the head when an enemy is (re)selected: that would take the
+	// engine's lock-on with it.
+	state.aim_settled = false;
+	if (settings.aim_settle && scale > 0.f)
 	{
-		const Classic::Vec3 aim = NpcRules::UpdateAim(state.aim, { head.current.yaw, head.current.pitch, 0 },
-			{ head.target.yaw, head.target.pitch, 0 }, AimSettleTime() * scale, settings.turn_error / 100.f * scale, head_speed, dt);
+		const CEntityAlive* enemy = npc.memory().enemy().selected();
+		Classic::Vec3 target{ head.current.yaw, head.current.pitch, 0 }, motion = head_moved;
+		double turn_error = 0.;
+		if (enemy)
+		{
+			target = { head.target.yaw, head.target.pitch, 0 };
+			turn_error = settings.turn_error / 100.f * scale;
+			motion = {};
+			// The enemy's bearing change seen from the eye (its movement and the NPC's), while the head target is on
+			// it and the NPC sees it: the bearing moves every frame, while the head target follows the AI's memory
+			// of the enemy in steps. A hidden enemy's true position never moves the aim.
+			Fvector centre, line;
+			enemy->Center(centre);
+			float h, p;
+			line.sub(centre, npc.eye_matrix.c).getHP(h, p);
+			const float yaw = -h, pitch = -p;
+			if (state.bearing_enemy == enemy->ID() && angle_difference(yaw, head.target.yaw) <= g_ai_aim_fire_angle &&
+				npc.memory().visual().visible_now(enemy))
+				motion = { angle_normalize_signed(yaw - state.bearing_yaw), angle_normalize_signed(pitch - state.bearing_pitch), 0 };
+			state.bearing_yaw = yaw;
+			state.bearing_pitch = pitch;
+		}
+		state.bearing_enemy = enemy ? enemy->ID() : u16(-1);
+		const Classic::Vec3 aim = NpcRules::UpdateAim(state.aim, { head.current.yaw, head.current.pitch, 0 }, target, motion,
+			AimSettleTime() * scale, turn_error, head_speed, dt);
+		state.aim_settled = true;
 		yaw = float(aim.x);
 		pitch = float(aim.y);
 	}
 	else
+	{
 		state.aim = {};
+		state.bearing_enemy = u16(-1);
+	}
 
 	// Recoil: the controller recoil the Classic player recoil computes and drops moves the NPC's aim. The NPC
 	// pulls against it at the rate the recoil itself recovers after a burst (the asset's damping), over the rank
@@ -247,6 +304,12 @@ void NpcAimEnd(CAI_Stalker& npc, const MonsterSpace::SBoneRotation& head, float 
 	// stays stock. NpcAimDirection adds it where the shot and the aim pose are produced.
 	state.offset_yaw = angle_normalize_signed(yaw - head.current.yaw);
 	state.offset_pitch = angle_normalize_signed(pitch - head.current.pitch);
+}
+
+bool NpcAimSettled(const CAI_Stalker& npc)
+{
+	const auto found = g_npcs.find(npc.ID());
+	return found != g_npcs.end() && found->second.aim_settled;
 }
 
 bool NpcAimOffset(const CAI_Stalker& npc, float& yaw, float& pitch)

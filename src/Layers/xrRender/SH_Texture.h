@@ -155,7 +155,6 @@ public: //	Public class members (must be encapsulated furthur)
 
     u32 dwLastUsedFrame = 0; // frame index of last Apply() call — used for eviction
     bool surface_is(const ID3DBaseTexture* surf) const { return pSurface == surf; }
-	void surface_swap(CTexture& other); // UPSCALER: CRT::swap
     // Set by owners that copy the surface instead of applying it, eviction skips these
     bool bNoEvict = false;
 

@@ -68,7 +68,10 @@ void CStalkerActionCombatBase::fire()
 	float yaw, pitch;
 	direction.getHP(yaw, pitch);
 	const MonsterSpace::SBoneRotation& current_angles = object().movement().head_orientation();
-	if (angle_difference(-yaw, current_angles.current.yaw) > g_ai_aim_fire_angle)
+	float offset_yaw = 0.f, offset_pitch = 0.f;
+	if (Bodycam::NpcHandlingActive()) // Bodycam NPC handling: the fire gate reads the rules' aim, as the shot does
+		Bodycam::NpcAimOffset(object(), offset_yaw, offset_pitch);
+	if (angle_difference(-yaw, current_angles.current.yaw + offset_yaw) > g_ai_aim_fire_angle)
 	{
 		aim_ready();
 		return;

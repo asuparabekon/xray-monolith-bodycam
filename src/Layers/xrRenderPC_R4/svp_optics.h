@@ -14,6 +14,7 @@ SSvpEyeSample svp_update_eye_sample(const Fmatrix& eye_view);
 
 // True when the optic image follows the eye through an eyepiece, false on a rigid panel
 bool svp_optic_eye_coupled();
+bool svp_lens_shaders_present(); // the PiP lens blenders are in the shader folder
 bool svp_objective_hud_current();
 float svp_eye_relief_mm();
 float svp_eye_pupil_mm(); // the eye's pupil diameter at the adapted luminance

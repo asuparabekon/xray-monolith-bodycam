@@ -187,6 +187,9 @@
     <Filter Include="Interfase implementations\ImGuiRender">
       <UniqueIdentifier>{f1fd0858-3f28-421e-aacd-5bd66732b3c7}</UniqueIdentifier>
     </Filter>
+    <Filter Include="SSFX">
+      <UniqueIdentifier>{59151d8e-2843-43d8-ae86-a9c883e9b476}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\xrRenderDX10\DXCommonTypes.h">
@@ -463,12 +466,6 @@
       <Filter>Core_Target</Filter>
     </ClInclude>
     <ClInclude Include="svp_target_size.h">
-      <Filter>Core_Target</Filter>
-    </ClInclude>
-    <ClInclude Include="upscaler\dlss.h">
-      <Filter>Core_Target</Filter>
-    </ClInclude>
-    <ClInclude Include="upscaler\upscaler.h">
       <Filter>Core_Target</Filter>
     </ClInclude>
     <ClInclude Include="svp_camera.h">
@@ -938,12 +935,6 @@
     </ClCompile>
     <ClCompile Include="svp_target.cpp">
       <Filter>Core</Filter>
-    </ClCompile>
-    <ClCompile Include="upscaler\dlss.cpp">
-      <Filter>Core_Target</Filter>
-    </ClCompile>
-    <ClCompile Include="upscaler\upscaler.cpp">
-      <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="svp_render.cpp">
       <Filter>Core</Filter>
@@ -1744,5 +1735,20 @@
     <ClCompile Include="..\xrRender\light_vis.cpp">
       <Filter>Lights</Filter>
     </ClCompile>
+    <ClCompile Include="FSR3Wrapper.cpp">
+      <Filter>SSFX</Filter>
+    </ClCompile>
+    <ClCompile Include="NGXWrapper.cpp">
+      <Filter>SSFX</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_rendertarget_phase_ssfx.cpp">
+      <Filter>SSFX</Filter>
+    </ClCompile>
+    <ClInclude Include="FSR3Wrapper.h">
+      <Filter>SSFX</Filter>
+    </ClInclude>
+    <ClInclude Include="NGXWrapper.h">
+      <Filter>SSFX</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

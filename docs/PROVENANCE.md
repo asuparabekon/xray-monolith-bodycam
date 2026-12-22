@@ -5,12 +5,12 @@ This v0.4.1 source snapshot combines the Bodycam fork with upstream engine and P
 | Component | Source / checkpoint |
 | --- | --- |
 | Published Bodycam baseline | `asuparabekon/xray-monolith-bodycam` v0.3.1, commit `84a127c8` |
-| Monolith MT integration | `themrdemonized/xray-monolith` (`dev-mt`), merged through `a5b7ae2a5` |
+| Monolith MT integration | `themrdemonized/xray-monolith` (`dev-mt`), merged through `0a78dc37f` (Screen Space Shaders 24) |
 | PiP integration | `xray-monolith-pip`, integrated through `406e7c015`; original PiP work credited to TheLostInPlace and m22 |
 | Grass pipeline | TheLostInPlace's fps-clean grass work, ported onto the Bodycam scope pass |
 | Reticle command-line tool | pugixml 1.14 under `src/3rd party/pugixml`, used only by `tools/reticle_vector` (the engine reads SVG with TinyXML); see `THIRD-PARTY-NOTICES.txt` |
 | Steam Audio | Valve Steam Audio 4.8.1 (`sdk/include/steamaudio/`, `src/3rd party/steam_audio_serialization/`, `tools/audio/sdk/steam-audio-routes.patch`), patched as [steam-audio-xray](https://github.com/asuparabekon/steam-audio-xray) and built into `phonon.dll`, and Zstandard 1.5.7 (`src/3rd party/zstd/`) |
-| DLSS upscaler | NVIDIA DLSS SDK v310.9.16 (`src/3rd party/DLSS/`, `nvngx_dlss.dll`); see `THIRD-PARTY-NOTICES.txt` |
+| Upscalers | Screen Space Shaders 24's, from `themrdemonized/xray-monolith`: NVIDIA Streamline 2.11.1 (`src/3rd party/streamline-sdk-v2.11.1/`, `sl.*.dll`, `nvngx_dlss.dll`) and AMD FidelityFX FSR 3 (`src/3rd party/FidelityFX-SDK-release-FSR3/`); the scope's DLSS instance is new in the bodycam fork; see `THIRD-PARTY-NOTICES.txt` |
 | ImPlot | Vendored under `src/3rd party/implot/` (from upstream `xray-monolith`); see `THIRD-PARTY-NOTICES.txt` |
 | Reference motion and optics | Accepted reference checkpoint `2b72576a7c8b4c0d6c2fb28f4f7483373ccb66ad`; original recording/export inputs are maintained separately |
 | LuaJIT | `src/3rd party/luajit-2` (2.0.4) with an incremental userdata pass in the garbage collector (`lj_gc.c`) |

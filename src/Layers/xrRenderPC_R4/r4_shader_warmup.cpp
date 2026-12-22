@@ -30,14 +30,14 @@ const LPCSTR pip_blenders[] = { "scope_color_write", "scope_depth_write", "svp_d
 	"svp_lens_stencil_glass", "scope_glass_fallback", "scope_reference_reticle", "scope_reference_reticle_deferred",
 	"scope_reticle_emission", "scope_glass_fallback_emission", "scope_reference_reticle_emission",
 	"scope_reference_reticle_deferred_emission", "scope_reference_capture_light", "scope_debug", "svp_nearblur", "svp_nearblur_z",
-	"svp_nearblur_tile", "svp_nearblur_dilate", "scope_reference_mesh", "scope_reference_tonemap", "scope_reference_glyph",
+	"svp_nearblur_tile", "svp_nearblur_dilate", "svp_glass_tags", "scope_reference_mesh", "scope_reference_tonemap", "scope_reference_glyph",
 	"scope_reference_filter", "scope_reference_sky", "scope_reference_sky_check",
 	"scope_reference_fog", "scope_reference_fog_blur", "scope_reference_distortion", "scope_reference_scene",
 	"scope_reference_weapon_dof", "scope_reference_weapon_dof_blur" };
-// The lens glass shading (svp_optics.cpp), with or without PiP: the main render target probes all four at device
-// creation and waits for them, and each takes tens of seconds, so they are the first jobs.
+// The lens glass shading (svp_optics.cpp), only with the PiP lens shaders installed: the main render target probes
+// all three at device creation and waits for them, and each takes tens of seconds, so they are the first jobs.
 const LPCSTR glass_pixel_shaders[] = { "models_scope_glass_shade", "models_scope_glass_shade_nvg",
-	"models_scope_glass_shade_image", "models_scope_glass_shade_edge" };
+	"models_scope_glass_shade_edge" };
 // pixel shaders of PiP passes whose blenders are built in C++: the Reference capture (svp_reference_renderer.inl)
 // and the scope reflection capture (scope_vslr_renderer.cpp)
 const LPCSTR pip_pixel_shaders[] = { "scope_reference_capture", "scope_vslr_resolve",
@@ -393,8 +393,9 @@ void shader_warmup_start()
 		return;
 	warmup.svp = scope_svp_enabled;
 	warmup.options = current.sh_name;
-	for (LPCSTR shader : glass_pixel_shaders)
-		add_shader(shader);
+	if (svp_lens_shaders_installed)
+		for (LPCSTR shader : glass_pixel_shaders)
+			add_shader(shader);
 	// the lens glue next: the level's first frame needs it
 	if (scope_svp_enabled)
 	{
@@ -414,7 +415,10 @@ void shader_warmup_start()
 	const u32 compiles = u32(std::count_if(warmup.jobs.begin(), warmup.jobs.end(), [](const auto& job) { return job->compile; }));
 	// D3DCompile runs single-threaded per call. At boot the main thread mostly waits for the workers, so all but two
 	// cores compile (at most 8, each compile holding its own memory); at a level load half leave the loader its share.
-	const u32 cores = std::thread::hardware_concurrency();
+	// the cores the process may run on after startup affinity (hardware_concurrency() also counts excluded E-cores/CCDs)
+	u32 cores = CPU::GetProcessThreadCount();
+	if (!cores)
+		cores = std::thread::hardware_concurrency();
 	const u32 count = boot ? _min(_max(cores, 3u) - 2, _min(8u, compiles)) : _min(_max(cores / 2, 1u), _min(4u, compiles));
 	for (u32 i = 0; i < count; ++i)
 	{

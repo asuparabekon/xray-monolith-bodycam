@@ -76,7 +76,7 @@ inline bool EmptyActionAlias(const std::string& alias)
 }
 
 // Clips of the action semantics package, in package order (MagCheckFull, MagCheckEmpty,
-// ReloadTacCalm, ReloadEmptyCalm; tests/reference/native-action-semantics-assets.mjs).
+// ReloadTacCalm, ReloadEmptyCalm).
 constexpr unsigned kAmmoCheckClip = 0, kEmptyAmmoCheckClip = 1, kReloadClip = 2, kEmptyReloadClip = 3;
 
 // The semantics clip of an action. Inspection has no clip of its own and takes the reload one.

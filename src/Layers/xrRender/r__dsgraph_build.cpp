@@ -299,6 +299,10 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 			else
 				RGraph.mapScopeHUDSorted.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
 					get_HUD(), val_fCustomFOV, val_hud_role);
+
+            // SSS 24's main-view lists: the PiP scope pass keeps out of them
+            if (RImplementation.o.ssfx_core && !Device.m_SecondViewport.m_render_pass_is_svp)
+                RGraph.mapScopeHUDFix.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_hud]);
 			return;
 		}
 
@@ -310,6 +314,13 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 			return;
 		}
 	}
+
+    if (sh->flags.afterUpscaling > 0 && !Device.m_SecondViewport.m_render_pass_is_svp)
+    {
+        RGraph.afterUpscaling.emplace_back(EPS, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_hud]);
+        return;
+    }
+
 #endif
     if (get_HUD() && val_fCustomFOV != 0.f)
     {
@@ -351,8 +362,15 @@ void CDSGraphManager::r_dsgraph_insert_dynamic(dxRender_Visual *pVisual, Fmatrix
 			if (i_mask[CDSGraphManager::fl_cam])
 				RGraph.mapCamAttached.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh, i_mask[CDSGraphManager::fl_cam], 0.f, 0, val_busTag);
 			else
+			{
 				RGraph.mapHUD.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
 					i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role, val_busTag);
+#if RENDER==R_R4
+				if (!Device.m_SecondViewport.m_render_pass_is_svp)
+					RGraph.HUDMask.emplace_back(distSQ, SSA, val_pObject, pVisual, xform, sh,
+					i_mask[CDSGraphManager::fl_hud], val_fCustomFOV, val_hud_role, val_busTag);
+#endif
+			}
 
 			/*
 #if RENDER==R_R4
@@ -531,7 +549,7 @@ void CDSGraphManager::r_dsgraph_insert_static(dxRender_Visual *pVisual)
 
 	// Water rendering
 #if RENDER==R_R4
-	if (sh->flags.isWater && RImplementation.o.ssfx_water)
+    if (sh->flags.isWater && (RImplementation.o.ssfx_water || RImplementation.o.ssfx_ice))
 	{
 		RGraph.mapWater.emplace_back(distSQ, SSA, nullptr, pVisual, &Fidentity, sh, false);
 		return;
@@ -673,7 +691,12 @@ void CDSGraphManager::add_Dynamic(IRenderVisual* piVisual, Fmatrix* xform)
 			add_Dynamic(pV->m_lod, xform);
 		else
 		{
-			if (get_UI3D() || ((val_busTag & ~ShaderBus::hud_mask_bits) && bus_mask_runs()))
+			// R1 redraws the same pose for local lights after the base pass.
+			if (
+#if RENDER==R_R1
+				RImplementation.phase == CRender::PHASE_NORMAL ||
+#endif
+				get_UI3D() || ((val_busTag & ~ShaderBus::hud_mask_bits) && bus_mask_runs()))
 				pV->CalculateBones(TRUE);
 			if (!get_UI3D() && main_occlusion() && !bus_mask_only)
 				pV->CalculateWallmarks();
@@ -741,7 +764,12 @@ void CDSGraphManager::add_Dynamic(dxRender_Visual* pVisual, Fmatrix* xform)
 			add_Dynamic(pV->m_lod, xform);
 		else
 		{
-			if (get_UI3D() || ((val_busTag & ~ShaderBus::hud_mask_bits) && bus_mask_runs()))
+			// R1 redraws the same pose for local lights after the base pass.
+			if (
+#if RENDER==R_R1
+				RImplementation.phase == CRender::PHASE_NORMAL ||
+#endif
+				get_UI3D() || ((val_busTag & ~ShaderBus::hud_mask_bits) && bus_mask_runs()))
 				pV->CalculateBones(TRUE);
 			if (!get_UI3D() && main_occlusion() && !bus_mask_only)
 				pV->CalculateWallmarks();
