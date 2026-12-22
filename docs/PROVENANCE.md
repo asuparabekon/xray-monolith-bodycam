@@ -1,11 +1,11 @@
 # Source provenance
 
-This v0.4.1 source snapshot combines the Bodycam fork with upstream engine and PiP work.
+This v0.4.2 source snapshot combines the Bodycam fork with upstream engine and PiP work.
 
 | Component | Source / checkpoint |
 | --- | --- |
 | Published Bodycam baseline | `asuparabekon/xray-monolith-bodycam` v0.3.1, commit `84a127c8` |
-| Monolith MT integration | `themrdemonized/xray-monolith` (`dev-mt`), merged through `0a78dc37f` (Screen Space Shaders 24) |
+| Monolith MT integration | `themrdemonized/xray-monolith` (`dev`), merged through `1ff278a7e` (2026.12.21, Screen Space Shaders 24) |
 | PiP integration | `xray-monolith-pip`, integrated through `406e7c015`; original PiP work credited to TheLostInPlace and m22 |
 | Grass pipeline | TheLostInPlace's fps-clean grass work, ported onto the Bodycam scope pass |
 | Reticle command-line tool | pugixml 1.14 under `src/3rd party/pugixml`, used only by `tools/reticle_vector` (the engine reads SVG with TinyXML); see `THIRD-PARTY-NOTICES.txt` |

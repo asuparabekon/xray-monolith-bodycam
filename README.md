@@ -5,12 +5,13 @@ S.T.A.L.K.E.R. Anomaly and G.A.M.M.A. It adds a bodycam camera and weapon-handli
 true picture-in-picture scopes, vector reticles, Steam Audio spatial sound, faster loading and
 faster grass. DX11 only.
 
-## Unreleased
+## What's new in v0.4.2
 
-- **Screen Space Shaders 24.** The engine is merged with upstream's SSS 24 support and needs SSS 24. Its DLSS
-  and FSR 3 upscalers (`ssfx_upscaler`) replace the fork's own `r__upscaler`, and scope optics draw after
-  anti-aliasing at display size. See [docs/UPSCALER.md](docs/UPSCALER.md).
-- **Scope DLSS.** With `ssfx_upscaler dlss`, a magnified scope gets its own DLSS upscale inside the eyepiece.
+- **Screen Space Shaders 24.** The engine is merged with upstream's SSS 24 support. If you use SSS, update it to
+  24: older versions draw a wrong picture on this engine.
+- **DLSS and FSR 3.** SSS 24's upscalers replace the fork's `r__upscaler`, so AMD and Intel cards can upscale too.
+  Turn them on in SSS 24's Upscalers page in MCM. With DLSS, a magnified scope still gets its own upscale, and
+  scope optics draw at display size. See [docs/UPSCALER.md](docs/UPSCALER.md).
 - **3DSS for GAMMA 5.06.** Supported with Bodycam GAMMA Patch 2.3; update the two together.
 - **NPC aim.** With NPC aim settle on, an NPC's aim eases onto its target and keeps up with a moving one, and its
   shots, sniper shots included, go where the weapon points. See [NPCs](docs/CLASSIC.md#npcs).
@@ -18,8 +19,10 @@ faster grass. DX11 only.
   why in the log, and 3DSS draws its own scope.
 - **Crash fixes.** Loading a save with weapons on a Hideout Furniture showcase, and the use of freed sampler
   states in the recorded sun shadows, the likely cause of the Dead City crash reported on AMD.
-- **Texture streaming.** Non-power-of-two compressed textures no longer lose their small mips on native Windows.
-  Thanks to Trohmm.
+- **Texture streaming.** Non-power-of-two compressed textures (for example reeds) no longer turn invisible on
+  native Windows. Thanks to Trohmm.
+- **Upstream 2026.12.21.** Everything from X-Ray Monolith up to that release. Among it: the game stays off Intel
+  E-cores and prefers AMD X3D cores, and an option finishes the current shell when you cancel a shotgun reload.
 
 ## What's new in v0.4.1
 
